@@ -25,6 +25,7 @@ import {
 import { getStringHash } from '../../../../utils.js';
 import { getRequestHeaders } from '../../../../../script.js';
 import StringUtils from '../utils/string-utils.js';
+import { log } from '../core/log.js';
 
 // ============================================================================
 // STATE
@@ -1019,7 +1020,7 @@ function bindEvents() {
         e.preventDefault();
         e.stopPropagation();
         const uid = $(this).attr('data-uid');
-        if (currentSettings?.eventbase_debug_logging) console.log('VectFox: Clicked chunk with uniqueId:', uid);
+        log.verbose('VectFox: Clicked chunk with uniqueId:', uid);
         if (!uid) {
             console.error('VectFox: No uniqueId found on clicked element');
             return;

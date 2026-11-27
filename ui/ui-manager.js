@@ -1112,11 +1112,12 @@ export function renderSettings(containerId, settings, callbacks) {
                             <div class="vectfox-form-group">
                                 <label class="vectfox-label">Injection Format</label>
                                 <select id="VectFox_eventbase_injection_format" class="vectfox-select">
-                                    <option value="jsonarray">JSONArray</option>
+                                    <option value="compact">Compact (Chronological — Recommended)</option>
                                     <option value="densetext">DenseText</option>
+                                    <option value="jsonarray">JSONArray</option>
                                     <option value="summaryonly">Summary Only</option>
                                 </select>
-                                <small class="VectFox_hint">JSONArray keeps full structured JSON. DenseText uses compact key/value blocks. Summary Only injects only summary + DateTime — minimum prompt footprint.</small>
+                                <small class="VectFox_hint">Compact sorts events chronologically with concise metadata (~45% fewer tokens). DenseText uses key/value blocks. JSONArray keeps full JSON. Summary Only injects only summary + DateTime.</small>
                             </div>
 
                             <!-- Re-rank weights -->
@@ -3782,7 +3783,7 @@ function bindSettingsEvents(settings, callbacks) {
     // (off). The actual hedge logic lives in core-vector-api.js callWithHedge(); the gating
     // in insertVectorItems skips local providers regardless of this checkbox.
     // See plans/embedding-resilience-hedge-and-diagnostics.md §6 for the full design.
-    const HEDGE_DEFAULT_THRESHOLD_MS = 15000;
+    const HEDGE_DEFAULT_THRESHOLD_MS = 20000;
     $('#VectFox_vector_hedge_enabled')
         .prop('checked', (Number(settings.vector_hedge_after_ms) || 0) > 0)
         .on('change', function() {
@@ -3847,9 +3848,9 @@ function bindSettingsEvents(settings, callbacks) {
     _showMinSimilarity(Number(settings.eventbase_min_similarity) || 0);
 
     $('#VectFox_eventbase_injection_format')
-        .val(settings.eventbase_injection_format || 'densetext')
+        .val(settings.eventbase_injection_format || 'compact')
         .on('change', function() {
-            settings.eventbase_injection_format = String($(this).val() || 'densetext').toLowerCase();
+            settings.eventbase_injection_format = String($(this).val() || 'compact').toLowerCase();
             Object.assign(extension_settings.vectfox, settings);
             saveSettingsDebounced();
         });
@@ -4182,16 +4183,21 @@ function bindSettingsEvents(settings, callbacks) {
         });
 
     $('#VectFox_eventbase_debug_qdrant_backend')
-        .prop('checked', !!settings.eventbase_debug_qdrant_backend)
+        .prop('checked', !!(settings.debug_domain?.qdrant || settings.eventbase_debug_qdrant_backend))
         .on('change', function() {
-            settings.eventbase_debug_qdrant_backend = !!$(this).prop('checked');
+            if (!settings.debug_domain || typeof settings.debug_domain !== 'object') {
+                settings.debug_domain = {};
+            }
+            settings.debug_domain.qdrant = !!$(this).prop('checked');
+            delete settings.eventbase_debug_qdrant_backend;
             Object.assign(extension_settings.vectfox, settings);
+            delete extension_settings.vectfox.eventbase_debug_qdrant_backend;
             saveSettingsDebounced();
         });
 
     // VEC-6: Insert Batch Size
     $('#VectFox_insert_batch_size')
-        .val(settings.insert_batch_size || 50)
+        .val(settings.insert_batch_size || 32)
         .on('input', function() {
             const value = parseInt($(this).val());
             $('#VectFox_insert_batch_size_value').text(value);
@@ -4199,7 +4205,7 @@ function bindSettingsEvents(settings, callbacks) {
             Object.assign(extension_settings.vectfox, settings);
             saveSettingsDebounced();
         });
-    $('#VectFox_insert_batch_size_value').text(settings.insert_batch_size || 50);
+    $('#VectFox_insert_batch_size_value').text(settings.insert_batch_size || 32);
 
     // Acronym glossary injection (Documents) — see core/glossary-extractor.js
     $('#VectFox_document_glossary_injection')

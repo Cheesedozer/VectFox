@@ -42,9 +42,24 @@ import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, e
 
 // VectFox modules - Cotton-Tales Integration
 import './core/emotion-classifier.js'; // Exposes window.VectFoxEmotionClassifier
+import { log } from './core/log.js';
 
 // SillyTavern display label — NOT the settings key. For settings, use 'vectfox' (lowercase).
 const MODULE_NAME = 'VectFox';
+
+/**
+ * Returns a calibrated dense cosine similarity floor for known embedding models.
+ * Different embedding models have very different baseline cosine distributions
+ * (Gemini Embedding 2 sits ~0.55-0.85; Qwen3 Embedding sits ~0.35-0.75).
+ * @param {string} modelId
+ * @returns {number}
+ */
+export function recommendedMinSimilarityForModel(modelId) {
+    const id = String(modelId || '').toLowerCase();
+    if (id.includes('gemini-embedding-2')) return 0.60;
+    if (id.includes('qwen3-embedding')) return 0.45;
+    return 0;
+}
 
 // Default settings
 const defaultSettings = {
@@ -76,9 +91,9 @@ const defaultSettings = {
     rate_limit_interval: 60, // seconds
 
     // VEC-6: Batch insert optimization
-    insert_batch_size: 50, // Chunks per insert batch (50-100 recommended)
+    insert_batch_size: 32, // Chunks per insert batch (32 keeps remote embedding API batches reliable)
     document_glossary_injection: true, // Document content type only: prepend "Full Name (ACRONYM)" definitions to chunks that reference a bare acronym without it. See core/glossary-extractor.js.
-    openrouter_model: 'openai/text-embedding-3-large',
+    openrouter_model: 'google/gemini-embedding-2',
     // OpenRouter key: stored in SECRET_KEYS.OPENROUTER (ST's shared slot, not in
     // defaults). Reader: core/api-keys.js::getOpenRouterApiKey. The legacy
     // plaintext slot used to live here as `openrouter_api_key: ''` but kept
@@ -96,30 +111,23 @@ const defaultSettings = {
     // into both slots on first load. Reader: core/api-keys.js::getCustomApiKey
     // (presence/masked-value indicator only; real key lives server-side).
 
-    // Chat vectorization
-    enabled_chats: true,
-    depth: 2,
-    position: extension_prompt_types.IN_PROMPT,
-    protect: 5,
-    insert: 5,
+    // Retrieval & injection settings
+    depth: 4,
+    position: extension_prompt_types.IN_CHAT,
     min_chat_length: 0, // Minimum number of messages in chat before injection starts (0 = no minimum)
     // Number of top results to retrieve from vector DB (top-K)
-    top_k: 10,
-    max_injected_chunks: 20,   // Most ChunkBase chunks injected per generation across all collections (0 = no limit)
-    retrieval_popup_on_start: true,    // Show popup when retrieval starts
-    retrieval_popup_on_result: true,   // Show popup with number of retrieved results
-    query: 2,
-    chunk_size: 500, // For adaptive strategy only
+    top_k: 6,
+    max_injected_chunks: 12,   // Most ChunkBase chunks injected per generation across all collections (0 = no limit)
+    chunkbase_max_tokens_inject: 3000, // Soft token budget for ChunkBase injection (0 = unlimited)
+    retrieval_popup_on_start: false,   // Show popup when retrieval starts
+    retrieval_popup_on_result: false,  // Show popup with number of retrieved results
+    query: 3,
     score_threshold: 0.25,
 
     // Deduplication settings
     // Recent-context skip: drop candidate events whose source_window_end falls within
-    // the last N messages of the chat — assumption is that the LLM already sees those
-    // messages in raw form. In practice this assumption breaks because actual visible
-    // chat context is typically ~3-6 messages (depends on context budget / system prompt /
-    // other extensions). Default 0 = filter disabled, never skip. Power users can opt in
-    // to a small value (e.g. 3-10) if their setup has predictable raw-context visibility.
-    deduplication_depth: 0,
+    // the last N messages of the chat (already visible in raw chat context).
+    deduplication_depth: 6,
 
     // Keyword scoring method for retrieval (standard backend only; ignored when native hybrid active)
     keyword_scoring_method: 'hybrid', // 'bm25' (fast re-rank of ANN top-K) | 'hybrid' (candidate-limited hybrid fusion over expanded vector results)
@@ -153,9 +161,8 @@ const defaultSettings = {
     // respectively. Keeping them here would cause the same Object.assign
     // re-introduction loop documented above on the embedding-side keys.
     // Readers: core/api-keys.js helpers.
-    summarize_model: '',              // Model ID for summarization (e.g. 'google/gemini-flash-1.5-8b')
+    summarize_model: '',              // Model ID for summarization (e.g. 'anthropic/claude-haiku-5.5')
     summarize_vllm_url: '',           // vLLM base URL for summarization (e.g. 'http://localhost:8000')
-    summarize_prompt: '',             // Custom prompt template (empty = use built-in default)
 
     // Hybrid Search fusion settings.
     // A1 (BM25 re-rank, Vectra) reads hybrid_fusion_method/weights when invoked via A2 client-side hybrid.
@@ -182,6 +189,7 @@ const defaultSettings = {
     world_info_threshold: 0.3,          // Score threshold for WI activation
     world_info_top_k: 3,                // Max entries to activate per lorebook
     world_info_query_depth: 3,          // Recent messages to use for query
+    world_info_max_tokens_inject: 1500, // Soft token budget for semantic WI injection (0 = unlimited)
     world_info_retrieval_popup: false,  // Show popup toast when WI lorebook entries are retrieved
     world_info_respect_entry_disable: true, // Drop semantic hits whose live lorebook entry is disabled
     auto_reindex_invalidated_lorebooks: true, // Auto re-vectorize lorebooks when a writer extension reports changes (vectfox_invalidateLorebook)
@@ -198,9 +206,9 @@ const defaultSettings = {
     // need defaults here. Pre-existing installs that already had values move
     // forward cleanly; new installs never see the fields at all.
     eventbase_temperature: 0.2,
-    eventbase_max_tokens: 2048,
+    eventbase_max_tokens: 4096,
     eventbase_timeout_ms: 60000,
-    eventbase_window_size: 2,                     // Chat messages per extraction window
+    eventbase_window_size: 4,                     // Chat messages per backfill extraction window
     eventbase_window_overlap: 0,                  // Window overlap to avoid edge cuts
     // Per-chat marker: auto-sync only processes windows whose start >= marker.
     // Stamped at "max(source_window_end across existing events) + 1" when auto-sync
@@ -216,14 +224,14 @@ const defaultSettings = {
     // Per-chat record of the window_size that was last used for a successful extraction
     // run. Keyed by chat UUID.
     eventbase_last_used_window_size: {},
-    eventbase_min_importance_store: 3,            // Drop events below this importance before storing
+    eventbase_min_importance_store: 4,            // Drop events below this importance before storing
     eventbase_max_events_per_window: 3,           // Hard cap on events returned per LLM call
-    eventbase_retrieval_top_k: 10,                // Events to retrieve per generation
+    eventbase_retrieval_top_k: 8,                 // Events to retrieve per generation
     eventbase_retrieval_min_importance: 1,        // Minimum importance for retrieval
-    eventbase_min_similarity: 0,                  // Relevance floor: min cosine similarity between query and event (0 = off; depends on the embedding model)
-    eventbase_injection_format: 'densetext',      // Injection format: 'densetext' or 'jsonarray'
-    eventbase_retrieval_filters_enabled: true,
-    eventbase_autosync_popup: true,               // Show popup toast when auto-sync extraction runs
+    eventbase_min_similarity: 0.60,               // Relevance floor: min cosine similarity between query and event (0.60 calibrated for Gemini Embedding 2; 0 = off)
+    eventbase_injection_format: 'compact',        // Injection format: 'compact' (chronological), 'densetext', or 'jsonarray'
+    eventbase_max_tokens_inject: 1500,            // Soft token budget for EventBase injection (0 = unlimited)
+    eventbase_autosync_popup: false,              // Show popup toast when auto-sync extraction runs
     autosync_show_progress_modal: false,          // Show progress modal popup during auto-sync (default: silent)
     // ─── Logging (core/log.js) ──────────────────────────────────────────
     // Verbosity dropdown — single noise floor for the whole pipeline.
@@ -235,34 +243,23 @@ const defaultSettings = {
     debug_domain: {
         raw_llm: false,     // per-window raw LLM text + parser candidate dumps
         qdrant: false,      // native hybrid keyword/fusion diagnostics
-        standard: false,    // similharity plugin internals
         injection: false,   // Chunk Path: what got injected, where, why
         agent: false,       // agent-mode planner / per-query hits
     },
-    // The pure log-gate flags below (eventbase_debug_logging,
-    // debug_vectorizing_log, *_debug, ...) are no
-    // longer consulted for logging — core/log.js ignores them. No migration
-    // shim (user decision 2026-05-30).
-    eventbase_debug_logging: false,
-    eventbase_raw_llm_debug: false,              // Raw LLM reply + parser candidate logs (very noisy, per-window)
     vector_group_embedding_call: true,           // Path-agnostic insert toggle. true = legacy batched POST (1 POST per batch, cheaper, default — proven safe in production wire conditions when paired with hedge). false = parallel-split (1 POST per item, failure-contained, but N× the connection surface area which can amplify upstream routing stalls). Affects every call to insertVectorItems (EventBase ingestion AND content/document vectorization).
-    vector_hedge_after_ms: 15000,                // 0 = hedge disabled. Default 15000 (15s) fires a duplicate request when an embedding POST hasn't returned by the threshold; race-first-wins. Helps multi-upstream gateways (OpenRouter, SiliconFlow via vllm slot) recover from connection-level routing stalls in seconds instead of 120s. Skipped for local providers (ollama/transformers). See plans/embedding-resilience-hedge-and-diagnostics.md §6.
+    vector_hedge_after_ms: 20000,                // 0 = hedge disabled. Default 20000 (20s) fires a duplicate request when an embedding POST hasn't returned by the threshold; race-first-wins. Helps multi-upstream gateways (OpenRouter, SiliconFlow via vllm slot) recover from connection-level routing stalls in seconds instead of 120s. Skipped for local providers (ollama/transformers). See plans/embedding-resilience-hedge-and-diagnostics.md §6.
     eventbase_disable_pipeline: false,           // false = pipelined extract↔insert (default, ~35% faster). true = serial (each batch finishes embedding before the next starts extracting; safer on slower vector DB backends). Read-site (eventbase-workflow.js) treats anything except explicit true as pipelined.
-    eventbase_debug_qdrant_backend: false,
-    debug_vectorizing_log: false,                // Verbose vectorization progress logs in console
     eventbase_custom_prompt: '',                  // Custom extraction prompt (empty = use built-in default)
     // Re-rank weights (sum is normalized to 1.0 at runtime)
-    eventbase_rerank_w_cosine: 0.55,
+    eventbase_rerank_w_cosine: 0.65,
     eventbase_rerank_w_importance: 0.20,
-    eventbase_rerank_w_persist: 0.15,
-    eventbase_rerank_w_recency: 0.10,
+    eventbase_rerank_w_persist: 0.00,
+    eventbase_rerank_w_recency: 0.15,
 
     // Anchor boost: flat additive bonus when an event's keyword appears verbatim
     // in the user's last message. Rescues historically-distant events the user
-    // explicitly asks about. Slider 0.00-0.50, default 0.20 (selected from
-    // 4-run grid benchmarking — see plans/agentic-retrieval-plan.md notes).
-    // 0 = disabled.
-    eventbase_anchor_boost: 0.20,
+    // explicitly asks about. Slider 0.00-0.50. 0 = disabled.
+    eventbase_anchor_boost: 0.15,
     // Dedup temporal proximity: events N or more messages apart are treated as
     // distinct (kept). Slider 0-200, default 10. 0 = dedup fully disabled;
     // 10 catches same-window duplicates plus near-adjacent extraction artifacts
@@ -272,8 +269,8 @@ const defaultSettings = {
     // Native rerank: push importance filter + dedup-depth filter + weighted-sum
     // scoring into Qdrant via a formula query, in the same /query call as the
     // dense+sparse RRF hybrid. A3 (Qdrant) only — Standard backend ignores this.
-    // Default off until eval window passes. Requires Qdrant 1.13+; falls back
-    // gracefully to the JS re-rank pipeline when the route returns an error.
+    // Requires Qdrant 1.13+; falls back gracefully to the JS re-rank pipeline when
+    // the route returns an error.
     // See plans/qdrant-native-eventbase-rerank-formula.md.
     eventbase_native_rerank: true,
 
@@ -283,6 +280,7 @@ const defaultSettings = {
     // parallel against Qdrant. Purely additive — never replaces the existing
     // flow. A3 (Qdrant) only. See plans/agentic-retrieval-plan.md.
     agentic_retrieval_enabled: false,                  // Master toggle (default OFF)
+    agentic_gate_enabled: true,                        // Skip planner on short/trivial turns when pre-search is already strong
     agentic_retrieval_provider: '',                    // '' → inherit summarize_provider
     agentic_retrieval_model: '',                       // '' → inherit summarize_model
     // agentic_retrieval_openrouter_api_key and agentic_retrieval_vllm_api_key
@@ -309,12 +307,12 @@ const defaultSettings = {
     reformat_provider: '',              // '' → inherit summarize_provider
     reformat_model: '',                 // '' → inherit summarize_model
     reformat_vllm_url: '',              // '' → inherit summarize_vllm_url
-    reformat_batch_chars: 6000,         // Target input chars per LLM call (packer)
+    reformat_batch_chars: 10000,        // Target input chars per LLM call (packer)
     reformat_max_output_tokens: 16000,  // Output headroom for full-fidelity bodies; models with lower caps still warn via finish_reason
     reformat_temperature: 0.2,
     reformat_timeout_ms: 90000,
     reformat_concurrency: 2,            // Parallel calls for the linking pass (extraction runs one batch at a time)
-    reformat_max_body_chars: 2000,      // Oversize-entity ceiling — falls back to the adaptive splitter above this
+    reformat_max_body_chars: 2500,      // Oversize-entity ceiling — falls back to the adaptive splitter above this
     reformat_name_fuzzy_threshold: 0.8, // Hallucination guardrail — min similarity to count a name as source-grounded
     reformat_ledger_detail: 'full',     // What a batch sees of earlier entries: 'full' (text of the ones it mentions) | 'names' (names only; for small models)
     reformat_enable_repair_pass: true,  // End-of-run coverage check, reported as warnings (no LLM call; key name kept from the old repair pass)
@@ -474,17 +472,21 @@ jQuery(async () => {
 
     // Load saved settings
     if (!extension_settings.vectfox) {
-        extension_settings.vectfox = defaultSettings;
+        extension_settings.vectfox = structuredClone(defaultSettings);
     }
 
     // Merge saved settings with defaults
     settings = {
-        ...defaultSettings,
+        ...structuredClone(defaultSettings),
         ...extension_settings.vectfox,
         collections: {
             ...defaultSettings.collections,
             ...extension_settings.vectfox.collections
-        }
+        },
+        debug_domain: {
+            ...defaultSettings.debug_domain,
+            ...(extension_settings.vectfox.debug_domain || {}),
+        },
     };
 
     // Migrate old scattered enabled keys to new collections structure
@@ -532,6 +534,37 @@ jQuery(async () => {
         _ebMutated = true;
     }
 
+    // One-time harmless cleanup of confirmed dead setting keys (never touches active user settings).
+    if (Object.prototype.hasOwnProperty.call(_ebs, 'eventbase_debug_qdrant_backend')) {
+        if (_ebs.eventbase_debug_qdrant_backend === true) {
+            if (!_ebs.debug_domain || typeof _ebs.debug_domain !== 'object') _ebs.debug_domain = {};
+            _ebs.debug_domain.qdrant = true;
+        }
+        delete _ebs.eventbase_debug_qdrant_backend;
+        _ebMutated = true;
+    }
+    if (_ebs.debug_domain && Object.prototype.hasOwnProperty.call(_ebs.debug_domain, 'standard')) {
+        delete _ebs.debug_domain.standard;
+        _ebMutated = true;
+    }
+    const _deadSettingKeys = [
+        'enabled_chats',
+        'protect',
+        'insert',
+        'chunk_size',
+        'summarize_prompt',
+        'eventbase_retrieval_filters_enabled',
+        'eventbase_debug_logging',
+        'eventbase_raw_llm_debug',
+        'debug_vectorizing_log',
+    ];
+    for (const deadKey of _deadSettingKeys) {
+        if (Object.prototype.hasOwnProperty.call(_ebs, deadKey)) {
+            delete _ebs[deadKey];
+            _ebMutated = true;
+        }
+    }
+
     if (_ebMutated) {
         // Persist deletions synchronously (NOT debounced). Migrations are
         // one-shot at init and the user may reload before a debounced save
@@ -557,7 +590,7 @@ jQuery(async () => {
     }
 
     // CRITICAL: re-sync the local `settings` from the now-cleaned
-    // extension_settings.vectfox. The spread at line 412 captured the PRE-
+    // extension_settings.vectfox. The spread above captured the PRE-
     // migration state including any legacy *_api_key empty strings the user
     // had on disk. Every UI handler does Object.assign(extension_settings.vectfox,
     // settings) — without this re-sync, the first UI interaction copies the
@@ -566,16 +599,20 @@ jQuery(async () => {
     // empty summarize_openrouter_api_key / summarize_vllm_api_key fields even
     // after migration logged success on every reload.
     settings = {
-        ...defaultSettings,
+        ...structuredClone(defaultSettings),
         ...extension_settings.vectfox,
         collections: {
             ...defaultSettings.collections,
             ...extension_settings.vectfox.collections,
         },
+        debug_domain: {
+            ...defaultSettings.debug_domain,
+            ...(extension_settings.vectfox.debug_domain || {}),
+        },
     };
 
-    // Migrate empty rag_xml_tag to default value
-    if (!settings.rag_xml_tag) {
+    // Only default rag_xml_tag when truly unset (preserve explicit '' so users can disable XML wrapping)
+    if (settings.rag_xml_tag === undefined) {
         settings.rag_xml_tag = 'VectFoxMemory';
         extension_settings.vectfox.rag_xml_tag = 'VectFoxMemory';
     }

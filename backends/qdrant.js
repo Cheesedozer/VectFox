@@ -431,7 +431,7 @@ export class QdrantBackend extends VectorBackend {
             searchText: searchText,
             topK: topK,
             threshold: 0.0,
-            eventbaseDebug: !!settings.eventbase_debug_qdrant_backend,
+            eventbaseDebug: !!(settings.debug_domain?.qdrant || settings.eventbase_debug_qdrant_backend),
             ...getEmbeddingRequestParams(settings),
         };
 
@@ -874,7 +874,7 @@ export class QdrantBackend extends VectorBackend {
                 textWeight,
                 fusionMethod,
                 rrfK,
-                eventbaseDebug: !!settings.eventbase_debug_qdrant_backend,
+                eventbaseDebug: !!(settings.debug_domain?.qdrant || settings.eventbase_debug_qdrant_backend),
                 prefetchLimit: topK * 4,
             },
             sparseQueryVector,
@@ -1028,7 +1028,7 @@ export class QdrantBackend extends VectorBackend {
             threshold: 0.0,
             hybrid: true,
             hybridOptions: {
-                eventbaseDebug: !!settings.eventbase_debug_qdrant_backend,
+                eventbaseDebug: !!(settings.debug_domain?.qdrant || settings.eventbase_debug_qdrant_backend),
                 prefetchLimit: hybridOptions.prefetchLimit || topK * 4,
             },
             sparseQueryVector,

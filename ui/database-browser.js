@@ -23,6 +23,7 @@ import { COLLECTION_PREFIXES } from "../core/collection-ids.js";
 import {
   queryMultipleCollections,
 } from "../core/core-vector-api.js";
+import { log } from "../core/log.js";
 import { getRequestHeaders, getCurrentChatId, eventSource, event_types } from "../../../../../script.js";
 import {
   cleanupOrphanedMeta,
@@ -194,7 +195,7 @@ export function closeDatabaseBrowser() {
   browserState.isOpen = false;
   // Reset event bound flags for clean rebind on next open
   resetEventFlags();
-  if (browserState.settings?.eventbase_debug_logging) console.log("VECTFOX Database Browser: Closed");
+  log.verbose("VECTFOX Database Browser: Closed");
 }
 
 /**
@@ -955,7 +956,7 @@ async function refreshCollections(withScan = false) {
 
     if (allCollections.length !== browserState.collections.length) {
       const hidden = allCollections.length - browserState.collections.length;
-      if (browserState.settings?.eventbase_debug_logging) console.log(
+      log.verbose(
         `VECTFOX DB Browser: Hiding ${hidden} chat-memory/lorebook collection(s) from other personas (current: ${_sanitizeHandleForFilter(getContext()?.name1)})`,
       );
     }
@@ -969,8 +970,8 @@ async function refreshCollections(withScan = false) {
     // storage layer uses so strict set membership matches the actual keys.
     const actualIds = allCollections.map((c) => c.registryKey || c.id);
     const cleanupResult = cleanupOrphanedMeta(actualIds);
-    if (cleanupResult.removed > 0 && browserState.settings?.eventbase_debug_logging) {
-      console.log(
+    if (cleanupResult.removed > 0) {
+      log.verbose(
         `VectFox: Cleaned up ${cleanupResult.removed} orphaned metadata entries`,
       );
     }
