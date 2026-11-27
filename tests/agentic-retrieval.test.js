@@ -17,9 +17,11 @@ vi.mock('../../../../../script.js', () => ({
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
 }));
 
-const { chatState, retrieveEvents, queryCollection, keys } = vi.hoisted(() => ({
-    chatState: { chat: [] },
+const { chatState, retrieveEvents, runOneLiveQuery, buildEventRerankParams, queryCollection, keys } = vi.hoisted(() => ({
+    chatState: { chat: [], name1: 'User', name2: 'Character' },
     retrieveEvents: vi.fn(),
+    runOneLiveQuery: vi.fn(),
+    buildEventRerankParams: vi.fn(() => ({ weights: { cosine: 0.55, importance: 0.2, persist: 0.15, recency: 0.1 }, minSimilarity: 0.35 })),
     queryCollection: vi.fn(),
     keys: { openrouter: 'or-masked', custom: 'custom-masked' },
 }));
@@ -28,7 +30,14 @@ vi.mock('../../../../extensions.js', () => ({
     extension_settings: { vectfox: {} },
     getContext: () => chatState,
 }));
-vi.mock('../core/eventbase-retrieval.js', () => ({ retrieveEvents }));
+vi.mock('../../../../utils.js', () => ({
+    uuidv4: () => 'test-uuid',
+}));
+vi.mock('../core/eventbase-retrieval.js', () => ({
+    retrieveEvents,
+    _runOneLiveQuery: runOneLiveQuery,
+    buildEventRerankParams,
+}));
 vi.mock('../core/core-vector-api.js', () => ({ queryCollection }));
 vi.mock('../core/api-keys.js', () => ({
     getOpenRouterApiKey: () => keys.openrouter,
@@ -85,7 +94,10 @@ beforeEach(() => {
     keys.openrouter = 'or-masked';
     keys.custom = 'custom-masked';
     chatState.chat = [];
+    chatState.name1 = 'User';
+    chatState.name2 = 'Character';
     retrieveEvents.mockReset();
+    runOneLiveQuery.mockReset().mockResolvedValue([]);
     queryCollection.mockReset().mockResolvedValue({ hashes: [], metadata: [] });
     globalThis.fetch = vi.fn();
 });
@@ -361,10 +373,27 @@ describe('planner LLM call', () => {
         await retrieveEventsWithAgent(params({ settings: agenticSettings({ agentic_retrieval_chat_depth: 2 }) }));
 
         const user = lastPlannerBody().messages[1].content;
-        expect(user).toContain('[-2] {{user}}: middle');
+        expect(user).toContain('[-2] User: middle');
         expect(user).toContain('[-1] Aria: newest');
         expect(user).not.toContain('Aria: oldest');
         expect(user).not.toContain('system note');
+    });
+
+    it('uses real persona name, cleans markup via cleanText, and omits trailing duplicate user message', async () => {
+        chatState.name1 = 'Kael';
+        chatState.chat = [
+            { mes: '<b>Old</b> turn', name: 'Aria' },
+            { mes: 'what happened at the docks?', is_user: true },
+        ];
+        globalThis.fetch.mockResolvedValue(plannerReply({ queries: ['q one'] }));
+        await retrieveEventsWithAgent(params({ keywordQuery: 'what happened at the docks?' }));
+
+        const user = lastPlannerBody().messages[1].content;
+        expect(user).toContain('[-1] Aria: Old turn');
+        expect(user).not.toContain('<b>Old</b>');
+        expect(user).not.toContain('{{user}}');
+        // Trailing user message matches keywordQuery so it appears only once (in CURRENT USER MESSAGE), not duplicated in Recent turns
+        expect(user.match(/what happened at the docks\?/g)).toHaveLength(1);
     });
 
     it('clamps chat depth to 1..50 and defaults to 3', async () => {
@@ -671,17 +700,59 @@ describe('merge back through retrieveEvents', () => {
         expect((await retrieveEventsWithAgent(params())).debug.agenticMode).toBe(true);
     });
 
-    it('does NOT dedupe before merging — a pre-search event and its agentic re-hit both go in', async () => {
-        // Dedup is delegated entirely to retrieveEvents' re-ranker.
+    it('deduplicates by event_id before Stage 5 merge, keeping the highest-scoring copy', async () => {
         retrieveEvents
-            .mockResolvedValueOnce(preSearchResult([{ event_id: 'dup', text: 'same event' }]))
+            .mockResolvedValueOnce(preSearchResult([{ event_id: 'dup', text: 'same event', score: 0.4 }]))
             .mockResolvedValueOnce({ events: [], debug: {} });
         globalThis.fetch.mockResolvedValue(plannerReply({ queries: ['query one'] }));
-        queryCollection.mockResolvedValue({ hashes: ['h1'], metadata: [{ event_id: 'dup' }] });
+        queryCollection.mockResolvedValue({ hashes: ['h1'], metadata: [{ event_id: 'dup', score: 0.9 }] });
 
         await retrieveEventsWithAgent(params());
         const merged = retrieveEvents.mock.calls[1][0].additionalCandidates;
-        expect(merged.filter(c => c.event_id === 'dup')).toHaveLength(2);
+        const dups = merged.filter(c => c.event_id === 'dup');
+        expect(dups).toHaveLength(1);
+        expect(dups[0].score).toBe(0.9);
+    });
+
+    it('includes archiveCollectionIds in Stage 4 fan-out and stamps _isArchive on archive hits', async () => {
+        retrieveEvents
+            .mockResolvedValueOnce(preSearchResult([]))
+            .mockResolvedValueOnce({ events: [], debug: {} });
+        globalThis.fetch.mockResolvedValue(plannerReply({ queries: ['query one'] }));
+        queryCollection
+            .mockResolvedValueOnce({ hashes: ['l1'], metadata: [{ event_id: 'live1', score: 0.6 }] })
+            .mockResolvedValueOnce({ hashes: ['a1'], metadata: [{ event_id: 'arch1', score: 0.8 }] });
+
+        await retrieveEventsWithAgent(params({
+            liveCollectionIds: ['qdrant:vf_eventbase_live'],
+            archiveCollectionIds: ['qdrant:vf_archiveevent_old'],
+        }));
+
+        expect(queryCollection).toHaveBeenCalledTimes(2);
+        const merged = retrieveEvents.mock.calls[1][0].additionalCandidates;
+        expect(merged).toContainEqual({ event_id: 'arch1', _hash: 'a1', score: 0.8, _isArchive: true });
+    });
+
+    it('routes Stage 4 through _runOneLiveQuery when eventbase_native_rerank is enabled', async () => {
+        retrieveEvents
+            .mockResolvedValueOnce(preSearchResult([]))
+            .mockResolvedValueOnce({ events: [], debug: {} });
+        globalThis.fetch.mockResolvedValue(plannerReply({ queries: ['query one'], filters: { characters_any: ['Aria'] } }));
+        runOneLiveQuery.mockResolvedValueOnce([{ event_id: 'nr1', _hash: 'h1', score: 1.15, _rerankApplied: true }]);
+
+        await retrieveEventsWithAgent(params({
+            settings: agenticSettings({ eventbase_native_rerank: true }),
+            liveCollectionIds: ['qdrant:vf_eventbase_live'],
+        }));
+
+        expect(runOneLiveQuery).toHaveBeenCalledTimes(1);
+        expect(runOneLiveQuery.mock.calls[0][0]).toMatchObject({
+            colId: 'qdrant:vf_eventbase_live',
+            queryText: 'query one',
+            useNativeRerank: true,
+            filters: { characters_any: ['Aria'] },
+        });
+        expect(queryCollection).not.toHaveBeenCalled();
     });
 
     it('lets a failure in the second retrieveEvents call propagate — no fallback at this stage', async () => {

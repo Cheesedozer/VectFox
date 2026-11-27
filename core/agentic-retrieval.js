@@ -20,12 +20,13 @@
  */
 
 import { getContext } from '../../../../extensions.js';
-import { retrieveEvents } from './eventbase-retrieval.js';
+import { retrieveEvents, _runOneLiveQuery, buildEventRerankParams } from './eventbase-retrieval.js';
 import { queryCollection } from './core-vector-api.js';
 import { buildPlannerUserMessage, getAgenticPlannerPrompt } from './prompts-i18n.js';
 import { getOpenRouterApiKey, getCustomApiKey } from './api-keys.js';
 import { getModelConfigErrorMessage } from './model-http-errors.js';
 import { callChatCompletion, errorBodyText } from './llm-transport.js';
+import { cleanText } from './text-cleaning.js';
 import { log } from './log.js';
 
 // Same two-liner bm25-scorer.js and corpus-stats.js already use locally.
@@ -69,7 +70,7 @@ export async function retrieveEventsWithAgent(params) {
     }
 
     // STAGE 3 — gather context for planner and call LLM.
-    const { liveCollectionIds, keywordQuery, searchText, additionalCandidates } = params;
+    const { liveCollectionIds, archiveCollectionIds = [], keywordQuery, searchText, additionalCandidates } = params;
     const llmCfg = _resolveAgenticLLMConfig(settings);
     if (!llmCfg.ok) {
         if (agenticDebug) {
@@ -84,7 +85,7 @@ export async function retrieveEventsWithAgent(params) {
         log.domain('agent', `[VectFox-Agentic] Pre-search returned ${preSearch.events?.length || 0} candidates (top score=${typeof topScore === 'number' ? topScore.toFixed(3) : '—'})`);
     }
 
-    const recentTurns = _getRecentChatForPlanner(settings);
+    const recentTurns = _getRecentChatForPlanner(settings, keywordQuery);
     if (agenticDebug) {
         log.domain('agent', `[VectFox-Agentic] Past chat turns sent to planner: ${recentTurns.length}`);
         log.domain('agent', '[VectFox-Agentic] Narrative context preview (one ~50-word snippet per turn):');
@@ -105,10 +106,6 @@ export async function retrieveEventsWithAgent(params) {
     });
 
     if (agenticDebug) {
-        // Prompt size only — the full prompt is intentionally NOT dumped to keep
-        // the log readable. The narrative-context preview above already shows
-        // what the planner sees per turn; the static system prompt lives in
-        // core/agentic-prompt.js for inspection.
         const systemPromptText = getAgenticPlannerPrompt(settings?.cjk_tokenizer_mode);
         const approxTokens = Math.round((systemPromptText.length + userMessage.length) / 4);
         log.domain('agent', `[VectFox-Agentic] LLM prompt size: system+user approx ${approxTokens} tokens (${systemPromptText.length}+${userMessage.length} chars)`);
@@ -126,16 +123,10 @@ export async function retrieveEventsWithAgent(params) {
         });
     } catch (err) {
         const tLlmMs = _ms(tLlmStart);
-        // A retired/unknown Agent Mode model would otherwise silently degrade to
-        // pre-search forever. Warn the user (once) so they know to fix it; we still
-        // fall back to pre-search below so retrieval keeps working in the meantime.
         const { isInvalidModelConfigError, notifyInvalidModel } = await import('./model-config-notifier.js');
         if (isInvalidModelConfigError(err)) {
             notifyInvalidModel(err.message);
         }
-        // AbortSignal.timeout() throws either a TimeoutError or a generic
-        // "user aborted a request" message depending on the runtime. Detect both
-        // and surface a clearer log line so timeout vs. real error is obvious.
         const isTimeout =
             err?.name === 'TimeoutError' ||
             err?.name === 'AbortError' ||
@@ -150,9 +141,6 @@ export async function retrieveEventsWithAgent(params) {
     const tLlmMs = _ms(tLlmStart);
 
     if (agenticDebug) {
-        // Surface real token usage from the API response (when the provider
-        // returns it — OpenRouter/OpenAI-compatible APIs do). The chars/4
-        // estimate above is a rough guess; this is the truth from the provider.
         const usage = plan && plan.__usage;
         if (usage && usage.prompt_tokens != null) {
             const tokPerSec = usage.completion_tokens != null && tLlmMs > 0
@@ -176,10 +164,14 @@ export async function retrieveEventsWithAgent(params) {
         return preSearch;
     }
 
-    // STAGE 4 — run planner queries in parallel against all live collections.
-    if (!liveCollectionIds?.length) {
+    // STAGE 4 — run planner queries in parallel against all live AND locked archive collections.
+    const fanoutTargets = [
+        ...(liveCollectionIds || []).map(colId => ({ colId, isArchive: false })),
+        ...(archiveCollectionIds || []).map(colId => ({ colId, isArchive: true })),
+    ];
+    if (fanoutTargets.length === 0) {
         if (agenticDebug) {
-            log.domain('agent', '[VectFox-Agentic] No live collections to query — falling back to pre-search only');
+            log.domain('agent', '[VectFox-Agentic] No live or archive collections to query — falling back to pre-search only');
         }
         return preSearch;
     }
@@ -189,6 +181,19 @@ export async function retrieveEventsWithAgent(params) {
         keyword_scoring_method: settings.eventbase_keyword_scoring_method || 'bm25',
     };
     const topK = (settings.eventbase_retrieval_top_k || 8) * 2;
+    const useNativeRerank = (
+        settings.vector_backend === 'qdrant'
+        && settings.hybrid_native_prefer !== false
+        && settings.eventbase_native_rerank === true
+        && typeof _runOneLiveQuery === 'function'
+        && typeof buildEventRerankParams === 'function'
+    );
+    const liveRerankParams = useNativeRerank
+        ? buildEventRerankParams({ settings, chatLength: params.chatLength || 0, skipContextDedup: !!params.skipContextDedup })
+        : null;
+    const archiveRerankParams = useNativeRerank
+        ? buildEventRerankParams({ settings, chatLength: params.chatLength || 0, skipContextDedup: true })
+        : null;
 
     const plannerFilters = _validatePlannerFilters(plan?.filters, settings);
     if (agenticDebug) {
@@ -201,19 +206,37 @@ export async function retrieveEventsWithAgent(params) {
 
     const tFanoutStart = _now();
     const fanoutPromises = [];
-    for (const colId of liveCollectionIds) {
+    for (const { colId, isArchive } of fanoutTargets) {
         for (const queryText of validatedQueries) {
-            fanoutPromises.push(
-                queryCollection(colId, queryText, topK, ebSettings, plannerFilters)
+            const p = useNativeRerank
+                ? _runOneLiveQuery({
+                    colId,
+                    queryText,
+                    topK,
+                    ebSettings,
+                    settings,
+                    useNativeRerank: true,
+                    rerankParams: isArchive ? archiveRerankParams : liveRerankParams,
+                    filters: plannerFilters,
+                }).then(hits => ({
+                    queryText,
+                    hits: isArchive ? hits.map(h => ({ ...h, _isArchive: true })) : hits,
+                }))
+                : queryCollection(colId, queryText, topK, ebSettings, plannerFilters)
                     .then(({ hashes, metadata }) => {
                         if (!hashes?.length) return { queryText, hits: [] };
-                        const hits = metadata.map((meta, i) => ({ ...meta, _hash: hashes[i] }));
+                        const hits = metadata.map((meta, i) => ({
+                            ...meta,
+                            _hash: hashes[i],
+                            ...(isArchive ? { _isArchive: true } : {}),
+                        }));
                         return { queryText, hits };
-                    })
-                    .catch(err => {
-                        log.warn(`[VectFox-Agentic] Query failed (${colId}, "${queryText}"): ${err?.message || err}`);
-                        return { queryText, hits: [] };
-                    })
+                    });
+            fanoutPromises.push(
+                p.catch(err => {
+                    log.warn(`[VectFox-Agentic] Query failed (${colId}, "${queryText}"): ${err?.message || err}`);
+                    return { queryText, hits: [] };
+                })
             );
         }
     }
@@ -223,7 +246,7 @@ export async function retrieveEventsWithAgent(params) {
     const agenticHits = fanoutResults.flatMap(r => r.hits);
 
     if (agenticDebug) {
-        log.domain('agent', `[VectFox-Agentic] Qdrant fanout: ${validatedQueries.length} queries × ${liveCollectionIds.length} collection(s) = ${fanoutPromises.length} parallel calls`);
+        log.domain('agent', `[VectFox-Agentic] Qdrant fanout: ${validatedQueries.length} queries × ${fanoutTargets.length} collection(s) = ${fanoutPromises.length} parallel calls`);
         log.domain('agent', `[VectFox-Agentic] Qdrant fanout complete: ${tFanoutMs}ms`);
         log.domain('agent', '[VectFox-Agentic] Per-query hits:');
         fanoutResults.forEach((r, i) => {
@@ -235,15 +258,34 @@ export async function retrieveEventsWithAgent(params) {
         log.domain('agent', `[VectFox-Agentic] Agentic-only hits (not already in pre-search): ${newHits.length}`);
     }
 
-    // STAGE 5 — re-feed merged candidates through retrieveEvents for canonical rerank.
-    // Pre-search events are passed as their original meta shape; retrieveEvents will
-    // re-score using its 4-weight formula. We also pass through the original
-    // additionalCandidates so archive events still factor in.
-    const mergedAdditional = [
+    // STAGE 5 — deduplicate merged candidates by event_id ?? _hash (keeping max
+    // score) before re-feeding through retrieveEvents so identical hits from
+    // pre-search and fan-out never collide or duplicate when characters[] is empty.
+    const rawMerged = [
         ...(additionalCandidates || []),
         ...(preSearch.events || []),
         ...agenticHits,
     ];
+    const dedupMap = new Map();
+    const unkeyed = [];
+    const candidateScore = (ev) => {
+        if (typeof ev?.score === 'number') return ev.score;
+        if (typeof ev?._finalScore === 'number') return ev._finalScore;
+        if (typeof ev?.vectorScore === 'number') return ev.vectorScore;
+        return 0;
+    };
+    for (const ev of rawMerged) {
+        const key = ev?.event_id ?? ev?._hash;
+        if (key == null) {
+            unkeyed.push(ev);
+            continue;
+        }
+        const prev = dedupMap.get(key);
+        if (!prev || candidateScore(ev) > candidateScore(prev)) {
+            dedupMap.set(key, ev);
+        }
+    }
+    const mergedAdditional = [...dedupMap.values(), ...unkeyed];
 
     const final = await retrieveEvents({
         ...params,
@@ -428,15 +470,30 @@ async function _callPlanner({ systemPrompt, userMessage, llmCfg, timeoutMs }) {
  * has been happening" context for the planner, independent from the embedding-
  * search's searchText parameter.
  */
-function _getRecentChatForPlanner(settings) {
-    const chat = getContext().chat || [];
+function _getRecentChatForPlanner(settings, keywordQuery = '') {
+    const ctx = getContext() || {};
+    const chat = ctx.chat || [];
     const depth = Math.max(1, Math.min(50, settings.agentic_retrieval_chat_depth || 3));
-    return chat
-        .filter(m => !m.is_system)
+    const userName = (ctx.name1 && String(ctx.name1).trim()) || 'User';
+    const charFallback = (ctx.name2 && String(ctx.name2).trim()) || 'Character';
+    const nonSystem = chat.filter(m => !m.is_system);
+
+    // Exclude the trailing user message if it is identical to keywordQuery
+    // (the planner prompt already includes `userMessage` separately).
+    const trimmedQuery = String(keywordQuery || '').trim();
+    let trimmedHistory = nonSystem;
+    if (trimmedQuery && nonSystem.length > 0) {
+        const last = nonSystem[nonSystem.length - 1];
+        if (last?.is_user && String(last.mes || '').trim() === trimmedQuery) {
+            trimmedHistory = nonSystem.slice(0, -1);
+        }
+    }
+
+    return trimmedHistory
         .slice(-depth)
         .map(m => ({
-            speaker: m.is_user ? '{{user}}' : (m.name || '{{character}}'),
-            text: (m.mes || '').toString(),
+            speaker: m.is_user ? (m.name || userName) : (m.name || charFallback),
+            text: cleanText((m.mes || '').toString()),
         }));
 }
 

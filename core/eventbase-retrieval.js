@@ -83,15 +83,30 @@ function _textTokens(text) {
 }
 
 /**
- * Share of words two events' texts have in common (Jaccard index), or null
+ * Extract only the summary line (line 0, without leading "[event_type] ") from
+ * an event so Qdrant metadata lines (CHARS:, KEYS:, [KEYWORDS:]) do not skew
+ * Jaccard word similarity in pairwise duplicate detection.
+ * @param {object} ev
+ * @returns {string}
+ */
+function _summaryLine(ev) {
+    if (ev?.summary && typeof ev.summary === 'string') return ev.summary;
+    const raw = typeof ev?.text === 'string' ? ev.text : '';
+    if (!raw) return '';
+    const firstLine = raw.split('\n')[0] || '';
+    return firstLine.replace(/^\[[^\]]+\]\s*/, '').trim();
+}
+
+/**
+ * Share of words two events' summaries have in common (Jaccard index), or null
  * when either has no text to compare.
  * @param {object} a
  * @param {object} b
  * @returns {number|null} 0..1
  */
 function _textSimilarity(a, b) {
-    const tokensA = _textTokens(a?.summary || a?.text);
-    const tokensB = _textTokens(b?.summary || b?.text);
+    const tokensA = _textTokens(_summaryLine(a));
+    const tokensB = _textTokens(_summaryLine(b));
     if (tokensA.size === 0 || tokensB.size === 0) return null;
     let shared = 0;
     for (const t of tokensA) if (tokensB.has(t)) shared++;
@@ -101,11 +116,14 @@ function _textSimilarity(a, b) {
 /**
  * Recency bonus: exponential decay over the distance from the latest message.
  * Events whose source window ends near the current chat tail score higher.
+ * Archive events (_isArchive) receive a neutral fixed recency (0.25) because
+ * their source_window_end comes from a different chat's index space.
  * @param {object} event
  * @param {number} chatLength
  * @returns {number} 0..1
  */
 function _recencyBonus(event, chatLength) {
+    if (event?._isArchive) return 0.25;
     if (!chatLength || chatLength === 0) return 0.5;
     const endIdx = event.source_window_end ?? 0;
     const age = chatLength - endIdx;
@@ -167,30 +185,67 @@ function _passesSimilarityFloor(meta, minSimilarity) {
     return cosine === null || cosine >= minSimilarity;
 }
 
+const SHORT_LATIN_KEYWORD_RE = /^[a-z0-9]{2,3}$/i;
+
 /**
  * Anchor boost for a single event: a flat bonus when one of its keywords
- * appears verbatim in the user's last message.
+ * appears verbatim in the user's last message. Short Latin keywords (2–3 chars,
+ * e.g. "ai", "arc") require word boundaries so "ai" does not match "said".
  */
 function _anchorBoostFor(meta, anchorText, anchorAmount) {
     if (!(anchorAmount > 0) || !anchorText) return 0;
-    return (meta.keywords || []).some(k => k.length >= 2 && anchorText.includes(k.toLowerCase()))
-        ? anchorAmount : 0;
+    return (meta.keywords || []).some(k => {
+        if (typeof k !== 'string' || k.length < 2) return false;
+        const lower = k.toLowerCase();
+        if (SHORT_LATIN_KEYWORD_RE.test(lower)) {
+            return new RegExp(`\\b${lower}\\b`, 'i').test(anchorText);
+        }
+        return anchorText.includes(lower);
+    }) ? anchorAmount : 0;
 }
 
 /**
- * Run a single live (collection, queryText) lookup. Branches between the native
- * rerank path and the existing queryCollection path.
+ * Build canonical Qdrant native rerank parameters from settings + chatLength.
+ * Exported so archive retrieval and Agent Mode Stage 4 share the exact same
+ * score scale and minSimilarity settings as live pre-search.
+ */
+export function buildEventRerankParams({ settings, chatLength = 0, skipContextDedup = false, cosineInactive = false }) {
+    const minImportance = settings?.eventbase_retrieval_min_importance || 1;
+    const minSimilarity = _resolveMinSimilarity(settings || {});
+    const effectiveCosine = cosineInactive
+        ? 0
+        : (settings?.eventbase_rerank_w_cosine ?? DEFAULT_WEIGHTS.cosine);
+    const weights = _normalizeWeights({
+        cosine: effectiveCosine,
+        importance: settings?.eventbase_rerank_w_importance ?? DEFAULT_WEIGHTS.importance,
+        persist: settings?.eventbase_rerank_w_persist ?? DEFAULT_WEIGHTS.persist,
+        recency: settings?.eventbase_rerank_w_recency ?? DEFAULT_WEIGHTS.recency,
+    });
+    const halfLife = !chatLength || chatLength === 0 ? 40 : Math.max(40, chatLength * 0.20);
+    const dedupDepthForFilter = settings?.deduplication_depth ?? 0;
+    const visibleThreshold = dedupDepthForFilter > 0 ? chatLength - dedupDepthForFilter : -1;
+    return {
+        weights,
+        chatLength: chatLength || 0,
+        halfLife,
+        minImportance,
+        visibleThreshold,
+        applyContextDedupFilter: !skipContextDedup,
+        minSimilarity,
+    };
+}
+
+/**
+ * Run a single live or archive (collection, queryText) lookup. Branches
+ * between the native rerank path and the existing queryCollection path.
+ * Exported so archive retrieval and Agent Mode Stage 4 share the same path.
  *
  * @returns {Promise<Array<object>>} candidate metadata array (each tagged with _hash)
  */
-async function _runOneLiveQuery({
+export async function _runOneLiveQuery({
     colId, queryText, topK, ebSettings, settings,
-    useNativeRerank, rerankParams,
+    useNativeRerank, rerankParams, filters = {},
 }) {
-    // Decide if native rerank is feasible for this specific collection. Even
-    // when the global flag is on, an archive collection routed through Vectra
-    // would fall back to the JS path. Duck-typed on the method presence so we
-    // don't depend on a `.type` property the base interface doesn't define.
     if (useNativeRerank) {
         try {
             const parsed = parseRegistryKey(colId);
@@ -199,7 +254,7 @@ async function _runOneLiveQuery({
                 : await getBackend(settings);
             if (backend && typeof backend.hybridQueryWithRerank === 'function') {
                 const { hashes, metadata } = await backend.hybridQueryWithRerank(
-                    colId, queryText, topK, ebSettings, rerankParams
+                    colId, queryText, topK, ebSettings, rerankParams, {}, filters
                 );
                 const nativeResults = (hashes || []).map((h, i) => ({
                     ...(metadata[i] || {}),
@@ -216,7 +271,7 @@ async function _runOneLiveQuery({
     }
 
     // Legacy path: queryCollection (vector-only or hybrid, depending on settings).
-    const { hashes, metadata } = await queryCollection(colId, queryText, topK, ebSettings);
+    const { hashes, metadata } = await queryCollection(colId, queryText, topK, ebSettings, filters);
     if (!hashes?.length) return [];
     return metadata.map((m, i) => {
         const base = { ...m, _hash: hashes[i] };
@@ -527,22 +582,25 @@ export async function retrieveEvents({ searchText, keywordQuery, chatLength, set
         typeof c.vectorScore === 'number' ? c.vectorScore : 0;
 
     const dedupedEvents = [];
+    const seenEventKeys = new Set();
     for (const candidate of scored) {
+        // Always deduplicate identical event_id or _hash first, regardless of
+        // characters.length or DUPLICATE_WINDOW_GAP (scored is sorted desc so
+        // the highest-scoring copy wins).
+        const identityKey = candidate.event_id != null
+            ? `id:${candidate.event_id}`
+            : (candidate._hash != null ? `h:${candidate._hash}` : null);
+        if (identityKey) {
+            if (seenEventKeys.has(identityKey)) continue;
+            seenEventKeys.add(identityKey);
+        }
+
         let isDuplicate = false;
         for (const accepted of dedupedEvents) {
             if (accepted.event_type !== candidate.event_type) continue;
             if (_characterOverlap(accepted.characters || [], candidate.characters || []) < 0.6) continue;
 
             // Temporal proximity check: only suppress when source windows are close.
-            // Semantics: gap N means "events N or more messages apart are KEPT
-            // (treated as distinct)". So we use STRICT less-than:
-            //   gap=1  → only same-window (distance 0) gets suppressed
-            //   gap=20 → distances 0..19 get suppressed; 20+ are kept
-            //   gap=200 → distances 0..199 get suppressed; 200+ are kept
-            //
-            // When either event is missing source_window_end (unknown timing), we
-            // can't verify proximity — fall back to the old behavior (suppress) to
-            // stay safe against unannotated duplicates.
             const aEnd = accepted.source_window_end;
             const cEnd = candidate.source_window_end;
             const haveTiming = typeof aEnd === 'number' && typeof cEnd === 'number';
@@ -556,18 +614,6 @@ export async function retrieveEvents({ searchText, keywordQuery, chatLength, set
             const textSimilarity = _textSimilarity(accepted, candidate);
             if (textSimilarity !== null && textSimilarity < DUPLICATE_TEXT_SIMILARITY) continue;
 
-            // Score-based escape hatch: high-similarity candidates survive dedup.
-            // IMPORTANT: only apply on the JS path, where `score` is raw cosine /
-            // RRF similarity (typically 0.2-0.6, threshold 0.75 is a real signal).
-            // For `_rerankApplied` (Qdrant native formula path), `score` is the
-            // server-side weighted sum (cosine·RRF + importance + persist + recency)
-            // which routinely lands at 0.8-1.5+ for important persistent events —
-            // applying the same 0.75 threshold would ALWAYS escape dedup and let
-            // ingestion duplicates fill every slot (see Qdrant duplicate-fill bug).
-            // Score override only applies when the accepted event is also on the JS
-            // path (not formula-scored). If accepted._rerankApplied is true, its
-            // formula score is authoritative and a high-cosine sibling chunk must not
-            // escape — that's the exact scenario that causes duplicate chunk injection.
             if (!candidate._rerankApplied && !accepted._rerankApplied) {
                 const candSim = _candidateSimScore(candidate);
                 if (candSim >= DUPLICATE_SCORE_OVERRIDE) {
@@ -587,20 +633,15 @@ export async function retrieveEvents({ searchText, keywordQuery, chatLength, set
     }
 
     // 6. Dedup depth — skip events whose source window is already visible in recent context.
-    // If source_window_end falls within the last deduplication_depth messages, the LLM can
-    // already see that content directly; injecting the event adds redundant information.
-    // Skipped when cross-chat locked: source_window_end belongs to a different conversation
-    // and is meaningless relative to the current chat length.
+    // Archive events (_isArchive) come from a different chat's index space and must NEVER
+    // be filtered against the live chat's deduplication_depth.
     const dedupDepth = settings.deduplication_depth ?? 0;
     const visibleThreshold = dedupDepth > 0 ? chatLength - dedupDepth : -1;
 
     const contextDedupedEvents = (skipContextDedup || dedupDepth <= 0)
         ? dedupedEvents
         : dedupedEvents.filter(e => {
-            // _rerankApplied events were already filtered server-side by the
-            // outer range filter in the formula query (when applyContextDedupFilter
-            // was true). Don't re-filter them or we'd double-apply.
-            if (e._rerankApplied) return true;
+            if (e._rerankApplied || e._isArchive) return true;
             const windowEnd = e.source_window_end ?? -1;
             const inRecentContext = windowEnd >= visibleThreshold;
             if (inRecentContext) {

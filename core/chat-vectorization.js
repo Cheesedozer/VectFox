@@ -47,6 +47,9 @@ const hashCache = new LRUCache(HASH_CACHE_SIZE);
 // Tracks all multi-position extension prompt tags written across turns so they are all cleared
 const writtenPositionTags = new Set();
 
+// Monotonic turn token so timed-out background EventBase requests can never write stale prompts
+let _currentTurnToken = 0;
+
 export { getChatUUID, parseCollectionId, parseRegistryKey };
 
 /**
@@ -1333,9 +1336,11 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             return;
         }
 
-        // Clear extension prompts (main + all position-specific tags from previous runs)
+        // Clear extension prompts (main + EventBase + all position-specific tags from previous runs)
+        const turnToken = dryRun ? 0 : ++_currentTurnToken;
         if (!dryRun) {
             setExtensionPrompt(EXTENSION_PROMPT_TAG, '', settings.position, settings.depth, false);
+            setExtensionPrompt(`${EXTENSION_PROMPT_TAG}_eventbase`, '', settings.position, settings.depth, false);
             const posPrefix = `${EXTENSION_PROMPT_TAG}_pos`;
             const tagsToClear = new Set(writtenPositionTags);
             for (const key of Object.keys(extension_prompts || {})) {
@@ -1364,11 +1369,13 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             const queryText = buildSearchQuery(chat, settings);
             if (queryText) {
                 const { runEventBaseRetrieval } = await import('./eventbase-workflow.js');
-                // Bound retrieval so a hung embedding/query can't freeze the turn.
-                // Soft timeout: on expiry the message proceeds WITHOUT EventBase
-                // injection; the orphaned request is reaped by ST's server-side
-                // timeout. Non-fatal — a thrown timeout/error must not break
-                // generation. See core/constants.js::RETRIEVAL_TIMEOUT_MS.
+                // When Agent Mode is enabled, give the outer timeout enough room for
+                // the planner's own timeout to fire FIRST and cleanly return preSearch
+                // instead of discarding the entire turn's EventBase memories.
+                const eventBaseTimeoutMs = settings.agentic_retrieval_enabled
+                    ? RETRIEVAL_TIMEOUT_MS + Math.min(15000, settings.agentic_retrieval_timeout_ms || 12000)
+                    : RETRIEVAL_TIMEOUT_MS;
+                let eventBaseTimedOut = false;
                 try {
                     await AsyncUtils.timeout(
                         runEventBaseRetrieval({
@@ -1376,18 +1383,15 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
                             searchText: queryText,
                             settings,
                             chatUUID: getChatUUID(),
+                            isStale: () => eventBaseTimedOut || turnToken !== _currentTurnToken,
                         }),
-                        RETRIEVAL_TIMEOUT_MS,
+                        eventBaseTimeoutMs,
                         'EventBase retrieval timed out',
                     );
                 } catch (error) {
+                    eventBaseTimedOut = true;
                     log.error('VectFox EventBase: retrieval error (non-fatal, message sends without event memory):', error);
                 }
-            } else {
-                // Empty query — clear any stale injection from a previous generation.
-                const { setExtensionPrompt } = await import('../../../../../script.js');
-                const { EXTENSION_PROMPT_TAG } = await import('./constants.js');
-                setExtensionPrompt(`${EXTENSION_PROMPT_TAG}_eventbase`, '', settings.position, settings.depth, false);
             }
         } // end if (!dryRun) EventBase block
 

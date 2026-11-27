@@ -299,5 +299,94 @@ describe('retrieveEvents', () => {
             const ids = await run([scene(1, text), scene(2, text, { source_window_end: 120 })]);
             expect(ids.sort()).toEqual(['evt_1', 'evt_2']);
         });
+
+        it('deduplicates identical event_id even when characters[] is empty', async () => {
+            const { events } = await retrieveEvents({
+                searchText: 'q',
+                keywordQuery: 'q',
+                chatLength: 200,
+                settings: baseSettings,
+                liveCollectionIds: [],
+                additionalCandidates: [
+                    makeEvent(1, { event_id: 'dup_0', characters: [], score: 0.4 }),
+                    makeEvent(2, { event_id: 'dup_0', characters: [], score: 0.9 }),
+                ],
+                skipLiveQuery: true,
+            });
+            expect(events).toHaveLength(1);
+            expect(events[0].score).toBe(0.9);
+        });
+
+        it('compares only the summary line so identical CHARS/KEYS metadata lines do not cause false dedup', async () => {
+            const sharedMeta = '\nCHARS: Aria, Leon, Marcus, Elena\nLOCS: Citadel\nKEYS: sword, shield, pact, oath, council, tower';
+            const ids = await run([
+                scene(1, '[dialogue_significant] Aria burns the forged ledger in the courtyard.' + sharedMeta),
+                scene(2, '[dialogue_significant] Leon discovers a hidden tunnel beneath the chapel.' + sharedMeta),
+            ]);
+            expect(ids).toEqual(['evt_1', 'evt_2']);
+        });
+    });
+
+    describe('Step 1.4: archive protection and short-keyword boundary', () => {
+        it('keeps _isArchive events even when deduplication_depth exceeds chatLength and uses fixed 0.25 recency', async () => {
+            const archiveHighIdx = makeEvent(1, {
+                event_id: 'arch_1',
+                source_window_end: 1990,
+                score: 0.6,
+                importance: 5,
+                should_persist: false,
+                _isArchive: true,
+            });
+            const liveRecent = makeEvent(2, {
+                event_id: 'live_recent',
+                source_window_end: 95,
+                score: 0.6,
+                importance: 5,
+                should_persist: false,
+            });
+            const { events } = await retrieveEvents({
+                searchText: 'q',
+                keywordQuery: 'q',
+                chatLength: 100,
+                settings: { ...baseSettings, deduplication_depth: 50 },
+                liveCollectionIds: [],
+                additionalCandidates: [archiveHighIdx, liveRecent],
+                skipLiveQuery: true,
+            });
+            expect(events.map(e => e.event_id)).toEqual(['arch_1']);
+            // Fixed archive recency 0.25 → 0.55*0.6 + 0.20*0.5 + 0.15*0 + 0.10*0.25 = 0.455
+            expect(events[0]._finalScore).toBeCloseTo(0.455, 3);
+        });
+
+        it('requires word boundaries for short 2-3 char Latin keywords in anchor boost', async () => {
+            const evAi = makeEvent(1, {
+                event_id: 'kw_ai',
+                keywords: ['ai'],
+                score: 0.5,
+                importance: 5,
+                should_persist: false,
+                source_window_end: 10,
+            });
+            const noBoost = await retrieveEvents({
+                searchText: 'She said hello',
+                keywordQuery: 'She said hello',
+                chatLength: 200,
+                settings: { ...baseSettings, eventbase_anchor_boost: 0.20 },
+                liveCollectionIds: [],
+                additionalCandidates: [evAi],
+                skipLiveQuery: true,
+            });
+            const withBoost = await retrieveEvents({
+                searchText: 'Ask the AI core',
+                keywordQuery: 'Ask the AI core',
+                chatLength: 200,
+                settings: { ...baseSettings, eventbase_anchor_boost: 0.20 },
+                liveCollectionIds: [],
+                additionalCandidates: [evAi],
+                skipLiveQuery: true,
+            });
+            expect(withBoost.events[0]._finalScore - noBoost.events[0]._finalScore).toBeCloseTo(0.20, 3);
+        });
     });
 });
+

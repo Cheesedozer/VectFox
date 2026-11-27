@@ -21,7 +21,7 @@ import { EventBaseFatalError, EventBaseExtractionError } from './eventbase-schem
 import { extractEvents } from './eventbase-extractor.js';
 import { insertEvents, isWindowAlreadyExtracted, markWindowExtracted, clearExtractionCachesForChat, buildEventBaseCollectionId, isLastWindowExtracted, setVectorizationTip, ensureVectorizationTip, shouldUseTipFallback, getIngestibleMessages } from './eventbase-store.js';
 import { getSavedHashes } from './core-vector-api.js';
-import { retrieveEvents } from './eventbase-retrieval.js';
+import { retrieveEvents, _runOneLiveQuery, buildEventRerankParams } from './eventbase-retrieval.js';
 import { retrieveEventsWithAgent } from './agentic-retrieval.js';
 import { formatEventsForInjectionDetailed } from './eventbase-injection.js';
 import { isCollectionEnabled, isCollectionLockedToChat, setCollectionLock, setCollectionMeta } from './collection-metadata.js';
@@ -937,15 +937,11 @@ function _gatherLockedEventBaseCollections(currentChatId) {
  * @param {string}  [params.chatUUID]  - Override chat UUID
  * @returns {Promise<void>}
  */
-export async function runEventBaseRetrieval({ chat, searchText, settings, chatUUID, dryRun = false, testMessage = null }) {
+export async function runEventBaseRetrieval({ chat, searchText, settings, chatUUID, dryRun = false, testMessage = null, isStale = null }) {
     const uuid = chatUUID || getChatUUID();
     const currentChatId = getCurrentChatId();
 
     // --- Gather all live EventBase collections locked to the current chat ---
-    // The lock — not the chat UUID — is the activation gate. The UUID embedded
-    // in the collection ID exists for write-side collision avoidance, not for
-    // read-time activation. A user can lock any EventBase collection to the
-    // current chat (e.g. after branching) and we should query it.
     const lockedLiveCollections = _gatherLockedEventBaseCollections(currentChatId);
     const queryEventbase = lockedLiveCollections.length > 0;
 
@@ -957,7 +953,7 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
     if (!queryEventbase && archiveCollections.length === 0) {
         log.lifecycle('[EventBase] No live collection and no archive collections — skipping Phase A');
         if (dryRun) return { injectionText: null, eventCount: 0, lockedCollectionsCount: lockedLiveCollections.length, archiveCollectionsCount: archiveCollections.length };
-        setExtensionPrompt(EVENTBASE_PROMPT_TAG, '', settings.position, settings.depth, false);
+        if (!isStale?.()) setExtensionPrompt(EVENTBASE_PROMPT_TAG, '', settings.position, settings.depth, false);
         return;
     }
 
@@ -980,58 +976,77 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
         log.verbose(`[EventBase] Keyword query (user last message, ${keywordQuery.length} chars):`, keywordQuery.slice(0, 120));
     }
 
-    // --- Query archive event collections in parallel ---
-    // Archive events are stored with the same schema as live EventBase events so we
-    // query them via queryCollection directly and attach _hash.
+    const chatLength = getIngestibleMessages(getContext().chat || chat).length;
+
+    // --- Query archive event collections in parallel (dual-query + native rerank) ---
+    // Archive events belong to a different chat's index space, so we disable
+    // context dedup filtering and stamp `_isArchive: true` (neutral recency 0.25,
+    // never filtered by live chat deduplication_depth).
     const topK = (settings.eventbase_retrieval_top_k || 10) * 2;
     const ebSettings = { ...settings, keyword_scoring_method: settings.eventbase_keyword_scoring_method || 'bm25' };
-    const archiveEventPromises = archiveCollections.map(async ({ registryKey: archKey, collectionId: archColId }) => {
-        try {
-            // Canonical routing (Doc/collection_helper.md): pass registry-key
-            // form so queryCollection routes per-collection-backend. Previously
-            // passed the bare `archColId` which silently sent every archive
-            // query through settings.vector_backend.
-            const { hashes, metadata } = await queryCollection(archKey, effectiveSearchText, topK, ebSettings);
-            if (!hashes?.length) return [];
-            return metadata.map((meta, i) => ({ ...meta, _hash: hashes[i] }));
-        } catch (err) {
-            log.error(`[EventBase] Archive event collection query failed (${archColId}):`, err);
-            return [];
-        }
+    const useNativeRerank = (
+        settings.vector_backend === 'qdrant'
+        && settings.hybrid_native_prefer !== false
+        && settings.eventbase_native_rerank === true
+    );
+    const archiveRerankParams = buildEventRerankParams({
+        settings,
+        chatLength,
+        skipContextDedup: true,
     });
+    const archiveQueryTexts = [keywordQuery, effectiveSearchText]
+        .filter(q => q && String(q).trim())
+        .filter((q, i, arr) => arr.indexOf(q) === i);
+
+    const archiveEventPromises = [];
+    for (const { registryKey: archKey, collectionId: archColId } of archiveCollections) {
+        for (const qText of archiveQueryTexts) {
+            archiveEventPromises.push(
+                _runOneLiveQuery({
+                    colId: archKey,
+                    queryText: qText,
+                    topK,
+                    ebSettings,
+                    settings,
+                    useNativeRerank,
+                    rerankParams: archiveRerankParams,
+                })
+                    .then(hits => hits.map(meta => ({ ...meta, _isArchive: true })))
+                    .catch(err => {
+                        log.error(`[EventBase] Archive event collection query failed (${archColId}):`, err);
+                        return [];
+                    })
+            );
+        }
+    }
 
     const archiveResults = await Promise.all(archiveEventPromises);
-    const additionalCandidates = archiveResults.flat();
+    // Dedup archive dual-query hits by event_id / _hash keeping max score
+    const archiveMap = new Map();
+    for (const ev of archiveResults.flat()) {
+        const key = ev.event_id ?? ev._hash ?? JSON.stringify(ev);
+        const prev = archiveMap.get(key);
+        if (!prev || (ev.score ?? 0) > (prev.score ?? 0)) {
+            archiveMap.set(key, ev);
+        }
+    }
+    const additionalCandidates = [...archiveMap.values()];
 
     if (additionalCandidates.length > 0) {
-        log.verbose(`[EventBase] Queried ${archiveCollections.length} archive event collection(s) → ${additionalCandidates.length} event(s)`);
+        log.verbose(`[EventBase] Queried ${archiveCollections.length} archive event collection(s) → ${additionalCandidates.length} unique event(s)`);
     }
 
     // Cross-chat lock: collection UUID embedded in the ID differs from the current chat UUID.
-    // When locked cross-chat, source_window_end values belong to a different conversation and
-    // cannot be compared to the current chat length — skip the context-dedup step entirely.
     const isCrossChat = lockedLiveCollections.some(c => !c.collectionId.includes(uuid));
 
-    // When `agentic_retrieval_enabled` is true and backend is Qdrant, route through
-    // retrieveEventsWithAgent — it runs the pre-search itself, calls the planner,
-    // fans out parallel queries, and re-feeds everything through retrieveEvents'
-    // canonical re-ranker. Otherwise it returns the pre-search output unchanged,
-    // making it a safe drop-in replacement.
     const retrieveFn = settings.agentic_retrieval_enabled ? retrieveEventsWithAgent : retrieveEvents;
     const { events, debug } = await retrieveFn({
         searchText: effectiveSearchText,
         keywordQuery,
-        // Same index space as the stored source_window_end values.
-        chatLength: getIngestibleMessages(getContext().chat || chat).length,
+        chatLength,
         settings,
-        // Canonical routing (Doc/collection_helper.md): pass registry-key form
-        // ("backend:id") so queryCollection's resolveBackendForCollection picks the right
-        // backend per-collection. Previously passing the bare collectionId
-        // here silently routed EVERY locked collection through
-        // settings.vector_backend, breaking mixed-backend users (e.g. a
-        // standard EventBase locked + a qdrant EventBase locked at the same
-        // time would both query whichever backend was the default).
         liveCollectionIds: lockedLiveCollections.map(c => c.registryKey),
+        archiveCollectionIds: archiveCollections.map(c => c.registryKey),
         additionalCandidates,
         skipLiveQuery: !queryEventbase,
         skipContextDedup: isCrossChat,
@@ -1039,10 +1054,15 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
 
     log.trace('[EventBase] Retrieval debug:', debug);
 
+    if (!dryRun && isStale?.()) {
+        log.warn('[EventBase] Retrieval finished after turn timed out or was superseded — skipping stale prompt write');
+        return;
+    }
+
     if (!events?.length) {
         log.lifecycle('[EventBase] No events to inject');
-        log.verbose(`[EventBase Popup] no-events branch gate: retrieval_popup_on_result=${settings.retrieval_popup_on_result} → fire=${!!settings.retrieval_popup_on_result}`);
-        if (settings.retrieval_popup_on_result) {
+        log.verbose(`[EventBase Popup] no-events branch gate: retrieval_popup_on_result=${settings.retrieval_popup_on_result} → fire=${!dryRun && !!settings.retrieval_popup_on_result}`);
+        if (!dryRun && settings.retrieval_popup_on_result) {
             const rawCount = debug?.rawCount ?? 0;
             const msg = rawCount > 0
                 ? `EventBase: ${rawCount} event(s) already in context`
@@ -1064,8 +1084,8 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
         return;
     }
 
-    log.verbose(`[EventBase Popup] success gate: retrieval_popup_on_result=${settings.retrieval_popup_on_result}, dryRun=${dryRun}, injectedCount=${injectedCount} → fire=${!!settings.retrieval_popup_on_result}`);
-    if (settings.retrieval_popup_on_result) {
+    log.verbose(`[EventBase Popup] success gate: retrieval_popup_on_result=${settings.retrieval_popup_on_result}, dryRun=${dryRun}, injectedCount=${injectedCount} → fire=${!dryRun && !!settings.retrieval_popup_on_result}`);
+    if (!dryRun && settings.retrieval_popup_on_result) {
         toastr.success(`EventBase: ${injectedCount} event(s) injected`, 'VectFox Retrieval');
     }
 
@@ -1084,6 +1104,11 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
     // Dry-run: return text without touching the extension prompt slot
     if (dryRun) {
         return { injectionText, eventCount: injectedCount, lockedCollectionsCount: lockedLiveCollections.length, archiveCollectionsCount: archiveCollections.length };
+    }
+
+    if (isStale?.()) {
+        log.warn('[EventBase] Turn became stale before prompt write — aborting injection');
+        return;
     }
 
     // Clear any previous EventBase injection
