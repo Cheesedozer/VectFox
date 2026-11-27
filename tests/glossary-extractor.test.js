@@ -82,6 +82,17 @@ describe('injectGlossary', () => {
         expect(out.text).toBe('Bulwark (character)\n[Glossary: FHOB = Federal Hero Oversight Bureau]\nThe FHOB licenses Bulwark.');
     });
 
+    it('inserts glossary lines after HIDDEN_TRUTH_TAG on hidden Auto-Reformat entries', () => {
+        const chunk = {
+            text: 'Bulwark: Hidden truth (character)\n[Hidden truth, not public knowledge]\nThe FHOB secretly funds Bulwark.',
+            metadata: { entry_type: 'character', hidden: true },
+        };
+        const [out] = injectGlossary([chunk], glossary);
+        expect(out.text).toBe(
+            'Bulwark: Hidden truth (character)\n[Hidden truth, not public knowledge]\n[Glossary: FHOB = Federal Hero Oversight Bureau]\nThe FHOB secretly funds Bulwark.'
+        );
+    });
+
     it('prepends a glossary line to a chunk that references the bare acronym', () => {
         const chunks = [{ text: 'Threat Level (FHOB): Severe', metadata: {} }];
         const result = injectGlossary(chunks, glossary);

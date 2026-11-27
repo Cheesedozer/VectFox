@@ -44,6 +44,9 @@ import {
 // Hash cache for performance
 const hashCache = new LRUCache(HASH_CACHE_SIZE);
 
+// Tracks all multi-position extension prompt tags written across turns so they are all cleared
+const writtenPositionTags = new Set();
+
 export { getChatUUID, parseCollectionId, parseRegistryKey };
 
 /**
@@ -77,9 +80,10 @@ function getTextWithoutAttachments(message) {
  * @param {object[]} chunks Chunks with metadata
  * @param {object[]} chat Chat messages for context
  * @param {object} settings VECTFOX settings
+ * @param {object} [runtimeContext] Runtime generation metadata (generationType, isGroupChat, currentCharacter, activeLorebookEntries)
  * @returns {Promise<object[]>} Filtered chunks
  */
-async function applyChunkConditions(chunks, chat, settings) {
+async function applyChunkConditions(chunks, chat, settings, runtimeContext = {}) {
     let filtered = chunks;
 
     // Check if any chunks have conditions (from chunk metadata)
@@ -98,24 +102,23 @@ async function applyChunkConditions(chunks, chat, settings) {
         return filtered;
     }
 
-    // Build search context for condition evaluation
-    const context = buildSearchContext(chat, settings.query || 10, chunksWithConditions, {
-        generationType: settings.generationType || 'normal',
-        isGroupChat: settings.isGroupChat || false,
-        currentCharacter: settings.currentCharacter || null,
-        activeLorebookEntries: settings.activeLorebookEntries || [],
+    const stContext = getContext();
+    const contextWindow = Math.max(settings.query || 3, 10);
+
+    // Build search context for condition evaluation using live runtime metadata
+    const context = buildSearchContext(chat, contextWindow, chunksWithConditions, {
+        generationType: runtimeContext.generationType || 'normal',
+        isGroupChat: runtimeContext.isGroupChat ?? (stContext.groupId != null),
+        currentCharacter: runtimeContext.currentCharacter ?? (stContext.name2 || null),
+        activeLorebookEntries: runtimeContext.activeLorebookEntries || [],
+        currentChatId: runtimeContext.currentChatId ?? getCurrentChatId(),
+        currentCharacterId: runtimeContext.currentCharacterId ?? getCharacterLockKey(stContext),
         activationHistory: window.VectFox_ActivationHistory || {}
     });
 
-    // Filter chunks by their conditions
+    // Filter chunks by their conditions (activation history is tracked after
+    // limitInjectedChunks so dropped chunks do not consume cooldowns)
     const conditionFilteredChunks = filterChunksByConditions(chunksWithConditions, context);
-
-    // Track activation for frequency conditions
-    conditionFilteredChunks.forEach(chunk => {
-        if (chunk.conditions?.enabled) {
-            trackChunkActivation(chunk.hash, chat.length);
-        }
-    });
 
     log.verbose(`VectFox: Chunk conditions filtered ${filtered.length} → ${conditionFilteredChunks.length}`);
     return conditionFilteredChunks;
@@ -297,16 +300,21 @@ async function queryAndMergeCollections(activeCollections, queryText, settings, 
     let chunksForVisualizer = [];
     const effectiveTopK = settings.top_k ?? settings.insert;
 
-    // PERF: Build hash-to-message Map once for O(1) lookups instead of O(n) find() per chunk
-    const chatHashMap = new Map();
-    for (const msg of chat) {
-        if (msg.mes) {
-            const hash = getStringHash(substituteParams(getTextWithoutAttachments(msg)));
-            if (!chatHashMap.has(hash)) {
-                chatHashMap.set(hash, msg);
+    // PERF: Build hash-to-message Map lazily only if a returned chunk lacks meta.text
+    let chatHashMap = null;
+    const getChatHashMap = () => {
+        if (chatHashMap) return chatHashMap;
+        chatHashMap = new Map();
+        for (const msg of chat) {
+            if (msg.mes) {
+                const hash = getStringHash(substituteParams(getTextWithoutAttachments(msg)));
+                if (!chatHashMap.has(hash)) {
+                    chatHashMap.set(hash, msg);
+                }
             }
         }
-    }
+        return chatHashMap;
+    };
 
     for (const collectionId of activeCollections) {
         try {
@@ -336,9 +344,9 @@ async function queryAndMergeCollections(activeCollections, queryText, settings, 
                 let textSource = 'metadata';
 
                 // Fallback: try to find in chat messages if not in metadata
-                // PERF: Use pre-built Map for O(1) lookup instead of O(n) find()
+                // PERF: Use lazily-built Map for O(1) lookup instead of hashing full chat up front
                 if (!text) {
-                    const chatMessage = chatHashMap.get(hash);
+                    const chatMessage = getChatHashMap().get(hash);
                     text = chatMessage ? substituteParams(chatMessage.mes) : '(text not found)';
                     textSource = chatMessage ? 'chat_lookup' : 'not_found';
 
@@ -419,15 +427,19 @@ async function expandSummaryChunks(chunks, activeCollections, settings, debugDat
         const parentHash = meta.parentHash;
 
         if (isSummary && parentHash) {
-            // Track this summary for parent lookup
+            // Track this summary for parent lookup (preserve numeric hash type for strict Set/Map matches)
+            const typedParentHash = (typeof parentHash === 'string' && /^-?\d+$/.test(parentHash))
+                ? Number(parentHash)
+                : parentHash;
             parentHashesNeeded.set(String(parentHash), {
+                parentHash: typedParentHash,
                 summaryChunk: chunk,
                 collectionId: chunk.collectionId
             });
 
             addTrace(debugData, 'summary_expansion', `Summary chunk found, will expand to parent`, {
                 summaryHash: chunk.hash,
-                parentHash: parentHash,
+                parentHash: typedParentHash,
                 summaryScore: chunk.score?.toFixed(3),
                 collectionId: chunk.collectionId
             });
@@ -445,12 +457,12 @@ async function expandSummaryChunks(chunks, activeCollections, settings, debugDat
     // Second pass: fetch parent chunks from the vector DB
     // Group by collection for efficiency
     const parentsByCollection = new Map();
-    for (const [parentHash, info] of parentHashesNeeded) {
+    for (const [, info] of parentHashesNeeded) {
         const collectionId = info.collectionId;
         if (!parentsByCollection.has(collectionId)) {
             parentsByCollection.set(collectionId, []);
         }
-        parentsByCollection.get(collectionId).push({ parentHash, summaryChunk: info.summaryChunk });
+        parentsByCollection.get(collectionId).push({ parentHash: info.parentHash, summaryChunk: info.summaryChunk });
     }
 
     // Fetch parents from each collection
@@ -464,18 +476,20 @@ async function expandSummaryChunks(chunks, activeCollections, settings, debugDat
                 const chunkLookup = new Map();
                 for (let i = 0; i < collectionData.hashes.length; i++) {
                     const hash = String(collectionData.hashes[i]);
-                    chunkLookup.set(hash, collectionData.metadata[i]);
+                    chunkLookup.set(hash, { rawHash: collectionData.hashes[i], meta: collectionData.metadata[i] });
                 }
 
                 // Find each parent and create expanded chunk
                 for (const { parentHash, summaryChunk } of parentInfos) {
-                    const parentData = chunkLookup.get(String(parentHash));
+                    const entry = chunkLookup.get(String(parentHash));
+                    const parentData = entry?.meta;
 
                     if (parentData) {
+                        const resolvedHash = entry.rawHash !== undefined ? entry.rawHash : parentHash;
                         // Found parent - create expanded chunk with parent's text but summary's score
                         const expandedChunk = {
                             ...summaryChunk,
-                            hash: parentHash, // Use parent's hash for deduplication
+                            hash: resolvedHash, // Use parent's typed hash for deduplication & link matching
                             text: stripKeywordTail(parentData.text) || parentData.mes || '(parent text not found)',
                             metadata: {
                                 ...parentData,
@@ -491,7 +505,7 @@ async function expandSummaryChunks(chunks, activeCollections, settings, debugDat
 
                         expandedChunks.push(expandedChunk);
 
-                        recordChunkFate(debugData, parentHash, 'summary_expansion', 'passed',
+                        recordChunkFate(debugData, resolvedHash, 'summary_expansion', 'passed',
                             `Expanded from summary #${summaryChunk.hash}`, {
                                 summaryHash: summaryChunk.hash,
                                 parentTextLength: expandedChunk.text?.length || 0,
@@ -499,7 +513,7 @@ async function expandSummaryChunks(chunks, activeCollections, settings, debugDat
                             });
 
                         addTrace(debugData, 'summary_expansion', `Parent chunk retrieved`, {
-                            parentHash: parentHash,
+                            parentHash: resolvedHash,
                             summaryHash: summaryChunk.hash,
                             parentTextLength: expandedChunk.text?.length || 0
                         });
@@ -581,7 +595,7 @@ function applyThresholdFilter(chunks, threshold, debugData) {
  * @param {object} debugData Debug tracking object
  * @returns {Promise<object[]>} Chunks that passed conditions
  */
-async function applyConditionsStage(chunks, chat, settings, debugData) {
+async function applyConditionsStage(chunks, chat, settings, debugData, runtimeContext = {}) {
     const beforeCount = chunks.length;
     // PERF: Build a Map of hash -> chunk data for tracking instead of copying entire array
     const chunkDataByHash = new Map(chunks.map(c => [c.hash, { score: c.score, conditions: c.metadata?.conditions }]));
@@ -591,7 +605,7 @@ async function applyConditionsStage(chunks, chat, settings, debugData) {
         hasConditions: chunks.some(c => c.metadata?.conditions)
     });
 
-    const filtered = await applyChunkConditions(chunks, chat, settings);
+    const filtered = await applyChunkConditions(chunks, chat, settings, runtimeContext);
 
     // Record which chunks were dropped by conditions
     const afterConditionsHashes = new Set(filtered.map(c => c.hash));
@@ -842,7 +856,7 @@ function limitInjectedChunks(chunks, settings, debugData) {
  * @param {object} debugData Debug tracking object
  * @returns {{toInject: object[], skipped: object[]}} Chunks to inject and skipped duplicates
  */
-function deduplicateChunks(chunks, chat, settings, debugData) {
+export function deduplicateChunks(chunks, chat, settings, debugData) {
     // Determine how far back to check for duplicates
     // Default to 50 messages if not specified (reasonable context window)
     const deduplicationDepth = settings.deduplication_depth ?? 50;
@@ -853,8 +867,25 @@ function deduplicateChunks(chunks, chat, settings, debugData) {
         deduplicationDepth: deduplicationDepth
     });
 
+    // 0 (or negative) means context deduplication is disabled — do NOT hash the chat
+    if (deduplicationDepth <= 0) {
+        log.verbose('[VECTFOX Dedup] deduplication_depth <= 0 — skipping chat context hashing');
+        for (const chunk of chunks) {
+            recordChunkFate(debugData, chunk.hash, 'injection', 'passed',
+                'Context deduplication disabled (depth = 0) - will inject',
+                { score: chunk.score, collectionId: chunk.collectionId }
+            );
+        }
+        addTrace(debugData, 'injection', 'Deduplication skipped (depth = 0)', {
+            totalChunks: chunks.length,
+            toInject: chunks.length,
+            skippedDuplicates: 0
+        });
+        return { toInject: [...chunks], skipped: [] };
+    }
+
     // Only check the most recent N messages (within context window)
-    const recentMessages = deduplicationDepth > 0 && deduplicationDepth < chat.length
+    const recentMessages = deduplicationDepth < chat.length
         ? chat.slice(-deduplicationDepth)
         : chat;
 
@@ -1143,9 +1174,8 @@ function injectChunksIntoPrompt(chunksToInject, settings, debugData) {
     let groupIndex = 0;
 
     for (const [key, group] of positionGroups) {
-        // Build text for this position group (no global wrapper - that goes on outermost only)
-        const groupSettings = { ...settings, rag_context: '', rag_xml_tag: '' };
-        const groupText = buildNestedInjectionText(group.chunks, groupSettings);
+        // Preserve global rag_context / rag_xml_tag wrapper on each position group
+        const groupText = buildNestedInjectionText(group.chunks, settings);
 
         if (injectionDebug) {
             log.domain('injection', `[VECTFOX Injection Control] Position group ${groupIndex + 1}/${positionGroups.size}: key="${key}", chunks=${group.chunks.length}, textLength=${groupText.length}`);
@@ -1154,8 +1184,9 @@ function injectChunksIntoPrompt(chunksToInject, settings, debugData) {
             });
         }
 
-        // Use unique tag per position group
+        // Use unique tag per position group and remember it for clean clearing next turn
         const tag = `${EXTENSION_PROMPT_TAG}_pos${groupIndex}`;
+        writtenPositionTags.add(tag);
 
         setExtensionPrompt(tag, groupText, group.position, group.depth, false);
 
@@ -1198,13 +1229,9 @@ function injectChunksIntoPrompt(chunksToInject, settings, debugData) {
 
 /**
  * Boosts chunks whose keyword tags (Auto-Reformat or heuristic) are hit by
- * the query to a perfect score, then re-sorts so the boosted chunks lead,
- * ordered among themselves by their original score. Binary match, not
- * diminishing-returns weighting (the tags' weights are not used). This is
- * rearrangeChat's STAGE 4.3, pulled out into its own function so it's
- * testable without driving the whole rearrangeChat pipeline (see
- * diagnostics/production-tests.js). What counts as a hit is decided by
- * matchChunkKeywords in keyword-boost.js.
+ * the query using a bounded additive bonus capped at 0.99 (so forceLinked
+ * chunks at 1.0 are never evicted by keyword ties), then re-sorts descending.
+ * What counts as a hit is decided by matchChunkKeywords in keyword-boost.js.
  * Mutates `chunks` in place.
  *
  * @param {object[]} chunks
@@ -1223,25 +1250,42 @@ export function applyQueryKeywordBoost(chunks, queryKeywordTexts, debugData = nu
         const rawKeywords = chunk.metadata?.keywords?.length > 0
             ? chunk.metadata.keywords
             : (getChunkMetadata(String(chunk.hash))?.keywords || []);
-        const chunkKeywords = rawKeywords
-            .map(kw => (typeof kw === 'object' ? kw.text : kw)?.toLowerCase())
-            .filter(Boolean);
+        const weightByText = new Map();
+        const chunkKeywords = [];
+        for (const kw of rawKeywords) {
+            const text = (typeof kw === 'object' ? kw?.text : kw)?.toLowerCase();
+            if (!text) continue;
+            chunkKeywords.push(text);
+            const w = typeof kw === 'object' && Number.isFinite(kw?.weight) ? kw.weight : 1.5;
+            weightByText.set(text, Math.max(weightByText.get(text) ?? 0, w));
+        }
 
         const matchedKeywords = matchChunkKeywords(chunkKeywords, queryKeywordTexts, queryText);
 
         if (matchedKeywords.length > 0) {
-            const oldScore = chunk.score;
+            const oldScore = chunk.score ?? 0;
+            let maxMatchedWeight = 1.5;
+            for (const mk of matchedKeywords) {
+                const w = weightByText.get(mk);
+                if (w && w > maxMatchedWeight) maxMatchedWeight = w;
+            }
+            // Mildly scale the additive bonus with tag weight (0.85x..1.25x), capped at +0.20 and <= 0.99
+            const weightFactor = Math.max(0.85, Math.min(1.25, maxMatchedWeight / 1.5));
+            const bonus = Math.min(0.20, (0.10 + 0.03 * (matchedKeywords.length - 1)) * weightFactor);
+            const newScore = Math.min(0.99, Math.max(oldScore, oldScore + bonus));
+
             chunk.keywordMatched = true;
             chunk.matchedQueryKeywords = matchedKeywords;
-            chunk.score = 1.0; // 100% perfect match
-            chunk.originalScore = oldScore;
+            chunk.originalScore = chunk.originalScore ?? oldScore;
+            chunk.score = newScore;
             keywordMatchCount++;
 
             if (debugData) {
                 addTrace(debugData, 'keyword_boost', `Chunk boosted by ${matchedKeywords.length} keyword(s)`, {
                     hash: chunk.hash,
                     matchedKeywords,
-                    newScore: 1.0,
+                    bonus: Number(bonus.toFixed(4)),
+                    newScore,
                     oldScore
                 });
             }
@@ -1289,15 +1333,18 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             return;
         }
 
-        // Clear extension prompts (main + any position-specific tags from previous run)
+        // Clear extension prompts (main + all position-specific tags from previous runs)
         if (!dryRun) {
             setExtensionPrompt(EXTENSION_PROMPT_TAG, '', settings.position, settings.depth, false);
-            for (let i = 0; i < 10; i++) {
-                const posTag = `${EXTENSION_PROMPT_TAG}_pos${i}`;
-                if (extension_prompts[posTag]) {
-                    setExtensionPrompt(posTag, '', 0, 0, false);
-                }
+            const posPrefix = `${EXTENSION_PROMPT_TAG}_pos`;
+            const tagsToClear = new Set(writtenPositionTags);
+            for (const key of Object.keys(extension_prompts || {})) {
+                if (key.startsWith(posPrefix)) tagsToClear.add(key);
             }
+            for (const posTag of tagsToClear) {
+                setExtensionPrompt(posTag, '', 0, 0, false);
+            }
+            writtenPositionTags.clear();
         }
 
         if (!getCurrentChatId() || !Array.isArray(chat)) {
@@ -1370,22 +1417,27 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         const extractionLevel = settings.keyword_extraction_level || 'balanced';
         const queryKeywords = extractChatKeywords(queryText, {
             level: extractionLevel,
-            baseWeight: settings.keyword_boost_base_weight || 1.5
+            baseWeight: settings.keyword_boost_base_weight || 1.5,
+            settings,
         });
         const queryKeywordTexts = queryKeywords.map(kw => kw.text.toLowerCase());
         log.trace(`VectFox: Extracted ${queryKeywords.length} keywords from query:`, queryKeywordTexts);
 
+        // Build shared runtime metadata for collection & chunk condition evaluators
+        const stContext = getContext();
+        const conditionRuntimeContext = {
+            generationType: type || 'normal',
+            isGroupChat: stContext.groupId != null,
+            currentCharacter: stContext.name2 || null,
+            activeLorebookEntries: [],
+            currentChatId: getCurrentChatId(),
+            currentCharacterId: getCharacterLockKey(stContext),
+        };
+
         // === STAGE 3: Filter by activation conditions ===
         let activeCollections = [];
         if (hasCollections) {
-            const searchContext = buildSearchContext(chat, settings.query || 10, [], {
-                generationType: type || 'normal',
-                isGroupChat: getContext().groupId != null,
-                currentCharacter: getContext().name2 || null,
-                activeLorebookEntries: [],
-                currentChatId: getCurrentChatId(),
-                currentCharacterId: getCharacterLockKey(getContext())
-            });
+            const searchContext = buildSearchContext(chat, Math.max(settings.query || 3, 10), [], conditionRuntimeContext);
             activeCollections = await filterActiveCollections(collectionsToQuery, searchContext);
         }
 
@@ -1442,7 +1494,7 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         //     world-info-integration.js, untouched here)
         // We suppress the ChunkBase popups when activeCollections is empty (WI-only mode)
         // — the "0 results" message would just be misleading noise.
-        if (activeCollections.length > 0 && settings.retrieval_popup_on_start) {
+        if (activeCollections.length > 0 && settings.retrieval_popup_on_start && !dryRun) {
             toastr.info(`Retrieving context from ${activeCollections.length} collection(s)...`, 'VectFox Retrieval');
         }
 
@@ -1462,18 +1514,8 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             chunks = [];
         }
 
-        if (activeCollections.length > 0 && settings.retrieval_popup_on_result) {
+        if (activeCollections.length > 0 && settings.retrieval_popup_on_result && !dryRun) {
             toastr.success(`Retrieved ${chunks.length} result(s) from backend`, 'VectFox Retrieval');
-        }
-
-        // === STAGE 4.3: Boost chunks with matching query keywords ===
-        if (chunks.length > 0) {
-            const keywordMatchCount = applyQueryKeywordBoost(chunks, queryKeywordTexts, debugData, queryText);
-            if (keywordMatchCount > 0) {
-                log.verbose(`VectFox: Boosted ${keywordMatchCount}/${chunks.length} chunks with matching keywords to 100% score`);
-            } else {
-                log.verbose(`VectFox: No chunks matched query keywords, all ${chunks.length} chunks keep original scores`);
-            }
         }
 
         log.verbose(`VectFox: Retrieved ${chunks.length} total chunks from ${activeCollections.length} collections`);
@@ -1496,8 +1538,18 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         chunks = applyThresholdFilter(chunks, threshold, debugData);
         debugData.stages.afterThreshold = [...chunks];
 
+        // === STAGE 6.3: Boost chunks with matching query keywords (after threshold filter) ===
+        if (chunks.length > 0) {
+            const keywordMatchCount = applyQueryKeywordBoost(chunks, queryKeywordTexts, debugData, queryText);
+            if (keywordMatchCount > 0) {
+                log.verbose(`VectFox: Boosted ${keywordMatchCount}/${chunks.length} chunks with matching keywords`);
+            } else {
+                log.verbose(`VectFox: No chunks matched query keywords, all ${chunks.length} chunks keep original scores`);
+            }
+        }
+
         // === STAGE 8: Chunk conditions ===
-        chunks = await applyConditionsStage(chunks, chat, settings, debugData);
+        chunks = await applyConditionsStage(chunks, chat, settings, debugData, conditionRuntimeContext);
         debugData.stages.afterConditions = [...chunks];
         debugData.stats.afterConditions = chunks.length;
 
@@ -1526,6 +1578,15 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
 
         // === STAGE 9.5: Repeated text and the overall limit ===
         const chunksToInject = limitInjectedChunks(notInChat, settings, debugData);
+
+        // Track cooldown/frequency activation ONLY for chunks that actually survive to injection
+        if (!dryRun) {
+            for (const chunk of chunksToInject) {
+                if (chunk.conditions?.enabled) {
+                    trackChunkActivation(chunk.hash, chat.length);
+                }
+            }
+        }
 
         log.verbose(`[VECTFOX Deduplication] After deduplication: ${chunksToInject.length} to inject, ${skippedDuplicates.length} skipped`);
         if (skippedDuplicates.length > 0) {

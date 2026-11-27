@@ -106,6 +106,34 @@ describe('joinStoredParts', () => {
         expect(text.startsWith('Ironclad Agency (organization)\nIts lead hero is Bulwark')).toBe(true);
         expect(joinStoredParts([])).toBe('');
     });
+
+    it('lifts and deduplicates [Glossary: ...] lines across hidden split parts (new and legacy order)', () => {
+        const hidden = { ...ENTRY, name: 'Bulwark: Hidden truth', hidden: true, affiliation: '', relationships: [] };
+        const rawParts = storedParts(hidden, ['The FHOB hides her condition.', 'The FHOB tracks her vitals.']);
+        // Simulate new order (after HIDDEN_TRUTH_TAG) on part 0 and legacy order (before HIDDEN_TRUTH_TAG) on part 1
+        rawParts[0] = {
+            ...rawParts[0],
+            text: rawParts[0].text.replace(
+                '[Hidden truth, not public knowledge]\n',
+                '[Hidden truth, not public knowledge]\n[Glossary: FHOB = Federal Hero Oversight Bureau]\n',
+            ),
+        };
+        rawParts[1] = {
+            ...rawParts[1],
+            text: rawParts[1].text.replace(
+                '\n[Hidden truth, not public knowledge]',
+                '\n[Glossary: FHOB = Federal Hero Oversight Bureau]\n[Hidden truth, not public knowledge]',
+            ),
+        };
+        const text = joinStoredParts(rawParts);
+        expect(text).toBe(
+            'Bulwark: Hidden truth (organization)\n' +
+            '[Hidden truth, not public knowledge]\n' +
+            '[Glossary: FHOB = Federal Hero Oversight Bureau]\n' +
+            'The FHOB hides her condition.\n\n' +
+            'The FHOB tracks her vitals.'
+        );
+    });
 });
 
 describe('joinSplitEntries', () => {

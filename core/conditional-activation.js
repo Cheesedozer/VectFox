@@ -202,15 +202,15 @@ function evaluatePatternCondition(rule, context) {
         return false;
     }
 
-    // Get messages to search based on scan depth and role filter
+    // Get messages to search based on scan depth and role filter (oldest-first arrays)
     let messagesToSearch = context.recentMessages || [];
 
-    // Apply scan depth
-    messagesToSearch = messagesToSearch.slice(0, scanDepth);
+    // Apply scan depth from the newest end
+    messagesToSearch = scanDepth > 0 ? messagesToSearch.slice(-scanDepth) : [];
 
     // Filter by role if needed
     if (searchIn !== 'all' && context.messageRoles) {
-        const roles = context.messageRoles.slice(0, scanDepth);
+        const roles = scanDepth > 0 ? context.messageRoles.slice(-scanDepth) : [];
         messagesToSearch = messagesToSearch.filter((_, idx) => {
             const role = roles[idx];
             if (searchIn === 'user') return role === 'user';
@@ -915,14 +915,16 @@ export function filterChunksByConditions(chunks, baseContext) {
  * @returns {object} Search context
  */
 export function buildSearchContext(chat, contextWindow = 10, activeChunks = [], metadata = {}) {
-    const recentMessages = chat.slice(-contextWindow).map(m => m.mes || '');
+    const recentSlice = chat.slice(-contextWindow);
+    const recentMessages = recentSlice.map(m => m.mes || '');
     const lastMessage = chat[chat.length - 1] || {};
 
-    // Extract speakers from recent messages
-    const messageSpeakers = chat.slice(-contextWindow).map(m => {
+    // Extract speakers and roles from recent messages
+    const messageSpeakers = recentSlice.map(m => {
         if (m.name) return m.name;
         return m.is_user ? 'User' : 'Character';
     });
+    const messageRoles = recentSlice.map(m => (m.is_user ? 'user' : 'assistant'));
 
     // Count swipes on last message
     const swipeCount = (lastMessage.swipes && lastMessage.swipes.length > 0)
@@ -931,6 +933,7 @@ export function buildSearchContext(chat, contextWindow = 10, activeChunks = [], 
 
     return {
         recentMessages,
+        messageRoles,
         lastSpeaker: lastMessage.name || (lastMessage.is_user ? 'User' : 'Character'),
         messageCount: chat.length,
         activeChunks,

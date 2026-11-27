@@ -51,27 +51,39 @@ function resolveChunkKeywords(chunk) {
 
 /**
  * Mirrors applyQueryKeywordBoost's behavior (core/chat-vectorization.js,
- * rearrangeChat's STAGE 4.3) — same binary "any keyword match → perfect
- * score" boost, built on the same resolveChunkKeywords fallback tested
- * above. chat-vectorization.js can't be imported directly here: it pulls in
- * core-vector-api.js's full SillyTavern host chain (down to secrets.js),
- * which is impractical to mock in a unit test. The real function also gets
- * an end-to-end check via diagnostics/production-tests.js's
- * '[PROD] Keyword Boosting' self-test — keep both in sync if STAGE 4.3 changes.
- * This mirror only covers one-word tags; which tags a query hits (multi-word
- * tags, acronyms) is matchChunkKeywords, tested in keyword-boost.test.js.
+ * rearrangeChat's STAGE 6.3) — bounded additive boost capped at 0.99 (so
+ * forceLinked chunks at 1.0 win ties), built on the same resolveChunkKeywords
+ * fallback tested above.
  */
 function boostChunksByQueryKeywords(chunks, queryKeywordTexts) {
     let boostedCount = 0;
     for (const chunk of chunks) {
-        const chunkKeywords = resolveChunkKeywords(chunk);
+        const rawKeywords = chunk.metadata?.keywords?.length > 0
+            ? chunk.metadata.keywords
+            : (getChunkMetadata(String(chunk.hash))?.keywords || []);
+        const weightByText = new Map();
+        const chunkKeywords = [];
+        for (const kw of rawKeywords) {
+            const text = (typeof kw === 'object' ? kw?.text : kw)?.toLowerCase();
+            if (!text) continue;
+            chunkKeywords.push(text);
+            const w = typeof kw === 'object' && Number.isFinite(kw?.weight) ? kw.weight : 1.5;
+            weightByText.set(text, Math.max(weightByText.get(text) ?? 0, w));
+        }
         const matchedKeywords = queryKeywordTexts.filter(qk => chunkKeywords.includes(qk));
         if (matchedKeywords.length > 0) {
-            const oldScore = chunk.score;
+            const oldScore = chunk.score ?? 0;
+            let maxMatchedWeight = 1.5;
+            for (const mk of matchedKeywords) {
+                const w = weightByText.get(mk);
+                if (w && w > maxMatchedWeight) maxMatchedWeight = w;
+            }
+            const weightFactor = Math.max(0.85, Math.min(1.25, maxMatchedWeight / 1.5));
+            const bonus = Math.min(0.20, (0.10 + 0.03 * (matchedKeywords.length - 1)) * weightFactor);
             chunk.keywordMatched = true;
             chunk.matchedQueryKeywords = matchedKeywords;
-            chunk.score = 1.0;
-            chunk.originalScore = oldScore;
+            chunk.originalScore = chunk.originalScore ?? oldScore;
+            chunk.score = Math.min(0.99, Math.max(oldScore, oldScore + bonus));
             boostedCount++;
         }
     }
@@ -198,23 +210,30 @@ describe('resolveChunkKeywords — no-plugin fallback', () => {
 });
 
 // ---------------------------------------------------------------------------
-// STAGE 4.3 binary keyword boost (applyQueryKeywordBoost)
+// STAGE 6.3 bounded additive keyword boost (applyQueryKeywordBoost)
 // ---------------------------------------------------------------------------
 
-describe('boostChunksByQueryKeywords — STAGE 4.3 binary boost', () => {
+describe('boostChunksByQueryKeywords — STAGE 6.3 bounded additive boost', () => {
     beforeEach(() => {
         mockSettings.vectfox = {};
     });
 
-    it('boosts a chunk with a matching keyword to a perfect score', () => {
+    it('gives a chunk with a matching keyword a bounded additive boost capped at 0.99', () => {
         const chunk = { hash: 'a1', score: 0.6, metadata: { keywords: makeKeywords('dragon', 'fire') } };
         const boostedCount = boostChunksByQueryKeywords([chunk], ['dragon']);
 
         expect(boostedCount).toBe(1);
         expect(chunk.keywordMatched).toBe(true);
-        expect(chunk.score).toBe(1.0);
+        expect(chunk.score).toBeGreaterThan(0.6);
+        expect(chunk.score).toBeLessThanOrEqual(0.99);
         expect(chunk.originalScore).toBe(0.6);
         expect(chunk.matchedQueryKeywords).toEqual(['dragon']);
+    });
+
+    it('never boosts a chunk to 1.0 so forceLinked chunks win ties', () => {
+        const chunk = { hash: 'a-high', score: 0.95, metadata: { keywords: makeKeywords('dragon', 'fire') } };
+        boostChunksByQueryKeywords([chunk], ['dragon', 'fire']);
+        expect(chunk.score).toBe(0.99);
     });
 
     it('leaves chunks without a matching keyword untouched', () => {
@@ -234,7 +253,8 @@ describe('boostChunksByQueryKeywords — STAGE 4.3 binary boost', () => {
         const boostedCount = boostChunksByQueryKeywords([chunk], ['quest']);
 
         expect(boostedCount).toBe(1);
-        expect(chunk.score).toBe(1.0);
+        expect(chunk.score).toBeGreaterThan(0.4);
+        expect(chunk.score).toBeLessThanOrEqual(0.99);
     });
 
     it('tracks all matched keywords when multiple match', () => {
