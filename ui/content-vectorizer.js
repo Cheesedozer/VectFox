@@ -671,6 +671,13 @@ function renderInputSource(type) {
                     <input type="file" id="vectfox_cv_doc_file_input"
                            accept="${methods.find(m => m.id === 'upload')?.formats?.join(',') || '.txt,.md'}" hidden>
                 </div>
+                <div class="vectfox-cv-upload-info" id="vectfox_cv_doc_upload_info" style="display: none;">
+                    <i class="fa-solid fa-file"></i>
+                    <span id="vectfox_cv_doc_upload_filename"></span>
+                    <button class="vectfox-cv-upload-clear" id="vectfox_cv_doc_upload_clear">
+                        <i class="fa-solid fa-times"></i>
+                    </button>
+                </div>
             </div>
 
             <!-- URL Fetch Panel -->
@@ -683,6 +690,15 @@ function renderInputSource(type) {
                     </button>
                 </div>
                 <div class="vectfox-cv-url-status" id="vectfox_cv_url_status"></div>
+                <div class="vectfox-cv-url-preview" id="vectfox_cv_url_preview" style="display: none;">
+                    <div class="vectfox-cv-url-title">
+                        <i class="fa-solid fa-globe"></i>
+                        <span id="vectfox_cv_url_title">Page loaded</span>
+                    </div>
+                    <div class="vectfox-cv-url-stats">
+                        <span><strong id="vectfox_cv_url_chars">0</strong> characters</span>
+                    </div>
+                </div>
             </div>
 
             <!-- Document Name -->
@@ -1553,8 +1569,11 @@ function bindEvents() {
         updateUIForContentType();
     });
 
+    // Clear any previously bound namespaced document handlers before rebinding
+    $(document).off('.vectfoxCv');
+
     // Start From Message input
-    $(document).on('change input', '#vectfox_cv_startfrom', function() {
+    $(document).on('change.vectfoxCv input.vectfoxCv', '#vectfox_cv_startfrom', function() {
         const v = parseInt($(this).val(), 10);
         startFromMessage = Number.isFinite(v) && v >= 1 ? v : 1;
         $(this).val(startFromMessage);
@@ -1601,26 +1620,43 @@ function bindEvents() {
     });
 
     // Scope selection
-    $(document).on('change', 'input[name="vectfox_cv_scope"]', function() {
+    $(document).on('change.vectfoxCv', 'input[name="vectfox_cv_scope"]', function() {
         currentSettings.scope = $(this).val();
         $('.vectfox-cv-scope-option').removeClass('selected');
         $(this).closest('.vectfox-cv-scope-option').addClass('selected');
     });
 
+    // Lorebook: Include Disabled Entries toggle
+    $(document).on('change.vectfoxCv', '#vectfox_cv_include_disabled', function() {
+        currentSettings.includeDisabled = $(this).is(':checked');
+    });
+
+    // Character card: Fields to Vectorize checkboxes
+    $(document).on('change.vectfoxCv', 'input[name="vectfox_cv_field"]', function() {
+        const fields = {};
+        $('input[name="vectfox_cv_field"]').each(function() {
+            fields[$(this).val()] = $(this).is(':checked');
+        });
+        currentSettings.fields = fields;
+    });
+
+    // Document upload clear button
+    $(document).on('click.vectfoxCv', '#vectfox_cv_doc_upload_clear', clearUpload);
+
     // Keyword level dropdown
-    $(document).on('change', '#vectfox_cv_keyword_level', function() {
+    $(document).on('change.vectfoxCv', '#vectfox_cv_keyword_level', function() {
         currentSettings.keywordLevel = $(this).val();
     });
 
     // Keyword base weight
-    $(document).on('change', '#vectfox_cv_keyword_weight', function() {
+    $(document).on('change.vectfoxCv', '#vectfox_cv_keyword_weight', function() {
         const value = parseFloat($(this).val());
         currentSettings.keywordBaseWeight = isNaN(value) ? 1.5 : Math.min(3.0, Math.max(0.01, value));
         $(this).val(currentSettings.keywordBaseWeight);
     });
 
     // Cleaning preset dropdown
-    $(document).on('change', '#vectfox_cv_cleaning_preset', function() {
+    $(document).on('change.vectfoxCv', '#vectfox_cv_cleaning_preset', function() {
         const presetId = $(this).val();
         currentSettings.cleaningPreset = presetId;
 
@@ -1865,13 +1901,14 @@ async function populateSourceSelect(type) {
 
                 if (worldNames && worldNames.length > 0) {
                     worldNames.forEach(name => {
+                        const escaped = StringUtils.escapeHtml(name);
                         // Books owned by Fatbody's Lore Router hold its stat/world-state
                         // tracking and must not be vectorized — VectFox would fight Fatbody's
                         // controlled activation. Show them disabled so the user understands why.
                         if (isFatbodyOwnedBook(name)) {
-                            select.append(`<option value="${name}" disabled>${name} (managed by Fatbody DnD)</option>`);
+                            select.append(`<option value="${escaped}" disabled>${escaped} (managed by Fatbody DnD)</option>`);
                         } else {
-                            select.append(`<option value="${name}">${name}</option>`);
+                            select.append(`<option value="${escaped}">${escaped}</option>`);
                         }
                     });
                 } else {
@@ -1995,16 +2032,16 @@ function handleFileUpload(e) {
                 return;
             }
         } else {
-            // Generic file upload
+            // Generic / Document file upload
             sourceData = {
                 type: 'file',
                 filename: file.name,
                 content: content,
             };
 
-            $('#vectfox_cv_upload_zone').hide();
-            $('#vectfox_cv_upload_info').show();
-            $('#vectfox_cv_upload_filename').text(file.name);
+            $('#vectfox_cv_upload_zone, #vectfox_cv_doc_upload_zone').hide();
+            $('#vectfox_cv_upload_info, #vectfox_cv_doc_upload_info').show();
+            $('#vectfox_cv_upload_filename, #vectfox_cv_doc_upload_filename').text(file.name);
 
             // Auto-fill document name
             if (currentContentType === 'document') {
@@ -2139,8 +2176,8 @@ function extractCharaFromPng(bytes) {
  */
 function clearUpload() {
     sourceData = null;
-    $('#vectfox_cv_upload_zone').show();
-    $('#vectfox_cv_upload_info').hide();
+    $('#vectfox_cv_upload_zone, #vectfox_cv_doc_upload_zone').show();
+    $('#vectfox_cv_upload_info, #vectfox_cv_doc_upload_info').hide();
     $('#vectfox_cv_file_input, #vectfox_cv_doc_file_input').val('');
 }
 
@@ -3497,10 +3534,10 @@ function getSourceData() {
         }
 
         case 'wiki': {
-            // Wiki type should have sourceData set by scrapeWiki()
+            // Wiki type should have sourceData set by scraping/selecting pages
             const wikiUrl = $('#vectfox_cv_wiki_url').val()?.trim();
             if (wikiUrl) {
-                toastr.warning('Please click "Scrape Wiki" to load the content first');
+                toastr.warning('Please browse and add wiki pages to the basket before vectorizing');
             }
             break;
         }
@@ -3534,40 +3571,24 @@ async function startContinueVectorization() {
         return;
     }
 
-    // currentSettings only carries content-type defaults — merge global VECTFOX settings
-    // so the user's summarize_model / API key (set in Core → LLM Summarization) is visible.
+    // Only chat (EventBase) requires an LLM during vectorization; non-chat
+    // sources only need an LLM if the user explicitly clicks "Run Auto-Reformat".
     const mergedSettings = resolveEffectiveSettings(currentSettings);
-    console.log('[VectFox] LLM config check (vectorize-content):', {
-        provider: mergedSettings.summarize_provider,
-        model: mergedSettings.summarize_model,
-        hasOpenRouterKey: !!getOpenRouterApiKey(),
-        hasVllmUrl: !!mergedSettings.summarize_vllm_url,
-    });
-    const llmCheck = validateLLMConfig(mergedSettings);
-    if (!llmCheck.ok) {
-        toastr.error(
-            `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
-            'Configuration required',
-            { timeOut: 8000 }
-        );
-        return;
+    if (currentContentType === 'chat') {
+        const llmCheck = validateLLMConfig(mergedSettings);
+        if (!llmCheck.ok) {
+            toastr.error(
+                `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
+                'Configuration required',
+                { timeOut: 8000 }
+            );
+            return;
+        }
     }
 
     // If no vectors exist yet, just run the normal vectorization
     if (currentContentType === 'chat' && (source.type === 'current' || source.type === 'file')) {
         return _runEventBaseBackfill();
-    }
-    // (dead code guard — left in place so chunk path below still compiles)
-    if (false) {
-        try {
-            const { doesChatHaveVectors } = await import('../core/collection-loader.js');
-            const existing = await doesChatHaveVectors(currentSettings);
-            if (!existing.hasVectors || existing.chunkCount === 0) {
-                return startVectorization();
-            }
-        } catch (e) {
-            // If check fails, fall through to backfill path
-        }
     }
 
     isVectorizing = true;
@@ -3578,10 +3599,22 @@ async function startContinueVectorization() {
 
     try {
         const { vectorizeContent } = await import('../core/content-vectorization.js');
-        // Merge global VECTFOX settings (vector_backend, source, model, etc.) into currentSettings,
-        // which by itself is only the content-type defaults. Without this, the collection-ID builder
-        // sees `settings.vector_backend` as undefined and drops the backend segment from the name.
+        const { getCollectionListing } = await import('../core/collection-loader.js');
         const mergedSettings = resolveEffectiveSettings(currentSettings);
+
+        // Locate the most recent existing collection for this contentType + sourceName
+        // so continueMode resumes into the partial collection instead of minting a
+        // brand-new timestamped collection ID.
+        const sourceName = source.name || source.filename || source.id || currentContentType;
+        const listing = getCollectionListing(mergedSettings) || [];
+        const existingMatches = listing
+            .filter(entry =>
+                entry.meta?.contentType === currentContentType
+                && entry.meta?.sourceName === sourceName
+            )
+            .sort((a, b) => new Date(b.meta?.createdAt || 0).getTime() - new Date(a.meta?.createdAt || 0).getTime());
+        const collectionIdOverride = existingMatches[0]?.collectionId || null;
+
         const result = await vectorizeContent({
             contentType: currentContentType,
             source: source,
@@ -3589,6 +3622,7 @@ async function startContinueVectorization() {
             abortSignal: activeVectorizeAbortController.signal,
             continueMode: true,
             startFromMessage,
+            collectionIdOverride,
         });
         if (result.chunkCount === 0) {
             // Already up to date — message shown by vectorizeContent
@@ -3906,25 +3940,19 @@ async function startVectorization() {
         return;
     }
 
-    // All vectorization paths (EventBase for chat, chunk pipeline for non-chat) eventually
-    // make LLM calls that share the summarize_* settings. Fail fast with a clear message
-    // rather than letting it blow up mid-ingest. Merge global settings so the user's
-    // summarize_model / API key set in Core → LLM Summarization is visible here.
+    // Only chat (EventBase) calls an LLM during vectorization; non-chat
+    // sources only need an LLM if the user clicks "Run Auto-Reformat".
     const mergedSettings = resolveEffectiveSettings(currentSettings);
-    console.log('[VectFox] LLM config check (start-vectorization):', {
-        provider: mergedSettings.summarize_provider,
-        model: mergedSettings.summarize_model,
-        hasOpenRouterKey: !!getOpenRouterApiKey(),
-        hasVllmUrl: !!mergedSettings.summarize_vllm_url,
-    });
-    const llmCheck = validateLLMConfig(mergedSettings);
-    if (!llmCheck.ok) {
-        toastr.error(
-            `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
-            'Configuration required',
-            { timeOut: 8000 }
-        );
-        return;
+    if (currentContentType === 'chat') {
+        const llmCheck = validateLLMConfig(mergedSettings);
+        if (!llmCheck.ok) {
+            toastr.error(
+                `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
+                'Configuration required',
+                { timeOut: 8000 }
+            );
+            return;
+        }
     }
 
     // An accepted Auto-Reformat is frozen to a hash of the prepared source

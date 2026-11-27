@@ -204,8 +204,8 @@ const STRATEGIES = {
         if (typeof text !== 'string') {
             return [String(text)];
         }
-        const paragraphs = text.split(/\n\n+|^---+$/m).filter(p => p.trim());
-        return paragraphs.map(p => p.trim());
+        const paragraphs = text.split(/\n\n+|^---+$/m).filter(p => p.trim()).map(p => p.trim());
+        return _splitOversizeChunks(paragraphs, options);
     },
 
     /**
@@ -243,7 +243,7 @@ const STRATEGIES = {
             sections.push(text.slice(lastIndex).trim());
         }
 
-        return sections.filter(s => s);
+        return _splitOversizeChunks(sections.filter(s => s), options);
     },
 
     /**
@@ -282,13 +282,13 @@ const STRATEGIES = {
     // =========================================================================
 
     /**
-     * Per Entry - each lorebook entry becomes one chunk
+     * Per Entry - each lorebook entry becomes one chunk (splits safely if > MAX_SAFE_EMBED_CHARS)
      */
     per_entry: (entries, options) => {
         if (!Array.isArray(entries)) {
-            return [typeof entries === 'string' ? entries : String(entries)];
+            return _splitOversizeChunks([typeof entries === 'string' ? entries : String(entries)], options);
         }
-        return entries.map(e => {
+        const raw = entries.map(e => {
             const text = typeof e === 'string' ? e : (e.text || e.content || String(e));
             return {
                 text,
@@ -298,20 +298,22 @@ const STRATEGIES = {
                 },
             };
         });
+        return _splitOversizeChunks(raw, options);
     },
 
     /**
-     * Per Page - each wiki page becomes one chunk. Input is the
-     * [{text, metadata: {pageTitle}}] array built by prepareWikiContent;
+     * Per Page - each wiki page becomes one chunk (splits safely if > MAX_SAFE_EMBED_CHARS).
+     * Input is the [{text, metadata: {pageTitle}}] array built by prepareWikiContent;
      * the page metadata is kept so the title reaches entryName.
      */
     per_page: (pages, options) => {
         if (!Array.isArray(pages)) {
             return adaptiveChunk(pages, options);
         }
-        return pages
+        const raw = pages
             .map(p => (typeof p === 'string' ? { text: p, metadata: {} } : { text: p.text || '', metadata: p.metadata || {} }))
             .filter(p => p.text.trim());
+        return _splitOversizeChunks(raw, options);
     },
 
     /**
@@ -394,6 +396,83 @@ const STRATEGIES = {
         return finalChunks;
     },
 };
+
+/**
+ * Safety ceiling for un-bounded strategies (per_page, per_entry, section,
+ * paragraph). Entries at or below this size are left untouched; giant 10k–50k
+ * char wiki pages are split cleanly with their title preserved on every part so
+ * embedding providers (e.g. Gemini Embedding 2) never reject oversized inputs.
+ */
+export const MAX_SAFE_EMBED_CHARS = 6000;
+
+/**
+ * Splits any chunk exceeding `maxChars` via adaptiveChunk while preserving
+ * a leading `# Title` header (or metadata.pageTitle / metadata.entryName)
+ * as `# Title (part X/Y)` on each piece.
+ * @param {Array<string|{text: string, metadata?: object}>} chunks
+ * @param {object} [options]
+ * @returns {Array<string|{text: string, metadata?: object}>}
+ */
+function _splitOversizeChunks(chunks, options = {}) {
+    const maxChars = Number(options.maxSafeEmbedChars) > 0
+        ? Number(options.maxSafeEmbedChars)
+        : MAX_SAFE_EMBED_CHARS;
+    const out = [];
+
+    for (const item of chunks) {
+        const isString = typeof item === 'string';
+        const text = isString ? item : (item?.text || '');
+        if (text.length <= maxChars) {
+            out.push(item);
+            continue;
+        }
+
+        const meta = isString ? {} : (item.metadata || {});
+        // Detect leading markdown heading on line 0
+        const headingMatch = text.match(/^(#{1,6})\s+([^\n]+)\n+([\s\S]*)$/);
+        let headingPrefix = '';
+        let headingTitle = '';
+        let body = text;
+        if (headingMatch) {
+            headingPrefix = headingMatch[1];
+            headingTitle = headingMatch[2].trim();
+            body = headingMatch[3].trim();
+        } else if (meta.pageTitle || meta.entryName) {
+            headingPrefix = '#';
+            headingTitle = String(meta.pageTitle || meta.entryName).trim();
+        }
+
+        const headerBudget = headingTitle ? (headingPrefix.length + headingTitle.length + 24) : 0;
+        const targetPartSize = Math.max(500, Math.min(maxChars - headerBudget, Math.floor(maxChars * 0.75)));
+        const pieces = adaptiveChunk(body, { chunkSize: targetPartSize });
+
+        if (pieces.length <= 1) {
+            out.push(item);
+            continue;
+        }
+
+        const total = pieces.length;
+        for (let i = 0; i < total; i++) {
+            const partText = headingTitle
+                ? `${headingPrefix} ${headingTitle} (part ${i + 1}/${total})\n${pieces[i]}`
+                : pieces[i];
+            if (isString) {
+                out.push(partText);
+            } else {
+                out.push({
+                    text: partText,
+                    metadata: {
+                        ...meta,
+                        subChunkIndex: i,
+                        subChunkTotal: total,
+                    },
+                });
+            }
+        }
+    }
+
+    return out;
+}
 
 /**
  * Adaptive chunking - splits at natural boundaries respecting size limits

@@ -61,7 +61,7 @@ export function resolveEffectiveSettings(callerSettings) {
  * @param {AbortSignal} [params.abortSignal] - Optional abort signal to stop vectorization
  * @returns {Promise<{success: boolean, chunkCount: number, collectionId: string}>}
  */
-export async function vectorizeContent({ contentType, source, settings, abortSignal = null, continueMode = false, startFromMessage = 1 }) {
+export async function vectorizeContent({ contentType, source, settings, abortSignal = null, continueMode = false, startFromMessage = 1, collectionIdOverride = null }) {
     // EventBase workflow only handles chat messages; non-chat content vectorization
     // continues with the legacy path regardless of eventbase_enabled.
     // (Future phases may add EventBase handling for lorebooks/characters here.)
@@ -96,28 +96,10 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
         const preparedContent = await prepareContent(contentType, rawContent, settings, startFromMessage);
         throwIfAborted();
 
-        // Auto-Reformat: if the user already reviewed and accepted an LLM
-        // reformat pass for this exact source (settings.reformat is a plain
-        // pointer {accepted, sourceHash} threaded through resolveEffectiveSettings,
-        // never persisted to saved global settings), reuse the frozen chunks and
-        // skip chunkText() + the LLM entirely — the accepted result IS the final
-        // chunk set. See core/reformat-store.js for the freeze mechanism and
-        // ui/reformat-review.js for how chunks get into the cache in the first
-        // place (already {text, metadata} shaped, ready for enrichChunks() below).
         const REFORMAT_SUPPORTED_TYPES = ['document', 'url', 'wiki', 'youtube'];
         let chunks;
         let usedFrozenReformat = false;
         if (REFORMAT_SUPPORTED_TYPES.includes(contentType) && settings.reformat?.accepted && settings.reformat?.sourceHash) {
-            // Guard against a stale pointer: settings.reformat.sourceHash was computed
-            // against whatever source was loaded WHEN the user accepted the reformat.
-            // If they've since changed the pasted text / fetched a different URL /
-            // rescraped the wiki without re-running (or discarding) Auto-Reformat,
-            // currentSettings.reformat would still be sitting there pointing at the
-            // OLD content — applying it here would silently vectorize the wrong
-            // chunks under the new source's name. Re-hash the CURRENT prepared text
-            // (normalized the same way the reformat flow hashed it — see
-            // ui/content-vectorizer.js's _resolveReformatSourceText) and only trust
-            // the cache if it still matches.
             const normalizedText = typeof preparedContent.text === 'string'
                 ? preparedContent.text
                 : Array.isArray(preparedContent.text)
@@ -151,12 +133,6 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
             throw new Error('No chunks generated from content');
         }
 
-        // Ground bare acronym references: a document typically spells out a named
-        // entity once ("Federal Hero Oversight Bureau (FHOB)") and refers to it by
-        // acronym everywhere else. If the chunk containing the definition never gets
-        // retrieved alongside a chunk that only uses the bare acronym, the model has
-        // no grounding for what it means. Prepend the definition to any chunk that
-        // references an acronym without it. See core/glossary-extractor.js.
         if (contentType === 'document' && settings.document_glossary_injection !== false) {
             const glossary = extractGlossary(preparedContent.text || '');
             if (glossary.length > 0) {
@@ -175,7 +151,7 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
 
         // Step 3: Enrich and hash
         progressTracker.updateProgress(3, 'Processing chunks...');
-        const collectionId = generateCollectionId(contentType, source, settings);
+        const collectionId = collectionIdOverride || generateCollectionId(contentType, source, settings);
         // Storage key for all metadata writes — must match the registry-key form
         // ("backend:id") used by import, loader, and cleanupOrphanedMeta.
         const registryKey = buildRegistryKey(collectionId, settings);
@@ -216,8 +192,6 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
                 log.lifecycle(`VectFox: Continue mode — ${skipped} chunks already in DB, ${finalChunks.length} remaining`);
                 progressTracker.updateChunks(finalChunks.length);
                 if (finalChunks.length === 0) {
-                    // The frozen chunks are already fully present in this collection —
-                    // link it so delete-time invalidation still finds the cache entry.
                     if (usedFrozenReformat) {
                         recordReformatVectorization(settings.reformat.sourceHash, collectionId);
                     }
@@ -304,8 +278,9 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
             // Direct insert path — embed and store chunks as-is.
             progressTracker.updateProgress(4, 'Processing chunks...');
 
+            let activeBackend = null;
             try {
-                await getBackend(effectiveSettings);
+                activeBackend = await getBackend(effectiveSettings);
             } catch (e) {
                 log.warn('VectFox: Backend initialization failed before insert, will still attempt insert:', e.message);
                 try { progressTracker.addError(`Backend init failed: ${e.message}`); } catch (_) {}
@@ -326,13 +301,17 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
                 throw error;
             }
 
-            // Persist chunk keywords to extension_settings so no-plugin users get
-            // keyword boosting. Native ST /api/vector/insert only stores
-            // {hash, text, index} — keywords live nowhere else without the plugin.
-            // saveSettingsDebounced batches all writes into one disk flush.
-            for (const chunk of finalChunks) {
-                if (chunk.keywords?.length > 0) {
-                    saveChunkMetadata(String(chunk.hash), { keywords: chunk.keywords });
+            // Persist chunk keywords to extension_settings ONLY for no-plugin
+            // Standard (native ST /api/vector/insert) users. Qdrant and the
+            // Similharity plugin store full metadata on the vector point itself,
+            // so writing here would bloat settings.json with thousands of keys.
+            const isQdrant = (effectiveSettings.vector_backend || 'standard') === 'qdrant';
+            const pluginAvailable = Boolean(activeBackend?.pluginAvailable);
+            if (!isQdrant && !pluginAvailable) {
+                for (const chunk of finalChunks) {
+                    if (chunk.keywords?.length > 0) {
+                        saveChunkMetadata(String(chunk.hash), { keywords: chunk.keywords });
+                    }
                 }
             }
         }

@@ -509,6 +509,36 @@ describe('combined strategy', () => {
     });
 });
 
-// ---------------------------------------------------------------------------
-// Strategy metadata helpers
-// ---------------------------------------------------------------------------
+describe('Step 1.5: MAX_SAFE_EMBED_CHARS oversize safety split', () => {
+    it('leaves normal <= 6000-char wiki pages untouched in per_page', async () => {
+        const page = { text: '# Small Page\n' + 'Short paragraph. '.repeat(50), metadata: { pageTitle: 'Small Page' } };
+        const out = await chunkText([page], { strategy: 'per_page' });
+        expect(out).toHaveLength(1);
+        expect(out[0].text).toBe(page.text);
+    });
+
+    it('splits a giant > 6000-char wiki page safely in per_page while preserving "# Title (part X/Y)"', async () => {
+        const para = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(25); // ~1425 chars
+        const giantBody = Array.from({ length: 10 }, (_, i) => `Section ${i}: ${para}`).join('\n\n');
+        const page = { text: `# Citadel Archive\n${giantBody}`, metadata: { pageTitle: 'Citadel Archive' } };
+        const out = await chunkText([page], { strategy: 'per_page' });
+        expect(out.length).toBeGreaterThan(2);
+        for (let i = 0; i < out.length; i++) {
+            expect(out[i].text.length).toBeLessThanOrEqual(6000);
+            expect(out[i].text.startsWith(`# Citadel Archive (part ${i + 1}/${out.length})\n`)).toBe(true);
+            expect(out[i].metadata.pageTitle).toBe('Citadel Archive');
+            expect(out[i].metadata.subChunkIndex).toBe(i);
+            expect(out[i].metadata.subChunkTotal).toBe(out.length);
+        }
+    });
+
+    it('splits oversized sections and paragraphs safely without losing headers', async () => {
+        const para = 'The ancient empire stretched across three continents and guarded its vault. '.repeat(25);
+        const hugeSection = `# Empire History\n\n${Array.from({ length: 6 }, () => para).join('\n\n')}`;
+        const out = await chunkText(hugeSection, { strategy: 'section' });
+        expect(out.length).toBeGreaterThan(1);
+        expect(out.every(c => c.text.length <= 6000)).toBe(true);
+        expect(out[0].text.startsWith('# Empire History (part 1/')).toBe(true);
+    });
+});
+
