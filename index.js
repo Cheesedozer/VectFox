@@ -620,6 +620,11 @@ jQuery(async () => {
     // Publish the cross-extension lorebook re-index hook (Fatbody 2.5.1+ handshake)
     installLorebookInvalidationHook();
 
+    // Hydrate IndexedDB-backed Auto-Reformat store & lazily migrate legacy settings.json entries
+    import('./core/reformat-store.js')
+        .then(m => m.initReformatStore())
+        .catch(err => log.warn('VectFox: initReformatStore failed (non-fatal):', err?.message || err));
+
     // VEC-34: Discover existing collections with retry mechanism
     // Uses exponential backoff to handle temporary backend unavailability
     (async () => {

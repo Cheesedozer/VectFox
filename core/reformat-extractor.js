@@ -174,21 +174,29 @@ async function _callLLM(prompt, settings, batchIndex, callOptions = {}) {
         );
     }
 
+    const messages = (prompt && typeof prompt === 'object' && !Array.isArray(prompt) && 'user' in prompt)
+        ? [
+            ...(prompt.system ? [{ role: 'system', content: prompt.system }] : []),
+            { role: 'user', content: prompt.user },
+        ]
+        : [{ role: 'user', content: String(prompt || '') }];
+
     const result = await callChatCompletion({
         provider: isVllm ? 'vllm' : 'openrouter',
         model,
         vllmUrl,
-        messages: [{ role: 'user', content: prompt }],
+        messages,
         maxTokens: callOptions.maxTokens !== undefined
             ? (callOptions.maxTokens ?? undefined)
             : (settings.reformat_max_output_tokens || DEFAULT_MAX_TOKENS),
         temperature: settings.reformat_temperature ?? DEFAULT_TEMPERATURE,
         timeoutMs: callOptions.timeoutMs || settings.reformat_timeout_ms || DEFAULT_TIMEOUT_MS,
         reasoningEffort: _resolveReasoningEffort(settings) || undefined,
+        abortSignal: callOptions.abortSignal || undefined,
     });
 
     if (!result.ok) {
-        const { status, errText } = result;
+        const { status, errText, retryAfterMs } = result;
         if (status === 401 || status === 403) {
             throw new ReformatFatalError(
                 `Auto-Reformat: ${providerLabel} authentication failed (${status}). Check your API key.`,
@@ -199,7 +207,12 @@ async function _callLLM(prompt, settings, batchIndex, callOptions = {}) {
             contextLabel: 'Auto-Reformat', provider: providerLabel, model, status, responseText: errText,
         });
         if (modelConfigError) throw new ReformatFatalError(modelConfigError, 'invalid_model_config');
-        throw new ReformatExtractionError(`Auto-Reformat: ${providerLabel} HTTP ${status}: ${errText}`, batchIndex);
+        const err = new ReformatExtractionError(`Auto-Reformat: ${providerLabel} HTTP ${status}: ${errText}`, batchIndex);
+        err.status = status;
+        if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs)) {
+            err.retryAfterMs = retryAfterMs;
+        }
+        throw err;
     }
 
     const reply = extractReply(result.data);
@@ -215,18 +228,68 @@ async function _callLLM(prompt, settings, batchIndex, callOptions = {}) {
 }
 
 /**
- * Calls the provider, retrying transient failures but never
- * ReformatFatalError (auth/config problems a retry can't fix).
+ * Abort-aware sleep helper for retry backoff.
+ * @param {number} ms
+ * @param {AbortSignal|null} [abortSignal]
+ */
+function _sleepWithAbort(ms, abortSignal = null) {
+    if (!ms || ms <= 0) return Promise.resolve();
+    if (abortSignal?.aborted) {
+        const err = new Error('Auto-Reformat stopped by user');
+        err.name = 'AbortError';
+        return Promise.reject(err);
+    }
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+            abortSignal?.removeEventListener?.('abort', onAbort);
+            resolve();
+        }, ms);
+        const onAbort = () => {
+            clearTimeout(timer);
+            const err = new Error('Auto-Reformat stopped by user');
+            err.name = 'AbortError';
+            reject(err);
+        };
+        abortSignal?.addEventListener?.('abort', onAbort, { once: true });
+    });
+}
+
+/**
+ * Calls the provider with up to 5 attempts and exponential backoff
+ * (3s → 6s → 12s → 24s), honoring HTTP Retry-After headers on 429/503.
+ * Never retries ReformatFatalError or AbortError.
  */
 async function _callProviderWithRetry(prompt, settings, batchIndex, callOptions = {}) {
-    return AsyncUtils.retry(() => _callLLM(prompt, settings, batchIndex, callOptions), {
-        maxAttempts: callOptions.maxAttempts || 3,
-        delay: 1500,
-        maxDelay: 10000,
-        backoffFactor: 2,
-        shouldRetry: (err) => !(err instanceof ReformatFatalError),
-        onRetry: (attempt, err) => log.warn(`[Auto-Reformat] Batch ${batchIndex}: attempt ${attempt} failed (${err?.message || err}), retrying...`),
-    });
+    const maxAttempts = Math.max(1, callOptions.maxAttempts || 5);
+    const baseDelayMs = typeof settings?.reformat_retry_base_delay_ms === 'number'
+        ? Math.max(0, settings.reformat_retry_base_delay_ms)
+        : 3000;
+    const maxDelayMs = Math.max(baseDelayMs, 24000);
+    const abortSignal = callOptions.abortSignal || null;
+
+    let lastError;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (abortSignal?.aborted) {
+            const err = new Error('Auto-Reformat stopped by user');
+            err.name = 'AbortError';
+            throw err;
+        }
+        try {
+            return await _callLLM(prompt, settings, batchIndex, callOptions);
+        } catch (err) {
+            lastError = err;
+            if (err instanceof ReformatFatalError || err?.name === 'AbortError' || attempt >= maxAttempts) {
+                throw err;
+            }
+            const expDelay = Math.min(maxDelayMs, baseDelayMs * Math.pow(2, attempt - 1));
+            const waitMs = (typeof err?.retryAfterMs === 'number' && err.retryAfterMs > 0)
+                ? Math.min(60000, Math.max(expDelay, err.retryAfterMs))
+                : expDelay;
+            log.warn(`[Auto-Reformat] Batch ${batchIndex}: attempt ${attempt}/${maxAttempts} failed (${err?.message || err}), retrying in ${waitMs}ms...`);
+            await _sleepWithAbort(waitMs, abortSignal);
+        }
+    }
+    throw lastError;
 }
 
 // ---------------------------------------------------------------------------
@@ -619,15 +682,43 @@ function _applyReply(reply, batch, { ledger, settings, batchIndex, batchLabel })
  *
  * @returns {Promise<{results: object[], failedCount: number}>}
  */
-async function _processBatches(batches, settings, warnings, contentType, { callOptions = {}, strict = false, abortSignal = null, onBatchDone = null } = {}) {
-    const ledger = [];
-    let failedCount = 0;
+async function _processBatches(batches, settings, warnings, contentType, {
+    callOptions = {},
+    strict = false,
+    abortSignal = null,
+    onBatchDone = null,
+    resumeCheckpoint = null,
+    onlyBatchIndices = null,
+    onBatchCheckpoint = null,
+    keepPartialOnAbort = false,
+} = {}) {
+    const ledger = Array.isArray(resumeCheckpoint?.ledger)
+        ? resumeCheckpoint.ledger.map(e => ({ ...e }))
+        : [];
+    const failedSet = new Set(Array.isArray(resumeCheckpoint?.failedBatchIndices) ? resumeCheckpoint.failedBatchIndices : []);
+    if (Array.isArray(resumeCheckpoint?.warnings) && resumeCheckpoint.warnings.length > 0 && warnings.length === 0) {
+        warnings.push(...resumeCheckpoint.warnings);
+    }
+    const onlySet = onlyBatchIndices ? new Set(onlyBatchIndices) : null;
+    const startIdx = onlySet ? 0 : Math.max(0, Math.min(batches.length, Number(resumeCheckpoint?.nextBatchIndex) || 0));
     const ledgerDetail = settings.reformat_ledger_detail === 'names' ? 'names' : 'full';
     /** Entries written from the earlier parts of the section being continued. */
     let sectionEntries = new Set();
+    let aborted = false;
+    let lastCompletedIndex = startIdx;
 
-    for (let i = 0; i < batches.length; i++) {
+    const effectiveCallOptions = { ...callOptions, abortSignal };
+
+    for (let i = startIdx; i < batches.length; i++) {
+        if (onlySet && !onlySet.has(i)) {
+            continue;
+        }
         if (abortSignal?.aborted) {
+            if (keepPartialOnAbort && ledger.length > 0) {
+                aborted = true;
+                warnings.push(`Stopped by user at batch ${i}/${batches.length} — kept ${ledger.length} entries from completed batches.`);
+                break;
+            }
             const err = new Error('Auto-Reformat stopped by user');
             err.name = 'AbortError';
             throw err;
@@ -647,7 +738,7 @@ async function _processBatches(batches, settings, warnings, contentType, { callO
         });
 
         const callOnce = async () => {
-            const { reply, finishReason } = await _callProviderWithRetry(prompt, settings, i, callOptions);
+            const { reply, finishReason } = await _callProviderWithRetry(prompt, settings, i, effectiveCallOptions);
             if (strict && finishReason === 'length') {
                 throw new ReformatTruncatedError('the response was cut off by the model\'s output limit');
             }
@@ -672,7 +763,7 @@ async function _processBatches(batches, settings, warnings, contentType, { callO
                         outcome = retryOutcome;
                     }
                 } catch (retryErr) {
-                    if (retryErr instanceof ReformatFatalError) throw retryErr;
+                    if (retryErr instanceof ReformatFatalError || retryErr?.name === 'AbortError') throw retryErr;
                     log.warn(`[Auto-Reformat] ${batchLabel}: second attempt failed (${retryErr?.message || retryErr}) — keeping the salvaged entries`);
                 }
                 if (!outcome.clean) {
@@ -686,9 +777,18 @@ async function _processBatches(batches, settings, warnings, contentType, { callO
 
             ledger.length = 0;
             ledger.push(...trial);
+            failedSet.delete(i);
         } catch (err) {
+            if (err?.name === 'AbortError') {
+                if (keepPartialOnAbort && ledger.length > 0) {
+                    aborted = true;
+                    warnings.push(`Stopped by user during batch ${i + 1}/${batches.length} — kept ${ledger.length} entries from completed batches.`);
+                    break;
+                }
+                throw err;
+            }
             if (err instanceof ReformatFatalError || strict) throw err;
-            failedCount++;
+            failedSet.add(i);
             warnings.push(`${batchLabel} failed: ${err?.message || err} — skipped, other batches continue.`);
             log.warn(`[Auto-Reformat] ${batchLabel} failed:`, err?.message || err);
         }
@@ -697,10 +797,26 @@ async function _processBatches(batches, settings, warnings, contentType, { callO
         const sectionNames = new Set([...sectionEntries].map(e => e.name));
         const beforeNames = new Set([...before].map(e => e.name));
         sectionEntries = new Set(ledger.filter(e => sectionNames.has(e.name) || !beforeNames.has(e.name)));
-        onBatchDone?.(i + 1);
+        lastCompletedIndex = Math.max(lastCompletedIndex, i + 1);
+        onBatchDone?.(onlySet ? i + 1 : lastCompletedIndex);
+        if (onBatchCheckpoint) {
+            try {
+                await onBatchCheckpoint({
+                    totalBatches: batches.length,
+                    nextBatchIndex: onlySet ? batches.length : i + 1,
+                    ledger: ledger.map(e => ({ ...e })),
+                    failedBatchIndices: [...failedSet].sort((a, b) => a - b),
+                    warnings: [...warnings],
+                    updatedAt: Date.now(),
+                });
+            } catch (cpErr) {
+                log.warn('[Auto-Reformat] Checkpoint callback failed (non-fatal):', cpErr?.message || cpErr);
+            }
+        }
     }
 
-    return { results: ledger, failedCount };
+    const failedBatchIndices = [...failedSet].sort((a, b) => a - b);
+    return { results: ledger, failedCount: failedBatchIndices.length, failedBatchIndices, aborted };
 }
 
 // ---------------------------------------------------------------------------
@@ -1239,9 +1355,20 @@ async function _runWholeDocument({ batch, settings, warnings, contentType, onPro
  * @param {AbortSignal} [params.abortSignal]
  * @returns {Promise<{chunks: object[], warnings: string[], batchesProcessed: number, batchesFailed: number, totalBatches: number, mode: 'whole'|'batched'}>}
  */
-export async function reformatDocument({ text, contentType, settings, sourceName = '', onProgress = null, abortSignal = null } = {}) {
+export async function reformatDocument({
+    text,
+    contentType,
+    settings,
+    sourceName = '',
+    onProgress = null,
+    abortSignal = null,
+    resumeCheckpoint = null,
+    onlyBatchIndices = null,
+    onBatchCheckpoint = null,
+    keepPartialOnAbort = false,
+} = {}) {
     if (!text || typeof text !== 'string' || !text.trim()) {
-        return { chunks: [], warnings: ['No text to reformat.'], batchesProcessed: 0, batchesFailed: 0, totalBatches: 0, mode: 'batched' };
+        return { chunks: [], warnings: ['No text to reformat.'], batchesProcessed: 0, batchesFailed: 0, failedBatchIndices: [], totalBatches: 0, mode: 'batched', aborted: false };
     }
 
     const warnings = [];
@@ -1252,19 +1379,20 @@ export async function reformatDocument({ text, contentType, settings, sourceName
     let mode = 'batched';
     let batches = [];
     let skippedSections = [];
-    let batchesProcessed = 0;
+    let batchesProcessed = Number(resumeCheckpoint?.nextBatchIndex) || 0;
     let batchesFailed = 0;
+    let failedBatchIndices = [];
+    let aborted = false;
     let batchCallOptions = {};
 
-    if (settings.reformat_single_pass === true) {
+    // Skip single-pass mode when resuming a batched checkpoint or retrying specific failed batches
+    if (settings.reformat_single_pass === true && !resumeCheckpoint && !onlyBatchIndices) {
         const whole = await _buildBatches(text, Infinity, sourceName);
         skippedSections = whole.skippedSections;
         if (whole.batches.length === 0) {
-            return { chunks: [], warnings: ['No content found to reformat.'], batchesProcessed: 0, batchesFailed: 0, totalBatches: 0, mode };
+            return { chunks: [], warnings: ['No content found to reformat.'], batchesProcessed: 0, batchesFailed: 0, failedBatchIndices: [], totalBatches: 0, mode, aborted: false };
         }
         log.lifecycle(`[Auto-Reformat] Starting: ${contentType}, whole document in one call (${whole.batches[0].text.length} chars)`);
-        // The heading path _buildBatches records is the FIRST section's; the
-        // whole document sits under the document itself.
         const wholeBatch = { ...whole.batches[0], headingPath: sourceName };
         const outcome = await _runWholeDocument({ batch: wholeBatch, settings, warnings, contentType, onProgress, abortSignal });
         if (outcome) {
@@ -1279,15 +1407,19 @@ export async function reformatDocument({ text, contentType, settings, sourceName
         const targetChars = settings.reformat_batch_chars || DEFAULT_BATCH_CHARS;
         ({ batches, skippedSections } = await _buildBatches(text, targetChars, sourceName));
         if (batches.length === 0) {
-            return { chunks: [], warnings: ['No content found to reformat.'], batchesProcessed: 0, batchesFailed: 0, totalBatches: 0, mode };
+            return { chunks: [], warnings: ['No content found to reformat.'], batchesProcessed: 0, batchesFailed: 0, failedBatchIndices: [], totalBatches: 0, mode, aborted: false };
         }
 
         batchCallOptions = _batchCallOptions(settings, _resolveReasoningEffort(settings) ? await _getModelLimits(settings) : null);
-        log.lifecycle(`[Auto-Reformat] Starting: ${contentType}, ${batches.length} batch(es), one after another${linkingEnabled ? ', linking pass enabled' : ''}`);
+        log.lifecycle(`[Auto-Reformat] Starting: ${contentType}, ${batches.length} batch(es), one after another${resumeCheckpoint ? ` (resuming from batch ${resumeCheckpoint.nextBatchIndex || 0})` : ''}${linkingEnabled ? ', linking pass enabled' : ''}`);
 
         const outcome = await _processBatches(batches, settings, warnings, contentType, {
             callOptions: batchCallOptions,
             abortSignal,
+            resumeCheckpoint,
+            onlyBatchIndices,
+            onBatchCheckpoint,
+            keepPartialOnAbort,
             onBatchDone: done => {
                 batchesProcessed = done;
                 onProgress?.(done, batches.length, 'extract');
@@ -1295,11 +1427,14 @@ export async function reformatDocument({ text, contentType, settings, sourceName
         });
         rawChunks = outcome.results;
         batchesFailed = outcome.failedCount;
+        failedBatchIndices = outcome.failedBatchIndices || [];
+        aborted = Boolean(outcome.aborted);
     }
 
     const totalBatches = batches.length;
     if (skippedSections.length > 0) {
-        warnings.unshift(`Skipped author-note section(s): ${skippedSections.map(t => `"${t}"`).join(', ')}.`);
+        const note = `Skipped author-note section(s): ${skippedSections.map(t => `"${t}"`).join(', ')}.`;
+        if (!warnings.includes(note)) warnings.unshift(note);
     }
 
     const chunks = mergeDuplicateEntities(rawChunks);
@@ -1309,8 +1444,8 @@ export async function reformatDocument({ text, contentType, settings, sourceName
     linkSubEntriesToParents(chunks);
 
     // The linking pass connects entries that separate batches couldn't see
-    // together; a whole-document call already saw everything.
-    if (linkingEnabled && mode === 'batched' && chunks.length > 0) {
+    // together; a whole-document call already saw everything. Skip if aborted early.
+    if (linkingEnabled && mode === 'batched' && !aborted && chunks.length > 0) {
         let linkBatchesDone = 0;
         await _runLinkingPass({
             batches,
@@ -1328,8 +1463,8 @@ export async function reformatDocument({ text, contentType, settings, sourceName
     }
 
     // Coverage check: which paragraphs' distinctive facts are in no entry?
-    // Reported for the user to review; it makes no LLM call.
-    if (settings.reformat_enable_repair_pass !== false && chunks.length > 0) {
+    // Reported for the user to review; it makes no LLM call. Skip if aborted early.
+    if (settings.reformat_enable_repair_pass !== false && !aborted && chunks.length > 0) {
         const threshold = settings.reformat_coverage_threshold ?? DEFAULT_COVERAGE_THRESHOLD;
         const flagged = computeBatchCoverage(batches.map(b => b.text).join('\n\n'), chunks, threshold);
         if (flagged.length > 0) {
@@ -1341,9 +1476,9 @@ export async function reformatDocument({ text, contentType, settings, sourceName
         log.lifecycle(`[Auto-Reformat] Coverage check: ${flagged.length} under-covered paragraph(s)`);
     }
 
-    log.lifecycle(`[Auto-Reformat] Complete (${mode}): ${chunks.length} entries extracted from ${totalBatches} batch(es), ${batchesFailed} batch failure(s), ${warnings.length} warning(s)`);
+    log.lifecycle(`[Auto-Reformat] Complete (${mode}${aborted ? ', aborted/partial' : ''}): ${chunks.length} entries extracted from ${totalBatches} batch(es), ${batchesFailed} batch failure(s), ${warnings.length} warning(s)`);
 
-    return { chunks, warnings, batchesProcessed, batchesFailed, totalBatches, mode };
+    return { chunks, warnings, batchesProcessed, batchesFailed, failedBatchIndices, totalBatches, mode, aborted };
 }
 
 // ---------------------------------------------------------------------------

@@ -1026,10 +1026,44 @@ async function _promptReuseOrRerun(existing) {
 }
 
 /**
- * Runs the Auto-Reformat LLM pass and opens the review modal. Reused for
- * both the initial "Run Auto-Reformat" click and "Re-run Auto-Reformat".
+ * Prompts the user when an interrupted Auto-Reformat checkpoint exists for
+ * this exact sourceHash: resume from batch X/Y or start fresh.
+ * @param {object} cp
+ * @returns {Promise<'resume'|'fresh'|'cancel'>}
  */
-async function runAutoReformat() {
+async function _promptResumeCheckpoint(cp) {
+    const done = Number(cp?.nextBatchIndex) || 0;
+    const total = Number(cp?.totalBatches) || 0;
+    const entries = Array.isArray(cp?.ledger) ? cp.ledger.length : 0;
+    const updated = cp?.updatedAt ? new Date(cp.updatedAt).toLocaleString() : 'recently';
+    const html = `
+        <h3>Resume Interrupted Auto-Reformat?</h3>
+        <p>A saved progress checkpoint was found for <strong>${StringUtils.escapeHtml(cp.sourceName || 'this source')}</strong>:</p>
+        <ul style="text-align:left;">
+            <li>Progress: <strong>batch ${done} of ${total}</strong> (${entries} entries extracted so far)</li>
+            <li>Last saved: ${StringUtils.escapeHtml(updated)}</li>
+        </ul>
+        <p><strong>Resume</strong> picks up at batch ${done + 1} without re-paying for completed batches. <strong>Start Fresh</strong> discards the checkpoint and begins at batch 1.</p>
+    `;
+    const choice = await callGenericPopup(html, POPUP_TYPE.TEXT, '', {
+        okButton: `Resume from batch ${done + 1}/${total}`,
+        cancelButton: 'Cancel',
+        customButtons: ['Start fresh'],
+        wide: false,
+    });
+    if (choice === true || choice === 1) return 'resume';
+    if (choice === 2) return 'fresh';
+    return 'cancel';
+}
+
+/**
+ * Runs the Auto-Reformat LLM pass and opens the review modal. Reused for
+ * initial run, re-run, resume from checkpoint, and retrying failed batches.
+ * @param {object} [opts]
+ * @param {number[]|null} [opts.onlyBatchIndices] - When set, retries only these failed batch indices against the saved checkpoint ledger
+ * @param {object|null} [opts.retryCheckpoint] - Existing ledger/checkpoint to merge retried batches into
+ */
+async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null } = {}) {
     const source = getSourceData();
     if (!source) {
         toastr.warning('Please select or enter content first');
@@ -1038,6 +1072,8 @@ async function runAutoReformat() {
 
     const container = $('#vectfox_cv_reformat_content');
     container.html('<div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Preparing content...</div>');
+
+    const abortController = new AbortController();
 
     try {
         const text = await _resolveReformatSourceText(source);
@@ -1049,47 +1085,96 @@ async function runAutoReformat() {
         const { getStringHash } = await import('../../../../utils.js');
         const sourceHash = getStringHash(text);
         const mergedSettings = resolveEffectiveSettings(currentSettings);
+        const sourceName = source.name || source.filename || source.title || currentContentType;
 
-        const { getReformatCache } = await import('../core/reformat-store.js');
-        const existing = getReformatCache(sourceHash);
-        if (existing?.chunks?.length) {
-            const choice = await _promptReuseOrRerun(existing);
-            if (choice === 'reuse') {
-                currentSettings.reformat = { accepted: true, sourceHash };
-                renderReformatSection();
-                updateChunkingSection(getContentType(currentContentType));
-                toastr.info(`Reusing the saved Auto-Reformat result (${existing.chunks.length} chunks).`, 'VectFox');
-                return;
+        const {
+            getReformatCacheAsync,
+            getReformatCheckpointAsync,
+            saveReformatCheckpoint,
+            clearReformatCheckpoint,
+        } = await import('../core/reformat-store.js');
+
+        // Only prompt reuse/resume on normal runs (not when explicitly retrying failed batches)
+        let resumeCheckpoint = retryCheckpoint || null;
+        if (!onlyBatchIndices) {
+            const existing = await getReformatCacheAsync(sourceHash);
+            if (existing?.chunks?.length) {
+                const choice = await _promptReuseOrRerun(existing);
+                if (choice === 'reuse') {
+                    currentSettings.reformat = { accepted: true, sourceHash };
+                    renderReformatSection();
+                    updateChunkingSection(getContentType(currentContentType));
+                    toastr.info(`Reusing the saved Auto-Reformat result (${existing.chunks.length} chunks).`, 'VectFox');
+                    return;
+                }
+                if (choice === 'cancel') {
+                    renderReformatSection();
+                    return;
+                }
             }
-            if (choice === 'cancel') {
-                renderReformatSection();
-                return;
+
+            const savedCp = await getReformatCheckpointAsync(sourceHash);
+            if (savedCp && savedCp.nextBatchIndex > 0 && savedCp.nextBatchIndex < savedCp.totalBatches) {
+                const cpChoice = await _promptResumeCheckpoint(savedCp);
+                if (cpChoice === 'cancel') {
+                    renderReformatSection();
+                    return;
+                }
+                if (cpChoice === 'resume') {
+                    resumeCheckpoint = savedCp;
+                } else {
+                    await clearReformatCheckpoint(sourceHash);
+                }
             }
-            // 'rerun' — fall through to a fresh LLM pass. The old entry is left
-            // in place: _finalizeReformatAccept overwrites it on accept, and a
-            // discarded re-run leaves the old freeze usable.
         }
 
-        container.html('<div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Running Auto-Reformat...</div>');
+        // Render live progress + Stop & Keep button
+        container.html(`
+            <div class="vectfox-cv-reformat-running">
+                <div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Running Auto-Reformat...</div>
+                <button class="vectfox-btn-secondary vectfox-cv-reformat-stop" id="vectfox_cv_reformat_stop" style="margin-top:8px;">
+                    <i class="fa-solid fa-stop"></i> Stop &amp; Keep Completed Batches
+                </button>
+            </div>
+        `);
+        $('#vectfox_cv_reformat_stop').on('click', () => {
+            $('#vectfox_cv_reformat_stop').prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Stopping...');
+            abortController.abort();
+        });
 
         const { reformatDocument } = await import('../core/reformat-extractor.js');
-        const sourceName = source.name || source.filename || source.title || currentContentType;
+        let lastCheckpoint = resumeCheckpoint;
         const result = await reformatDocument({
             text,
             contentType: currentContentType,
             settings: mergedSettings,
             sourceName,
+            abortSignal: abortController.signal,
+            resumeCheckpoint,
+            onlyBatchIndices,
+            keepPartialOnAbort: true,
+            onBatchCheckpoint: async (cp) => {
+                lastCheckpoint = { ...cp, sourceHash, sourceName, contentType: currentContentType };
+                await saveReformatCheckpoint(sourceHash, lastCheckpoint);
+            },
             onProgress: (done, total, phase) => {
                 const label = phase === 'whole'
                     ? `Running Auto-Reformat — whole document in one response (attempt ${done}/${total})...`
                     : phase === 'link'
                         ? `Running Auto-Reformat — linking pass (${done}/${total})...`
-                        : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
+                        : phase === 'dedup'
+                            ? `Running Auto-Reformat — checking for duplicates & merging (${done}/${total})...`
+                            : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
                 container.find('.vectfox-cv-loading').html(
                     `<i class="fa-solid fa-spinner fa-spin"></i> ${label}`
                 );
             },
         });
+
+        // Clear checkpoint only when run finished completely with zero failed batches
+        if (!result.aborted && (!result.failedBatchIndices || result.failedBatchIndices.length === 0)) {
+            await clearReformatCheckpoint(sourceHash);
+        }
 
         if (result.chunks.length === 0) {
             const extra = result.warnings.length ? ` ${result.warnings.join(' ')}` : '';
@@ -1103,6 +1188,7 @@ async function runAutoReformat() {
         openReformatReview({
             chunks: result.chunks,
             warnings: result.warnings,
+            failedBatchIndices: result.failedBatchIndices || [],
             sourceText: text,
             sourceName,
             contentType: currentContentType,
@@ -1112,10 +1198,21 @@ async function runAutoReformat() {
                 renderReformatSection();
             },
             onRerun: () => runAutoReformat(),
+            onRetryFailedBatches: (result.failedBatchIndices?.length > 0 && lastCheckpoint)
+                ? () => runAutoReformat({
+                    onlyBatchIndices: result.failedBatchIndices,
+                    retryCheckpoint: lastCheckpoint,
+                })
+                : null,
         });
     } catch (e) {
+        if (e?.name === 'AbortError') {
+            toastr.info('Auto-Reformat stopped. Any completed batches were saved — click Run Auto-Reformat to resume.', 'VectFox');
+            renderReformatSection();
+            return;
+        }
         console.error('VectFox: Auto-Reformat failed:', e);
-        container.html(`<div class="vectfox-cv-error">Auto-Reformat failed: ${e.message}</div>`);
+        container.html(`<div class="vectfox-cv-error">Auto-Reformat failed: ${StringUtils.escapeHtml(e.message)}</div>`);
     }
 }
 

@@ -57,6 +57,7 @@ function baseSettings(overrides = {}) {
         reformat_batch_chars: 150,
         reformat_concurrency: 1, // deterministic call ordering for assertions
         reformat_timeout_ms: 5000,
+        reformat_retry_base_delay_ms: 5,
         // These suites pin the batched path; whole-document mode has its own suite.
         reformat_single_pass: false,
         ...overrides,
@@ -1147,5 +1148,128 @@ describe('expandOversizedChunk', () => {
             expect(piece.subChunkTotal).toBe(result.length);
             expect(piece.body.length).toBeLessThanOrEqual(longBody.length);
         }
+    });
+});
+
+describe('reformatDocument — checkpoints, retry-after, selective retry & abort', () => {
+    const MULTI_DOC = [
+        '# Section One',
+        'Alpha character is a veteran guardian of the northern wall with detailed history that pushes past the small batch threshold.',
+        '',
+        '# Section Two',
+        'Beta character is a scholar from the southern spires with extensive lore notes that also push past the batch threshold.',
+        '',
+        '# Section Three',
+        'Gamma character is an artisan in the central citadel whose inventions shaped the realm across three generations.',
+    ].join('\n');
+
+    it('emits per-batch checkpoints and resumes from resumeCheckpoint without re-running earlier batches', async () => {
+        const checkpoints = [];
+        let callIndex = 0;
+        const fetchMock = vi.fn(async () => {
+            callIndex++;
+            return mockChatCompletionResponse([
+                { entry_type: 'character', name: `Entity-${callIndex}`, aliases: [], affiliation: '', relationships: [], keywords: [], body: `Body ${callIndex}.` },
+            ]);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        // First run: abort right after batch 0 completes via onBatchCheckpoint
+        const controller = new AbortController();
+        const partial = await reformatDocument({
+            text: MULTI_DOC,
+            contentType: 'document',
+            settings: baseSettings({ reformat_batch_chars: 140 }),
+            abortSignal: controller.signal,
+            keepPartialOnAbort: true,
+            onBatchCheckpoint: (cp) => {
+                checkpoints.push(structuredClone(cp));
+                if (cp.nextBatchIndex === 1) controller.abort();
+            },
+        });
+
+        expect(partial.aborted).toBe(true);
+        expect(partial.chunks).toHaveLength(1);
+        expect(checkpoints).toHaveLength(1);
+        expect(checkpoints[0].nextBatchIndex).toBe(1);
+        expect(checkpoints[0].totalBatches).toBeGreaterThanOrEqual(3);
+
+        const callsBeforeResume = fetchMock.mock.calls.length;
+        expect(callsBeforeResume).toBe(1);
+
+        // Resume from saved checkpoint: should only call the remaining batches
+        const resumed = await reformatDocument({
+            text: MULTI_DOC,
+            contentType: 'document',
+            settings: baseSettings({ reformat_batch_chars: 140 }),
+            resumeCheckpoint: checkpoints[0],
+        });
+
+        expect(resumed.aborted).toBe(false);
+        expect(fetchMock.mock.calls.length - callsBeforeResume).toBe(checkpoints[0].totalBatches - 1);
+        expect(resumed.chunks.length).toBe(checkpoints[0].totalBatches);
+
+        vi.unstubAllGlobals();
+    });
+
+    it('retries only failedBatchIndices when onlyBatchIndices is passed', async () => {
+        let batchCalls = 0;
+        const fetchMock = vi.fn(async () => {
+            batchCalls++;
+            return mockChatCompletionResponse([
+                { entry_type: 'character', name: `Recovered-${batchCalls}`, aliases: [], affiliation: '', relationships: [], keywords: [], body: 'Recovered body.' },
+            ]);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const priorLedger = [
+            { entry_type: 'character', name: 'Existing-0', aliases: [], affiliation: '', relationships: [], keywords: [], body: 'Already extracted.' },
+        ];
+        const result = await reformatDocument({
+            text: MULTI_DOC,
+            contentType: 'document',
+            settings: baseSettings({ reformat_batch_chars: 140 }),
+            resumeCheckpoint: { nextBatchIndex: 3, ledger: priorLedger, failedBatchIndices: [1], warnings: [] },
+            onlyBatchIndices: [1],
+        });
+
+        expect(batchCalls).toBe(1);
+        expect(result.failedBatchIndices).toEqual([]);
+        expect(result.chunks.map(c => c.name)).toContain('Existing-0');
+        expect(result.chunks.map(c => c.name)).toContain('Recovered-1');
+
+        vi.unstubAllGlobals();
+    });
+
+    it('respects HTTP 429 Retry-After header and recovers after backoff', async () => {
+        let attempt = 0;
+        const fetchMock = vi.fn(async () => {
+            attempt++;
+            if (attempt === 1) {
+                return {
+                    ok: false,
+                    status: 429,
+                    statusText: 'Too Many Requests',
+                    headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '0.02' : null) },
+                    text: async () => 'rate limited',
+                };
+            }
+            return mockChatCompletionResponse([
+                { entry_type: 'concept', name: 'RateLimitTest', aliases: [], affiliation: '', relationships: [], keywords: [], body: 'Recovered after 429.' },
+            ]);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await reformatDocument({
+            text: '# RateLimitTest\n\nSome content.',
+            contentType: 'document',
+            settings: baseSettings({ reformat_batch_chars: 6000 }),
+        });
+
+        expect(attempt).toBe(2);
+        expect(result.chunks).toHaveLength(1);
+        expect(result.failedBatchIndices).toEqual([]);
+
+        vi.unstubAllGlobals();
     });
 });
