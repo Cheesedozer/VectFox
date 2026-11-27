@@ -46,6 +46,7 @@ function makeEvent(overrides = {}) {
     };
 }
 
+const compact = { eventbase_injection_format: 'compact' };
 const densetext = { eventbase_injection_format: 'densetext' };
 const summaryonly = { eventbase_injection_format: 'summaryonly' };
 const json = { eventbase_injection_format: 'json' };
@@ -74,14 +75,16 @@ describe('empty input', () => {
 describe('format selection', () => {
     const events = [makeEvent()];
 
-    it('defaults to densetext when no format is configured', () => {
+    it('defaults to compact when no format is configured', () => {
         expect(formatEventsForInjectionDetailed(events, {}).text)
-            .toBe(formatEventsForInjectionDetailed(events, densetext).text);
+            .toBe(formatEventsForInjectionDetailed(events, compact).text);
         expect(formatEventsForInjectionDetailed(events, undefined).text)
-            .toBe(formatEventsForInjectionDetailed(events, densetext).text);
+            .toBe(formatEventsForInjectionDetailed(events, compact).text);
     });
 
     it('is case-insensitive about the configured format', () => {
+        expect(formatEventsForInjectionDetailed(events, { eventbase_injection_format: 'Compact' }).text)
+            .toBe(formatEventsForInjectionDetailed(events, compact).text);
         expect(formatEventsForInjectionDetailed(events, { eventbase_injection_format: 'DenseText' }).text)
             .toBe(formatEventsForInjectionDetailed(events, densetext).text);
         expect(formatEventsForInjectionDetailed(events, { eventbase_injection_format: 'SUMMARYONLY' }).text)
@@ -93,16 +96,72 @@ describe('format selection', () => {
         expect(formatEventsForInjectionDetailed(events, { eventbase_injection_format: 'yaml' }).text).toBe(jsonText);
         expect(formatEventsForInjectionDetailed(events, { eventbase_injection_format: 'xml' }).text).toBe(jsonText);
         expect(formatEventsForInjectionDetailed(events, { eventbase_injection_format: '' }).text)
-            .toBe(formatEventsForInjectionDetailed(events, densetext).text); // '' is falsy → default
+            .toBe(formatEventsForInjectionDetailed(events, compact).text); // '' is falsy → default
     });
 
-    it('always reports includedCount === requestedCount === events.length (no budget trimming)', () => {
+    it('reports includedCount === requestedCount when no token budget is set', () => {
         const many = Array.from({ length: 25 }, (_, i) => makeEvent({ importance: i }));
-        for (const settings of [densetext, summaryonly, json]) {
+        for (const settings of [compact, densetext, summaryonly, json]) {
             const out = formatEventsForInjectionDetailed(many, settings);
             expect(out.includedCount).toBe(25);
             expect(out.requestedCount).toBe(25);
         }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Compact chronological format & soft token budget
+// ---------------------------------------------------------------------------
+
+describe('compact format & token budget', () => {
+    it('sorts events chronologically and omits empty fields and search-only metadata', () => {
+        const later = makeEvent({
+            source_window_end: 200,
+            DateTime: 'Day 5',
+            text: '[combat] Later battle.',
+            cause: '',
+            result: 'Gate secured.',
+            characters: ['Aria'],
+            locations: [],
+            factions: [],
+            items: [],
+            open_threads: [],
+        });
+        const earlier = makeEvent({
+            source_window_end: 42,
+            DateTime: 'Day 1',
+            text: '[promise_or_oath] Earlier oath.',
+        });
+
+        const out = formatEventsForInjectionDetailed([later, earlier], compact).text;
+        expect(out.indexOf('[Msg 42 | Day 1] Earlier oath.')).toBeLessThan(out.indexOf('[Msg 200 | Day 5] Later battle.'));
+        expect(out).not.toContain('keywords:');
+        expect(out).not.toContain('should_persist:');
+        expect(out).not.toContain('importance:');
+        expect(out).not.toContain('event_type:');
+        expect(out).not.toContain('Items: -');
+        expect(out).toContain('Cast: Aria, Leon');
+        expect(out).toContain('Where: Moonlit Shrine');
+        expect(out).toContain('Open: Is the sister still alive?');
+    });
+
+    it('trims to soft token budget in score priority order, then sorts selected events chronologically', () => {
+        const highScoreLate = makeEvent({ source_window_end: 300, text: '[combat] High-score late event. ' + 'x'.repeat(160) });
+        const medScoreEarly = makeEvent({ source_window_end: 50, text: '[combat] Med-score early event. ' + 'y'.repeat(160) });
+        const lowScoreMid = makeEvent({ source_window_end: 150, text: '[combat] Low-score mid event. ' + 'z'.repeat(160) });
+
+        // Budget large enough for 2 events (~200 tokens) but not 3 (~300 tokens)
+        const res = formatEventsForInjectionDetailed([highScoreLate, medScoreEarly, lowScoreMid], {
+            eventbase_injection_format: 'compact',
+            eventbase_max_tokens_inject: 240,
+        });
+
+        expect(res.includedCount).toBe(2);
+        expect(res.requestedCount).toBe(3);
+        expect(res.text).toContain('Med-score early event.');
+        expect(res.text).toContain('High-score late event.');
+        expect(res.text).not.toContain('Low-score mid event.');
+        expect(res.text.indexOf('Med-score early event.')).toBeLessThan(res.text.indexOf('High-score late event.'));
     });
 });
 

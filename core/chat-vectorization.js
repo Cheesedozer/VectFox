@@ -837,17 +837,39 @@ function limitInjectedChunks(chunks, settings, debugData) {
         recordChunkFate(debugData, chunk.hash, 'injection', 'dropped', `Over the overall limit of ${maxChunks} injected chunks`, { score: chunk.score, collectionId: chunk.collectionId });
     }
 
-    if (repeats.dropped.length > 0 || capped.dropped.length > 0) {
+    // Optional soft token budget cap (~4 chars/token; always keeps at least the top-1 chunk)
+    let kept = capped.kept;
+    const maxTokens = Number(settings.chunkbase_max_tokens_inject) || 0;
+    let droppedByBudget = 0;
+    if (maxTokens > 0 && kept.length > 1) {
+        const budgetKept = [];
+        let usedTokens = 0;
+        for (const chunk of kept) {
+            const cost = Math.ceil(String(chunk?.text || '').length / 4);
+            if (budgetKept.length > 0 && usedTokens + cost > maxTokens) {
+                droppedByBudget++;
+                recordChunkFate(debugData, chunk.hash, 'injection', 'dropped', `Over ChunkBase soft token budget (${maxTokens} tokens)`, { score: chunk.score, collectionId: chunk.collectionId });
+                continue;
+            }
+            budgetKept.push(chunk);
+            usedTokens += cost;
+        }
+        kept = budgetKept;
+    }
+
+    if (repeats.dropped.length > 0 || capped.dropped.length > 0 || droppedByBudget > 0) {
         addTrace(debugData, 'injection', 'Overall limit applied', {
             before: chunks.length,
             repeatedText: repeats.dropped.length,
             overLimit: capped.dropped.length,
+            overTokenBudget: droppedByBudget,
             limit: maxChunks,
-            after: capped.kept.length,
+            maxTokens,
+            after: kept.length,
         });
-        log.verbose(`VectFox: ${repeats.dropped.length} chunk(s) with repeated text and ${capped.dropped.length} over the limit of ${maxChunks} were not injected`);
+        log.verbose(`VectFox: ${repeats.dropped.length} repeated, ${capped.dropped.length} over chunk cap (${maxChunks}), and ${droppedByBudget} over token budget (${maxTokens}) dropped`);
     }
-    return capped.kept;
+    return kept;
 }
 
 /**

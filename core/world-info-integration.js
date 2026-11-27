@@ -502,13 +502,27 @@ export function enhanceWorldInfoEntriesUI(lorebookName, entries, settings) {
 let _stagedSemanticWI = null;
 
 function _formatAndSetLorebookPrompt(entries, settings) {
-    const entryTexts = (entries || [])
+    const rawTexts = (entries || [])
         .filter(e => e.content?.trim())
         .map(e => {
             const title = _resolveEntryTitle(e);
             const content = e.content.trim();
             return title ? `# ${title}\n${content}` : content;
         });
+
+    const maxTokens = Number(settings?.world_info_max_tokens_inject) || 0;
+    let entryTexts = rawTexts;
+    if (maxTokens > 0 && rawTexts.length > 1) {
+        const kept = [];
+        let used = 0;
+        for (const text of rawTexts) {
+            const cost = Math.ceil(text.length / 4);
+            if (kept.length > 0 && used + cost > maxTokens) break;
+            kept.push(text);
+            used += cost;
+        }
+        entryTexts = kept;
+    }
 
     if (!entryTexts.length) {
         setExtensionPrompt(LOREBOOK_PROMPT_TAG, '', settings.position, settings.depth, false);

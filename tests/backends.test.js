@@ -601,6 +601,25 @@ describe('QdrantBackend', () => {
 
             expect(fetchMock).toHaveBeenCalledTimes(2);
         });
+
+        it('keeps dense text clean (no [KEYWORDS: ...] or KEYS: line) while indexing keywords and 2x title in sparseVector', async () => {
+            fetchMock.mockResolvedValueOnce(mockFetchResponse({}));
+
+            await backend.insertVectorItems('test-collection', [{
+                hash: 42,
+                text: '[combat] Bulwark defended the bridge.\nKEYS: bulwark, fortress',
+                index: 0,
+                keywords: [{ text: 'fortress', weight: 1.5 }],
+                metadata: { entryName: 'Bulwark' },
+            }], defaultSettings);
+
+            const callBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+            const sentItem = callBody.items[0];
+            expect(sentItem.text).toBe('[combat] Bulwark defended the bridge.');
+            expect(sentItem.text).not.toContain('[KEYWORDS:');
+            expect(sentItem.text).not.toContain('KEYS:');
+            expect(sentItem.sparseVector.indices.length).toBeGreaterThan(0);
+        });
     });
 
     describe('supportsHybridSearch', () => {

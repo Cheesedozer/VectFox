@@ -263,9 +263,9 @@ export class QdrantBackend extends VectorBackend {
         const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
 
         // Compute sparse vectors per item. The browser owns tokenization (CJK pipeline lives
-        // here), so we encode each item's text into Qdrant's {indices, values} format and
-        // ship it as opaque payload to the plugin. Single path for Qdrant.
-        const { encodeSparseVector } = await import('../core/sparse-vector-encoder.js');
+        // here), so we encode each item's clean text + keywords + 2x-boosted title into
+        // Qdrant's {indices, values} sparse format while keeping dense text clean.
+        const { encodeSparseDocument } = await import('../core/sparse-vector-encoder.js');
 
         // Batch items to avoid exceeding Qdrant's 32MB payload limit
         // Qdrant's default limit is 33554432 bytes (32MB)
@@ -292,12 +292,15 @@ export class QdrantBackend extends VectorBackend {
                     backend: BACKEND_TYPE,
                     collectionId: actualCollectionId,
                     items: batch.map(item => {
-                        // Include keywords in the text for embedding/indexing
-                        let textWithKeywords = item.text || '';
-                        if (item.keywords && item.keywords.length > 0) {
-                            const keywordTexts = item.keywords.map(kw => kw.text || kw).join(' ');
-                            textWithKeywords += ` [KEYWORDS: ${keywordTexts}]`;
-                        }
+                        // Keep dense embedding text clean: NEVER append `[KEYWORDS: ...]`
+                        // and strip EventBase's sparse-only `KEYS:` line from dense text.
+                        const rawText = String(item.text || '');
+                        const denseText = rawText.replace(/\nKEYS:[^\n]*/g, '').trimEnd();
+                        const sparseTitle = item.metadata?.entryName || item.metadata?.name || '';
+                        const sparseKeywords = [
+                            ...(Array.isArray(item.keywords) ? item.keywords : []),
+                            ...(Array.isArray(item.metadata?.keywords) && !Array.isArray(item.keywords) ? item.metadata.keywords : []),
+                        ];
 
                         const metadata = {
                             ...item.metadata,
@@ -314,15 +317,17 @@ export class QdrantBackend extends VectorBackend {
                             metadata.content_type = strippedCollectionId;
                         }
 
-                        // Tokenize the same text we use for the dense embed (textWithKeywords)
-                        // so BM25 hits include the [KEYWORDS: ...] suffix terms.
                         return {
                             hash: item.hash,
-                            text: textWithKeywords,
+                            text: denseText,
                             index: item.index,
                             vector: item.vector,
                             metadata,
-                            sparseVector: encodeSparseVector(textWithKeywords),
+                            sparseVector: encodeSparseDocument({
+                                text: denseText,
+                                title: sparseTitle,
+                                keywords: sparseKeywords,
+                            }),
                         };
                     }),
                     nativeSparse: true,
