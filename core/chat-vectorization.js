@@ -200,7 +200,8 @@ export async function synchronizeChat(settings, triggerEvent = null) {
 
     const { runEventBaseIngestion } = await import('./eventbase-workflow.js');
     const messages = getIngestibleMessages(context.chat);
-    log.lifecycle(`[AutoSync] calling runEventBaseIngestion: messages=${messages.length}`);
+    const turns = Math.max(1, Math.min(20, Number(settings.eventbase_autosync_window_turns) || 1));
+    log.lifecycle(`[AutoSync] calling runEventBaseIngestion: messages=${messages.length}, turns=${turns} (window=${turns * 2})`);
     let result;
     try {
         result = await runEventBaseIngestion({
@@ -212,6 +213,8 @@ export async function synchronizeChat(settings, triggerEvent = null) {
             // the popup should only appear after the AI's reply, not mid-generation.
             // MESSAGE_RECEIVED (and edits/swipes/deletes) still get the popup.
             suppressAutoSyncPopup: triggerEvent === 'MESSAGE_SENT',
+            windowSizeOverride: turns * 2,
+            windowOverlapOverride: 0,
         });
     } catch (err) {
         // A retired/unknown model (extraction OR embedding) would otherwise be
@@ -1731,6 +1734,7 @@ export async function vectorizeAll(settings, abortSignal = null, {
     parallelWindows = 1,
     progressPlan = null,
     skipTipFallback = false,
+    respectCoverageMarker = false,
 } = {}) {
     try {
         const chatId = getCurrentChatId();
@@ -1776,6 +1780,7 @@ export async function vectorizeAll(settings, abortSignal = null, {
             parallelWindows,
             progressPlan,
             skipTipFallback,
+            respectCoverageMarker,
             indexOffset,
         });
 

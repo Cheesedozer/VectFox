@@ -291,6 +291,33 @@ function createModal() {
                                 </div>
                             </div>
 
+                            <!-- EventBase backfill window settings - chat / archive_chat only -->
+                            <div class="vectfox-cv-slider-row" id="vectfox_cv_window_size_row" style="display:none;">
+                                <label>
+                                    Window Size (Backfill)
+                                    <span class="vectfox-cv-value" id="vectfox_cv_window_size_val">4</span>
+                                </label>
+                                <input type="range" id="vectfox_cv_window_size"
+                                       min="2" max="20" step="1" value="4">
+                                <div class="vectfox-cv-slider-hints">
+                                    <span>2 msgs</span>
+                                    <span>20 msgs</span>
+                                </div>
+                            </div>
+
+                            <div class="vectfox-cv-slider-row" id="vectfox_cv_window_overlap_row" style="display:none;">
+                                <label>
+                                    Window Overlap (Backfill)
+                                    <span class="vectfox-cv-value" id="vectfox_cv_window_overlap_val">0</span>
+                                </label>
+                                <input type="range" id="vectfox_cv_window_overlap"
+                                       min="0" max="5" step="1" value="0">
+                                <div class="vectfox-cv-slider-hints">
+                                    <span>0 (no overlap)</span>
+                                    <span>5 msgs</span>
+                                </div>
+                            </div>
+
                             <!-- Parallel Windows - EventBase/chat only -->
                             <div class="vectfox-cv-slider-row" id="vectfox_cv_parallel_row" style="display:none;">
                                 <label>
@@ -1544,16 +1571,25 @@ function updateChunkingSection(type) {
         $('#vectfox_cv_strategy_desc').text('Chunking handled by Auto-Reformat — see the section above.');
         $('#vectfox_cv_size_controls').hide();
         $('.vectfox-cv-chunking-section').show();
-        $('#vectfox_cv_parallel_row').hide();
+        $('#vectfox_cv_window_size_row, #vectfox_cv_window_overlap_row, #vectfox_cv_parallel_row').hide();
         return;
     }
     if (isChatType) {
         $('#vectfox_cv_strategy_desc').text('');
         $('#vectfox_cv_size_controls').hide();
         $('.vectfox-cv-chunking-section').show();
-        $('#vectfox_cv_parallel_row').show();
+        const vfSettings = extension_settings?.vectfox || {};
+        const winSize = Math.max(2, Math.min(20, Number(vfSettings.eventbase_window_size) || 4));
+        const winOverlap = Math.max(0, Math.min(5, Number(vfSettings.eventbase_window_overlap) || 0));
+        $('#vectfox_cv_window_size').val(winSize);
+        $('#vectfox_cv_window_size_val').text(winSize);
+        $('#vectfox_cv_window_overlap').val(winOverlap);
+        $('#vectfox_cv_window_overlap_val').text(winOverlap);
+        $('#vectfox_cv_window_size_row, #vectfox_cv_window_overlap_row, #vectfox_cv_parallel_row').show();
         return;
     }
+
+    $('#vectfox_cv_window_size_row, #vectfox_cv_window_overlap_row, #vectfox_cv_parallel_row').hide();
 
     // Show/hide size controls based on strategy type
     updateSizeControlsVisibility();
@@ -1883,6 +1919,24 @@ function bindEvents() {
         const val = parseInt($(this).val());
         $('#vectfox_cv_batch_size_val').text(val);
         currentSettings.batchSize = val;
+    });
+
+    $('#vectfox_cv_window_size').on('input', function() {
+        const val = Math.max(2, Math.min(20, parseInt($(this).val(), 10) || 4));
+        $('#vectfox_cv_window_size_val').text(val);
+        if (extension_settings?.vectfox) {
+            extension_settings.vectfox.eventbase_window_size = val;
+            saveSettingsDebounced();
+        }
+    });
+
+    $('#vectfox_cv_window_overlap').on('input', function() {
+        const val = Math.max(0, Math.min(5, parseInt($(this).val(), 10) || 0));
+        $('#vectfox_cv_window_overlap_val').text(val);
+        if (extension_settings?.vectfox) {
+            extension_settings.vectfox.eventbase_window_overlap = val;
+            saveSettingsDebounced();
+        }
     });
 
     $('#vectfox_cv_parallel_windows').on('input', function() {
@@ -4034,61 +4088,32 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
             chatUUID = getChatUUID();
             await maybeResetCaches(chatUUID);
 
-            // Window-size-change warning. The window fingerprint dedup cache is
-            // window-size-dependent (see eventbase-store.js#windowFingerprint), so
-            // changing window size silently invalidates every cached fingerprint
-            // and triggers full re-extraction with duplicate-coverage events.
-            // Warn the user before they unknowingly pay that cost.
-            //
-            // The two checks below (`checkWindowSizeChanged` and `prepareForFreshExtraction`)
-            // are the single source of truth for "did size change?" and "prep for fresh
-            // re-extraction" — DO NOT inline these. Two bugs on 2026-05-30 came from
-            // popups inlining incompatible versions of this logic.
-            const { checkWindowSizeChanged, prepareForFreshExtraction } = await import('../core/eventbase-store.js');
-            const sizeCheck = checkWindowSizeChanged(chatUUID, Math.max(2, settings.eventbase_window_size || 6));
-            let freshExtractionOpts = null;
-            if (sizeCheck.changed) {
-                const estimatedWindows = Math.max(0, Math.floor(
-                    context.chat.filter(m => m.mes && m.mes.trim().length > 0).length / sizeCheck.newSize
-                ));
-                const proceed = await callGenericPopup(
-                    `<div style="text-align: left;">
-                        <p><strong>Window size changed</strong> since the last extraction on this chat (was <strong>${sizeCheck.oldSize}</strong>, now <strong>${sizeCheck.newSize}</strong>).</p>
-                        <p>The dedup cache is window-size-dependent, so Continue will re-extract from message ${startFromMessage || 1} at the new window size.</p>
-                        <p style="margin-top: 10px;">Estimated cost: <strong>~${estimatedWindows} LLM calls</strong>. Existing events will not be deleted, so the collection will contain overlapping-coverage events at both sizes.</p>
-                        <p style="margin-top: 10px;">Proceed anyway?</p>
-                    </div>`,
-                    POPUP_TYPE.CONFIRM,
-                    '',
-                    {
-                        okButton: `Proceed (re-extract at window=${sizeCheck.newSize})`,
-                        cancelButton: 'Cancel',
-                    },
-                );
-                if (!proceed) {
-                    progressTracker.complete(false, 'Cancelled — window size mismatch');
-                    toastr.info('Continue cancelled', 'VectFox');
-                    return;
+            // Coverage-marker continuation (C4): instead of warning/blocking when
+            // backfill window size differs from prior runs or Auto-Sync runs,
+            // stamp the coverage marker from existing events so Continue only
+            // extracts uncovered messages past the highest existing event.
+            let respectCoverageMarker = false;
+            if (!resetCaches && chatUUID) {
+                try {
+                    const { findEventBaseCollectionIdsForChat, stampAutoSyncMarker } = await import('../core/eventbase-store.js');
+                    const { getRegistryBackend } = await import('../core/collection-ids.js');
+                    const { getSavedHashes } = await import('../core/core-vector-api.js');
+                    const backend = getRegistryBackend(settings.vector_backend);
+                    const candidates = findEventBaseCollectionIdsForChat(chatUUID, backend);
+                    if (candidates.length > 0) {
+                        const targetId = candidates[0].registryKey || candidates[0].collectionId;
+                        const saved = await getSavedHashes(targetId, settings, false);
+                        const hasHashes = Array.isArray(saved)
+                            ? saved.length > 0
+                            : (Array.isArray(saved?.hashes) && saved.hashes.length > 0);
+                        if (hasHashes) {
+                            await stampAutoSyncMarker(chatUUID, settings);
+                            respectCoverageMarker = true;
+                        }
+                    }
+                } catch (err) {
+                    console.warn('[EventBase] Coverage marker probe failed on Continue — proceeding with standard dedup:', err?.message || err);
                 }
-                // Stamp the new window size NOW, not at run-end. The workflow's
-                // own setLastUsedWindowSize at the end of runEventBaseIngestion
-                // only fires when the run completes AND windowsProcessed > 0 —
-                // if the run dies partway (plugin error, abort, network failure)
-                // the stamp never lands and this popup fires again on every
-                // subsequent Continue, even though the user already explicitly
-                // acknowledged the cost. Stamping at the Proceed click ties the
-                // mark to user intent, not to run success. The workflow's
-                // end-of-run stamp is still useful for non-popup paths (no-op
-                // here since it'd just write the same value).
-                // See 2026-05-30 bug report — user clicked Proceed multiple
-                // times because intermediate runs failed without updating the
-                // stamp.
-                const { setLastUsedWindowSize } = await import('../core/eventbase-store.js');
-                setLastUsedWindowSize(chatUUID, sizeCheck.newSize);
-                console.log(`[EventBase] Window-size-change Proceed: stamped lastUsedWindowSize=${sizeCheck.newSize} for ${chatUUID} (user intent locked in regardless of run outcome)`);
-                // Single shared entry point for "user said yes to fresh re-extraction".
-                // Clears local caches + returns { skipTipFallback: true } to propagate.
-                freshExtractionOpts = await prepareForFreshExtraction(chatUUID);
             }
 
             const legacyStrategy = currentSettings.strategy || 'per_message';
@@ -4104,20 +4129,13 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
             await vectorizeAll(settings, activeVectorizeAbortController.signal, {
                 startFromMessage,
                 parallelWindows,
+                respectCoverageMarker,
                 progressPlan: {
                     strategy: legacyStrategy,
                     batchSize: legacyBatchSize,
                     totalChunks: legacyTotalChunks,
                 },
-                // Bypass the tip-based fallback inside runEventBaseIngestion when EITHER:
-                // (a) the caller cleared the caches via Reset & Vectorize popup
-                //     (resetCaches=true → maybeResetCaches at top of function already ran), OR
-                // (b) the user proceeded through the window-size-change popup above
-                //     (prepareForFreshExtraction returned { skipTipFallback: true }).
-                // In both cases the user explicitly asked for re-extraction and the
-                // Qdrant-side tip would silently fast-forward past everything. See
-                // 2026-05-30 bug reports.
-                skipTipFallback: resetCaches || !!freshExtractionOpts?.skipTipFallback,
+                skipTipFallback: resetCaches,
             });
 
             if (!activeVectorizeAbortController?.signal?.aborted) {

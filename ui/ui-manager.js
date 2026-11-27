@@ -902,6 +902,30 @@ export function renderSettings(containerId, settings, callbacks) {
                             <!-- Collection lock moved to Database Browser (per-collection settings) -->
 
                             <div class="vectfox-form-group" style="margin-top: 12px;">
+                                <label class="vectfox-label" for="VectFox_eventbase_autosync_window_turns">
+                                    Auto-Sync Window: <span id="VectFox_eventbase_autosync_window_turns_val">1</span> turn(s)
+                                    <span id="VectFox_eventbase_autosync_window_msgs_val" style="opacity: 0.75;">(= 2 messages)</span>
+                                </label>
+                                <input type="range" id="VectFox_eventbase_autosync_window_turns" min="1" max="20" step="1" class="vectfox-range" />
+                                <small id="VectFox_autosync_window_hint" class="VectFox_hint">How many user+AI turns accumulate before Auto-Sync runs an EventBase extraction (always 0 overlap). Independent of Content Vectorizer backfill window size.</small>
+                            </div>
+
+                            <div class="vectfox-form-group" style="margin-top: 12px;">
+                                <label class="checkbox_label" for="VectFox_eventbase_inject_last_n_enabled">
+                                    <input type="checkbox" id="VectFox_eventbase_inject_last_n_enabled" />
+                                    <span>Inject Last N Turn Summary</span>
+                                </label>
+                                <small class="VectFox_hint">Always inject the most recent N EventBase turn summaries in chronological order (separate from semantic search). Locks Auto-Sync Window to 1 turn so every turn has its own summary.</small>
+                            </div>
+
+                            <div class="vectfox-form-group" id="VectFox_eventbase_inject_last_n_count_row" style="margin-top: 6px; padding-left: 16px;">
+                                <label class="vectfox-label" for="VectFox_eventbase_inject_last_n_count">
+                                    Last N turns to inject: <span id="VectFox_eventbase_inject_last_n_count_val">10</span>
+                                </label>
+                                <input type="range" id="VectFox_eventbase_inject_last_n_count" min="1" max="30" step="1" class="vectfox-range" />
+                            </div>
+
+                            <div class="vectfox-form-group" style="margin-top: 12px;">
                                 <label class="checkbox_label" for="VectFox_autosync_popup">
                                     <input type="checkbox" id="VectFox_autosync_popup" />
                                     <span>Popup: show when auto-sync is extracting</span>
@@ -918,7 +942,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             </div>
 
                             <small class="VectFox_hint" style="display:block; margin-top: 8px;">
-                                Chat Auto-Sync follows the EventBase extraction settings. Legacy chat chunking controls are hidden because chat history no longer uses the old chunk-based retrieval path.
+                                Backfill window size and overlap for bulk chat vectorization live in the Vectorize Content modal.
                             </small>
 
                         </div>
@@ -1028,18 +1052,6 @@ export function renderSettings(containerId, settings, callbacks) {
 
                             <!-- Extraction settings -->
                             <p class="vectfox-section-label"><strong>Extraction</strong></p>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Window Size <span id="VectFox_eventbase_window_size_val">2</span> messages</label>
-                                <input type="range" id="VectFox_eventbase_window_size" min="2" max="20" step="1" class="vectfox-range" />
-                                <small class="VectFox_hint">Number of consecutive messages sent to the AI per extraction call.</small>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Window Overlap <span id="VectFox_eventbase_window_overlap_val">0</span></label>
-                                <input type="range" id="VectFox_eventbase_window_overlap" min="0" max="5" step="1" class="vectfox-range" />
-                                <small class="VectFox_hint">Messages shared between consecutive windows. Higher overlap re-extracts edge messages with more context (more LLM calls). 0 = no overlap, each message extracted once.</small>
-                            </div>
 
                             <div class="vectfox-form-group">
                                 <label class="vectfox-label">Min Importance to Store <span id="VectFox_eventbase_min_importance_store_val">3</span></label>
@@ -1755,7 +1767,7 @@ export async function refreshAutoSyncCheckbox(settings) {
     const { getChatAutoSyncStatus } = await import('../core/eventbase-workflow.js');
     const { isCollectionAutoSyncEnabled, isCollectionLockedToChat } = await import('../core/collection-metadata.js');
 
-    const status = await getChatAutoSyncStatus(settings);
+    const status = getChatAutoSyncStatus(settings);
     const chatId = getCurrentChatId();
 
     const LED = {
@@ -2059,7 +2071,7 @@ function bindSettingsEvents(settings, callbacks) {
 
             const { getChatAutoSyncStatus } = await import('../core/eventbase-workflow.js');
             const { setCollectionAutoSync, setCollectionLock, removeCollectionLock } = await import('../core/collection-metadata.js');
-            const status = await getChatAutoSyncStatus(settings);
+            const status = getChatAutoSyncStatus(settings);
             const chatId = getCurrentChatId();
 
             if (status.state === 'no-chat') {
@@ -3136,6 +3148,83 @@ function bindSettingsEvents(settings, callbacks) {
             saveSettingsDebounced();
         });
 
+    // Auto-Sync independent window turns + Inject Last N Turn Summary
+    const _renderAutoSyncWindowLabels = (turns) => {
+        $('#VectFox_eventbase_autosync_window_turns_val').text(turns);
+        $('#VectFox_eventbase_autosync_window_msgs_val').text(`(= ${turns * 2} messages)`);
+    };
+
+    const _applyLastNLock = (enabled) => {
+        const $slider = $('#VectFox_eventbase_autosync_window_turns');
+        $('#VectFox_eventbase_inject_last_n_count_row').toggle(!!enabled);
+        if (enabled) {
+            if (settings.eventbase_autosync_window_turns !== 1) {
+                settings.eventbase_autosync_window_turns = 1;
+                Object.assign(extension_settings.vectfox, settings);
+                saveSettingsDebounced();
+            }
+            $slider.val(1).prop('disabled', true);
+            _renderAutoSyncWindowLabels(1);
+            $('#VectFox_autosync_window_hint').text('Locked to 1 turn (= 2 messages) while "Inject Last N Turn Summary" is enabled so every turn produces a summary.');
+        } else {
+            $slider.prop('disabled', false);
+            const turns = Math.max(1, Math.min(20, Number(settings.eventbase_autosync_window_turns) || 1));
+            $slider.val(turns);
+            _renderAutoSyncWindowLabels(turns);
+            $('#VectFox_autosync_window_hint').text('How many user+AI turns accumulate before Auto-Sync runs an EventBase extraction (always 0 overlap). Independent of Content Vectorizer backfill window size.');
+        }
+    };
+
+    const _initTurns = Math.max(1, Math.min(20, Number(settings.eventbase_autosync_window_turns) || 1));
+    $('#VectFox_eventbase_autosync_window_turns')
+        .val(_initTurns)
+        .on('input', function() {
+            const val = Math.max(1, Math.min(20, parseInt($(this).val(), 10) || 1));
+            _renderAutoSyncWindowLabels(val);
+        })
+        .on('change', async function() {
+            const prev = Math.max(1, Math.min(20, Number(settings.eventbase_autosync_window_turns) || 1));
+            const val = Math.max(1, Math.min(20, parseInt($(this).val(), 10) || 1));
+            settings.eventbase_autosync_window_turns = val;
+            _renderAutoSyncWindowLabels(val);
+            Object.assign(extension_settings.vectfox, settings);
+            saveSettingsDebounced();
+            if (prev !== val) {
+                try {
+                    const { stampAutoSyncMarker } = await import('../core/eventbase-store.js');
+                    const { getChatUUID } = await import('../core/collection-ids.js');
+                    const uuid = getChatUUID();
+                    if (uuid) await stampAutoSyncMarker(uuid, settings);
+                } catch (err) {
+                    log.warn('VectFox: Failed to re-stamp auto-sync marker on window change:', err?.message || err);
+                }
+            }
+        });
+    _renderAutoSyncWindowLabels(_initTurns);
+
+    const _initLastNCount = Math.max(1, Math.min(30, Number(settings.eventbase_inject_last_n_count) || 10));
+    $('#VectFox_eventbase_inject_last_n_count')
+        .val(_initLastNCount)
+        .on('input', function() {
+            const val = Math.max(1, Math.min(30, parseInt($(this).val(), 10) || 10));
+            settings.eventbase_inject_last_n_count = val;
+            $('#VectFox_eventbase_inject_last_n_count_val').text(val);
+            Object.assign(extension_settings.vectfox, settings);
+            saveSettingsDebounced();
+        });
+    $('#VectFox_eventbase_inject_last_n_count_val').text(_initLastNCount);
+
+    $('#VectFox_eventbase_inject_last_n_enabled')
+        .prop('checked', settings.eventbase_inject_last_n_enabled === true)
+        .on('change', function() {
+            const enabled = $(this).prop('checked');
+            settings.eventbase_inject_last_n_enabled = enabled;
+            Object.assign(extension_settings.vectfox, settings);
+            saveSettingsDebounced();
+            _applyLastNLock(enabled);
+        });
+    _applyLastNLock(settings.eventbase_inject_last_n_enabled === true);
+
     // Auto-sync popup toggle
     $('#VectFox_autosync_popup')
         .prop('checked', settings.eventbase_autosync_popup !== false)
@@ -3739,8 +3828,6 @@ function bindSettingsEvents(settings, callbacks) {
         if (labelId) $(`#VectFox_eventbase_${labelId}_val`).text(settings[settingKey] ?? $el.val());
     };
 
-    _bindEventBaseRange('window_size', 'eventbase_window_size', 'window_size');
-    _bindEventBaseRange('window_overlap', 'eventbase_window_overlap', 'window_overlap');
     _bindEventBaseRange('min_importance_store', 'eventbase_min_importance_store', 'min_importance_store');
     _bindEventBaseRange('max_events_per_window', 'eventbase_max_events_per_window', 'max_events_per_window');
     _bindEventBaseRange('retrieval_top_k', 'eventbase_retrieval_top_k', 'retrieval_top_k');

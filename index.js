@@ -209,10 +209,12 @@ const defaultSettings = {
     // when the user changes window_size before enabling auto-sync.
     // Keyed by chat UUID.
     eventbase_autosync_start_marker: {},
+    eventbase_vectorization_tip: {},              // chatUUID -> number (max source_window_end + 1)
+    eventbase_autosync_window_turns: 1,           // Auto-sync window in turns (1 turn = 2 messages)
+    eventbase_inject_last_n_enabled: false,       // Inject last N EventBase summaries chronologically every turn
+    eventbase_inject_last_n_count: 10,            // Number of recent turn summaries to inject (1-30)
     // Per-chat record of the window_size that was last used for a successful extraction
-    // run. Used by the Vectorize Content → Continue path to detect window-size changes
-    // and warn the user before triggering a full re-extraction.
-    // Keyed by chat UUID.
+    // run. Keyed by chat UUID.
     eventbase_last_used_window_size: {},
     eventbase_min_importance_store: 3,            // Drop events below this importance before storing
     eventbase_max_events_per_window: 3,           // Hard cap on events returned per LLM call

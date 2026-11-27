@@ -35,61 +35,47 @@ const _windowCacheSet = new Map(); // chatUUID → Set<fingerprint>
 //
 // Lifecycle:
 //   - written by the ingestion loop after each successful markWindowExtracted
-//   - probed once per (chat, session) on cache-miss via ensureVectorizationTip
+//     (and persisted to extension_settings.vectfox.eventbase_vectorization_tip)
+//   - read synchronously via getVectorizationTip (warms in-memory Map from
+//     extension_settings on cold reload — zero backend probes required)
 //   - cleared by clearVectorizationTip (parity with clearAutoSyncMarker)
-//   - NOT persisted; recomputed from Qdrant payloads on next probe after reload
 const _vectorizationTipByUuid = new Map(); // chatUUID → number (tip)
 
-/** Sync getter — returns cached tip or undefined (caller falls back to marker). */
+/** Sync getter — reads in-memory cache, warming from extension_settings on cold reload. */
 export function getVectorizationTip(chatUUID) {
-    return chatUUID ? _vectorizationTipByUuid.get(chatUUID) : undefined;
-}
-
-/** Sync setter — monotonic max so out-of-order calls don't regress the tip. */
-export function setVectorizationTip(chatUUID, tip) {
-    if (!chatUUID || typeof tip !== 'number' || !Number.isFinite(tip)) return;
-    const current = _vectorizationTipByUuid.get(chatUUID) ?? -1;
-    if (tip > current) _vectorizationTipByUuid.set(chatUUID, tip);
-}
-
-/** Clear the cached tip (e.g. when the user clears EventBase for this chat). */
-function clearVectorizationTip(chatUUID) {
-    if (chatUUID) _vectorizationTipByUuid.delete(chatUUID);
-}
-
-/**
- * Async cache-miss reader. On hit, returns the cached tip immediately.
- * On miss, probes the backend via listChunks ONCE, populates the cache, and
- * returns the value. Same shape as stampAutoSyncMarker's existing scan, so
- * cost per cold chat is the same as the existing marker-stamp flow.
- *
- * @param {string} chatUUID
- * @param {string} collectionId  - Bare or registry-key form; passed straight to listChunks.
- * @param {object} settings
- * @returns {Promise<number|null>}  Tip, or null if the collection has no events yet.
- */
-export async function ensureVectorizationTip(chatUUID, collectionId, settings) {
-    if (!chatUUID) return null;
+    if (!chatUUID) return undefined;
     const cached = _vectorizationTipByUuid.get(chatUUID);
     if (typeof cached === 'number') return cached;
-    if (!collectionId) return null;
-    try {
-        const { getBackend } = await import('../backends/backend-manager.js');
-        const backendInstance = await getBackend(settings);
-        const result = await backendInstance.listChunks(collectionId, settings, { limit: 10000 });
-        const items = Array.isArray(result?.items) ? result.items : [];
-        let maxEnd = -1;
-        for (const it of items) {
-            const end = it?.metadata?.source_window_end;
-            if (typeof end === 'number' && end > maxEnd) maxEnd = end;
-        }
-        if (maxEnd < 0) return null;
-        const tip = maxEnd + 1;
+    const persisted = extension_settings?.vectfox?.eventbase_vectorization_tip?.[chatUUID];
+    if (typeof persisted === 'number') {
+        _vectorizationTipByUuid.set(chatUUID, persisted);
+        return persisted;
+    }
+    return undefined;
+}
+
+/** Sync setter — monotonic max, persisted to extension_settings for cold-reload accuracy. */
+export function setVectorizationTip(chatUUID, tip) {
+    if (!chatUUID || typeof tip !== 'number' || !Number.isFinite(tip)) return;
+    const current = getVectorizationTip(chatUUID) ?? -1;
+    if (tip > current) {
         _vectorizationTipByUuid.set(chatUUID, tip);
-        return tip;
-    } catch (err) {
-        log.warn(`[EventBase VectorizationTip] probe failed for ${collectionId} — falling back to marker:`, err?.message || err);
-        return null;
+        const stored = extension_settings?.vectfox;
+        if (stored && tip > (stored.eventbase_vectorization_tip?.[chatUUID] ?? -1)) {
+            if (!stored.eventbase_vectorization_tip) stored.eventbase_vectorization_tip = {};
+            stored.eventbase_vectorization_tip[chatUUID] = tip;
+            saveSettingsDebounced();
+        }
+    }
+}
+
+/** Clear the cached and persisted tip (e.g. when the user clears EventBase for this chat). */
+export function clearVectorizationTip(chatUUID) {
+    if (!chatUUID) return;
+    _vectorizationTipByUuid.delete(chatUUID);
+    if (extension_settings?.vectfox?.eventbase_vectorization_tip && chatUUID in extension_settings.vectfox.eventbase_vectorization_tip) {
+        delete extension_settings.vectfox.eventbase_vectorization_tip[chatUUID];
+        saveSettingsDebounced();
     }
 }
 
