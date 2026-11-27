@@ -25,11 +25,50 @@ import { retrieveEvents } from './eventbase-retrieval.js';
 import { retrieveEventsWithAgent } from './agentic-retrieval.js';
 import { formatEventsForInjectionDetailed } from './eventbase-injection.js';
 import { isCollectionEnabled, isCollectionLockedToChat, setCollectionLock, setCollectionMeta } from './collection-metadata.js';
+import { getBackendForCollection } from '../backends/backend-manager.js';
 import { progressTracker } from '../ui/progress-tracker.js';
 import { log } from './log.js';
 
 /** Extension prompt tag for EventBase (distinct from legacy chunks tag) */
 const EVENTBASE_PROMPT_TAG = `${EXTENSION_PROMPT_TAG}_eventbase`;
+
+/**
+ * Session-memoized set of collection IDs confirmed non-empty on the backend.
+ * Prevents Auto-Sync from running a remote probe on every single turn when
+ * the last window is already extracted.
+ */
+const _verifiedNonEmptyCollections = new Set();
+
+/**
+ * Lightweight count probe for a collection: prefers backend.getStats()
+ * (single cheap metadata call) over downloading every hash via getSavedHashes().
+ * Returns a non-negative integer count, or null if the probe fails.
+ * @param {string} collectionId
+ * @param {object} settings
+ * @returns {Promise<number|null>}
+ */
+async function _probeCollectionPointCount(collectionId, settings) {
+    if (!collectionId) return null;
+    try {
+        const backend = await getBackendForCollection(collectionId, settings);
+        if (backend && typeof backend.getStats === 'function') {
+            const bareId = parseRegistryKey(collectionId).collectionId || collectionId;
+            const stats = await backend.getStats(bareId, settings);
+            const count = stats?.totalChunks ?? stats?.count ?? stats?.pointsCount ?? stats?.vectorCount ?? stats?.chunkCount;
+            if (typeof count === 'number' && Number.isFinite(count)) {
+                return count;
+            }
+        }
+    } catch (_) {
+        // Fall through to getSavedHashes fallback
+    }
+    try {
+        const hashes = await getSavedHashes(collectionId, settings);
+        return Array.isArray(hashes) ? hashes.length : null;
+    } catch (_) {
+        return null;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Ingestion
@@ -90,7 +129,7 @@ export async function runEventBaseIngestion({ messages, chatUUID, settings, abor
         return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
     }
 
-    const windowSize = Math.max(2, settings.eventbase_window_size || 6);
+    const windowSize = Math.max(2, settings.eventbase_window_size || 2);
     const windowOverlap = Math.max(0, Math.min(windowSize - 1, settings.eventbase_window_overlap ?? 0));
     const step = windowSize - windowOverlap;
     const minImportanceStore = settings.eventbase_min_importance_store || 1;
@@ -117,36 +156,35 @@ export async function runEventBaseIngestion({ messages, chatUUID, settings, abor
 
     if (!messages?.length) return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
 
-    // If the fingerprint cache says windows were extracted but Qdrant has no data
-    // (e.g. collection was deleted externally), reset the cache so we start fresh.
+    const _msgHash = m => { const t = (m.mes || '').trim(); return m.hash ?? _djb2(`${m.name || ''}:${t}`); };
     const cacheEntries = extension_settings?.vectfox?.eventbase_extracted_windows?.[uuid];
-    if (Array.isArray(cacheEntries) && cacheEntries.length > 0) {
-        try {
-            const existingHashes = collectionId ? await getSavedHashes(collectionId, settings) : [];
-            if (!existingHashes?.length) {
-                log.lifecycle('[EventBase] Collection is empty but cache has entries — resetting extraction caches');
-                // Clear both window + tip caches. Dropping only the window cache left
-                // the tip-based fast-forward reading a stale tip (e.g. 2382 from a
-                // deleted collection) and skipping every window — the "0 events,
-                // N skipped" re-vectorize bug. ensureVectorizationTip only re-probes
-                // the backend on a cache MISS, so the tip has to be evicted here too.
-                clearExtractionCachesForChat(uuid);
-            }
-        } catch {
-            // Non-fatal — proceed without resetting.
+    const hasCachedWindows = Array.isArray(cacheEntries) && cacheEntries.length > 0;
+
+    // Fast path for Auto-Sync once this collection was confirmed non-empty in
+    // the current session: O(1) quick-exit with ZERO remote HTTP calls.
+    if (isAutoSync && collectionId && _verifiedNonEmptyCollections.has(collectionId)) {
+        if (isLastWindowExtracted(messages, windowSize, step, uuid, _msgHash)) {
+            log.lifecycle('[EventBase] Quick-exit: last window already extracted (session-verified), nothing new');
+            return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
         }
     }
 
-    // Build list of windows — skip tail windows that haven't accumulated a full
-    // windowSize of messages yet. This prevents the same partial tail from being
-    // re-extracted (and potentially duplicating events) on every auto-sync fire.
-    // A tail window becomes eligible once it reaches windowSize messages, at which
-    // point the next step boundary also produces a fresh overlap window correctly.
+    // If the fingerprint cache says windows were extracted, verify via a cheap
+    // getStats() count check (once per session for Auto-Sync; always on manual
+    // backfill) that the collection wasn't externally deleted.
+    if (hasCachedWindows && collectionId && (!isAutoSync || !_verifiedNonEmptyCollections.has(collectionId))) {
+        const count = await _probeCollectionPointCount(collectionId, settings);
+        if (count === 0) {
+            _verifiedNonEmptyCollections.delete(collectionId);
+            log.lifecycle('[EventBase] Collection is empty but cache has entries — resetting extraction caches');
+            clearExtractionCachesForChat(uuid);
+        } else if (typeof count === 'number' && count > 0) {
+            _verifiedNonEmptyCollections.add(collectionId);
+        }
+    }
+
     // Quick-exit: check only the LAST complete window fingerprint against the Set cache.
     // If it's already extracted, all prior windows are done too (processed in order).
-    // Avoids building O(n/step) window objects on every auto-sync fire when nothing is new.
-    // Note: edits to messages deep in history bypass this check — acceptable limitation.
-    const _msgHash = m => { const t = (m.mes || '').trim(); return m.hash ?? _djb2(`${m.name || ''}:${t}`); };
     if (isLastWindowExtracted(messages, windowSize, step, uuid, _msgHash)) {
         log.lifecycle(`[EventBase] Quick-exit: last window already extracted, nothing new`);
         return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
@@ -167,49 +205,32 @@ export async function runEventBaseIngestion({ messages, chatUUID, settings, abor
     // popupShown=false here means popup was suppressed (e.g. MESSAGE_SENT) — extraction still runs.
     if (isAutoSync) log.lifecycle(`[VectFox AutoSync] running — messages=${messages.length}, popupShown=${popupAllowed}`);
 
+    // AutoSync start-marker gate. When a numeric marker is present, start
+    // window slicing directly at `pos = Math.max(0, marker - indexOffset)`
+    // instead of slicing from 0 and filtering `w.start >= marker`. That keeps
+    // the exact `w.start >= marker` guarantee (TEST 014 / TEST 015) while
+    // ensuring `marker % step !== 0` (e.g. after changing window_size) never
+    // permanently skips messages between `marker` and the next multiple of `step`.
+    let sliceStartPos = 0;
+    if (isAutoSync) {
+        const { getAutoSyncMarker } = await import('./eventbase-store.js');
+        const marker = getAutoSyncMarker(uuid);
+        if (typeof marker === 'number' && marker > indexOffset) {
+            sliceStartPos = marker - indexOffset;
+            log.lifecycle(`[EventBase] AutoSync marker start: slicing from pos=${sliceStartPos} (marker=${marker}, indexOffset=${indexOffset})`);
+        }
+    }
+
     // start/end are positions in the full ingestible-message list
     // (getIngestibleMessages). When the caller passed a Start-From slice,
     // indexOffset is where that slice begins, so stored indices stay
     // comparable with the chat length used for recency.
     let windows = [];
-    for (let pos = 0; pos < messages.length; pos += step) {
+    for (let pos = sliceStartPos; pos < messages.length; pos += step) {
         const endPos = Math.min(pos + windowSize - 1, messages.length - 1);
         const msgs = messages.slice(pos, endPos + 1);
         if (msgs.length < windowSize) break; // tail is incomplete — wait for more messages
         windows.push({ start: pos + indexOffset, end: endPos + indexOffset, msgs });
-    }
-
-    // AutoSync start-marker gate. The marker says "everything before this
-    // message index is considered covered by some prior extraction; auto-sync
-    // should only process windows whose start >= marker." This prevents the
-    // windowFingerprint cache from triggering a full chat re-extraction when
-    // the user changes window_size before enabling auto-sync (the fingerprints
-    // are window-size-dependent and silently miss after a size change).
-    //
-    // Marker is stamped by ui-manager.js when auto-sync is enabled. See
-    // stampAutoSyncMarker in eventbase-store.js for the placement logic.
-    // Only applies to auto-sync runs; manual Vectorize Content / backfill
-    // intentionally ignores the marker so the user can refill historical gaps.
-    //
-    // ⚠️ Regression coverage: TEST 014 (fingerprint cache, same window size) +
-    // TEST 015 (this marker filter, window-size-change protection) in
-    // tests/Eventbase-test.spec.js together cover the two-layer auto-sync
-    // safety story. Doc/collection_helper.md → "Chat Auto-Sync" explains the
-    // contract. Any change here — guard, operator (>= vs >), or filter shape
-    // — must be reviewed against both tests and the doc. The boundary `>=`
-    // is load-bearing: stampAutoSyncMarker uses max(source_window_end)+1,
-    // so the next legitimate window starts exactly AT marker. `>` would
-    // skip the first new window (extraction gap).
-    if (isAutoSync) {
-        const { getAutoSyncMarker } = await import('./eventbase-store.js');
-        const marker = getAutoSyncMarker(uuid);
-        if (typeof marker === 'number') {
-            const before = windows.length;
-            windows = windows.filter(w => w.start >= marker);
-            if (before !== windows.length) {
-                log.lifecycle(`[EventBase] AutoSync marker filter: ${before} → ${windows.length} windows (marker=${marker})`);
-            }
-        }
     }
 
     log.lifecycle(`[EventBase] Ingestion: ${messages.length} messages → ${windows.length} windows (size=${windowSize}, overlap=${windowOverlap})`);
@@ -521,13 +542,17 @@ export async function runEventBaseIngestion({ messages, chatUUID, settings, abor
     async function _finalizeBatch(extractResult) {
         const { batchFirstIdx, batchResults, allEvents, hashesToMark, endsExtracted, batchStartedAt, extractPhaseEndedAt } = extractResult;
 
+        let didInsert = false;
         if (!abortSignal?.aborted && allEvents.length > 0) {
             await _insertWithRetry(allEvents, batchFirstIdx);
+            didInsert = true;
+            if (collectionId) _verifiedNonEmptyCollections.add(collectionId);
         }
-        // Mark windows only after insert succeeded (or there was nothing to
-        // insert — in which case we still mark zero-event windows so we don't
-        // re-extract them next run). Same rule as the pre-pipeline loop.
-        if (!abortSignal?.aborted) {
+        // Mark windows once insert succeeded (even if abortSignal flipped while
+        // the POST was on the wire — those events ARE durable in Qdrant, so not
+        // marking would cause duplicate re-extraction on resume), or when there
+        // were zero events and we were not aborted.
+        if (didInsert || (!abortSignal?.aborted && allEvents.length === 0)) {
             for (const winHashes of hashesToMark) {
                 markWindowExtracted(winHashes, uuid);
             }
@@ -759,17 +784,12 @@ export async function runEventBaseIngestion({ messages, chatUUID, settings, abor
     // 25-minute backfill, +0.5s is irrelevant. Skipped on the Standard backend
     // since this path only exists for Qdrant collections; the Standard backend
     // has its own atomicity story.
-    if (collectionId && eventsExtracted > 0 && settings?.vector_backend === 'qdrant') {
+    // Skip on Auto-Sync (runs every turn; per-batch insert errors already fail loudly)
+    // and use the lightweight stats probe on manual backfills.
+    if (!isAutoSync && collectionId && eventsExtracted > 0 && settings?.vector_backend === 'qdrant') {
         try {
-            const storedHashes = await getSavedHashes(collectionId, settings);
-            const storedCount = Array.isArray(storedHashes) ? storedHashes.length : 0;
-            // The tip-based marker can include events from earlier runs, so we
-            // compare only DELTA: did storedCount grow by AT LEAST eventsExtracted
-            // since this run started? We don't have a pre-run snapshot, so the
-            // weaker check we can do is "stored >= eventsExtracted from this run
-            // plus whatever was there before." If storedCount is LESS than the
-            // events we believe we inserted this run alone, something dropped.
-            if (storedCount < eventsExtracted) {
+            const storedCount = await _probeCollectionPointCount(collectionId, settings);
+            if (typeof storedCount === 'number' && storedCount < eventsExtracted) {
                 log.warn(
                     `[EventBase] SILENT LOSS DETECTED: this run inserted ${eventsExtracted} events, ` +
                     `but the collection holds only ${storedCount} total points. At least ` +
@@ -785,7 +805,7 @@ export async function runEventBaseIngestion({ messages, chatUUID, settings, abor
                     { code: 'insert_verification_failed', name: 'EventBaseFatalError' },
                 );
             }
-            log.lifecycle(`[EventBase] Verification: ${eventsExtracted} inserted this run, ${storedCount} total stored.`);
+            log.lifecycle(`[EventBase] Verification: ${eventsExtracted} inserted this run, ${storedCount ?? 'unknown'} total stored.`);
         } catch (verifyErr) {
             // Only re-throw our own verification failure. Network errors on the
             // verification round-trip itself shouldn't kill an otherwise-successful
@@ -943,8 +963,8 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
 
     log.verbose(`[EventBase] Phase A: live=${queryEventbase}, archiveCollections=${archiveCollections.length}, searchText length=${searchText?.length}`);
 
-    log.verbose(`[EventBase Popup] on-start gate: retrieval_popup_on_start=${settings.retrieval_popup_on_start}, dryRun=${dryRun} → fire=${!!settings.retrieval_popup_on_start}`);
-    if (settings.retrieval_popup_on_start) {
+    log.verbose(`[EventBase Popup] on-start gate: retrieval_popup_on_start=${settings.retrieval_popup_on_start}, dryRun=${dryRun} → fire=${!dryRun && !!settings.retrieval_popup_on_start}`);
+    if (!dryRun && settings.retrieval_popup_on_start) {
         toastr.info('Retrieving context from EventBase...', 'VectFox Retrieval');
     }
 
@@ -963,7 +983,7 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
     // --- Query archive event collections in parallel ---
     // Archive events are stored with the same schema as live EventBase events so we
     // query them via queryCollection directly and attach _hash.
-    const topK = (settings.eventbase_retrieval_top_k || 8) * 2;
+    const topK = (settings.eventbase_retrieval_top_k || 10) * 2;
     const ebSettings = { ...settings, keyword_scoring_method: settings.eventbase_keyword_scoring_method || 'bm25' };
     const archiveEventPromises = archiveCollections.map(async ({ registryKey: archKey, collectionId: archColId }) => {
         try {
@@ -1154,7 +1174,7 @@ function _djb2(str) {
  * @returns {boolean}
  */
 function isChatFullyVectorized(messages, settings, chatUUID) {
-    const windowSize = Math.max(2, settings.eventbase_window_size || 6);
+    const windowSize = Math.max(2, settings.eventbase_window_size || 2);
     const windowOverlap = Math.max(0, Math.min(windowSize - 1, settings.eventbase_window_overlap ?? 0));
     const step = windowSize - windowOverlap;
     const msgHash = m => { const t = (m.mes || '').trim(); return m.hash ?? _djb2(`${m.name || ''}:${t}`); };

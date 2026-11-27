@@ -175,9 +175,9 @@ export async function insertEvents(events, settings, abortSignal = null, collect
     // assert it explicitly here, throw if it ever happens, and surface the
     // colliding event_ids to the user instead of dropping their data.
     const hashSeen = new Map();   // hash → event_id (first occurrence)
-    for (const item of items) {
-        const ev = events.find(e => _eventHash(e.event_id) === item.hash);
-        const evid = ev?.event_id || '(unknown)';
+    for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const evid = events[i]?.event_id || '(unknown)';
         if (hashSeen.has(item.hash)) {
             const prevId = hashSeen.get(item.hash);
             throw new Error(

@@ -217,12 +217,26 @@ export async function callWithHedge(fn, thresholdMs, maxHedges, ctx) {
         let settled = false;
         const timers = [];
         const errors = [];
+        const controllers = [];
         const { debugOn, batchIdx, totalBatches, provider } = ctx || {};
 
-        const settle = (kind, val) => {
+        const isRateLimitError = (e) => {
+            if (!e) return false;
+            if (e.status === 429) return true;
+            const msg = String(e.message || '');
+            return /\b429\b|rate[\s_-]?limit|too many requests/i.test(msg);
+        };
+
+        const settle = (kind, val, winnerIdx = -1) => {
             if (settled) return;
             settled = true;
             for (const t of timers) clearTimeout(t);
+            // Abort all losing/in-flight attempts so they stop consuming API quota
+            controllers.forEach((ctrl, idx) => {
+                if (idx !== winnerIdx && !ctrl.signal.aborted) {
+                    try { ctrl.abort(); } catch (_) {}
+                }
+            });
             kind === 'ok' ? resolve(val) : reject(val);
         };
 
@@ -230,7 +244,9 @@ export async function callWithHedge(fn, thresholdMs, maxHedges, ctx) {
 
         const fire = (attemptIdx) => {
             const start = performance.now();
-            fn().then(
+            const controller = new AbortController();
+            controllers[attemptIdx] = controller;
+            fn(controller.signal).then(
                 (r) => {
                     if (settled) return; // someone else already won
                     if (attemptIdx > 0) {
@@ -241,24 +257,27 @@ export async function callWithHedge(fn, thresholdMs, maxHedges, ctx) {
                         const elapsed = ((performance.now() - start) / 1000).toFixed(1);
                         log.lifecycle(`VectFox: hedge — primary WON for batch ${batchIdx}/${totalBatches} via ${provider} after ${elapsed}s`);
                     }
-                    settle('ok', r);
+                    settle('ok', r, attemptIdx);
                 },
                 (e) => {
+                    if (settled) return;
                     errors.push({ attemptIdx, error: e });
-                    if (debugOn && !settled) {
+                    if (debugOn) {
                         const elapsed = ((performance.now() - start) / 1000).toFixed(1);
                         log.warn(
                             `VectFox: hedge — ${label(attemptIdx)} FAILED after ${elapsed}s for batch ${batchIdx}/${totalBatches} — ${e?.name || 'Error'}: ${e?.message || e}`,
                         );
                     }
                     // Abort short-circuit: user pressed Stop, every future hedge would
-                    // also bail with AbortError before even making the HTTP request,
-                    // spamming the console for up to (maxHedges + 1) × thresholdMs (60s
-                    // with defaults). Settle the whole race as failed immediately so
-                    // the scheduled hedge timers' `!settled` check turns them into no-ops.
-                    // Same applies to any abort propagated from the caller's signal.
-                    // See 2026-05-30 bug: hedge kept firing for 60s after Stop.
+                    // also bail with AbortError before even making the HTTP request.
                     if (e?.name === 'AbortError') {
+                        settle('err', e);
+                        return;
+                    }
+                    // Rate-limit (HTTP 429) short-circuit: do NOT fire more concurrent
+                    // hedges into a throttled endpoint, and do NOT tag isHedgeFatal so
+                    // outer AsyncUtils.retry backs off cleanly instead of aborting bulk jobs.
+                    if (isRateLimitError(e)) {
                         settle('err', e);
                         return;
                     }
@@ -523,7 +542,12 @@ export async function insertVectorItems(collectionId, items, settings, onProgres
                 );
                 try {
                     if (abortSignal?.aborted) throw Object.assign(new Error('Vectorization stopped by user'), { name: 'AbortError' });
-                    const insertCall = () => backend.insertVectorItems(collectionId, batch, settings, abortSignal);
+                    const insertCall = (hedgeSignal = null) => {
+                        const effectiveSignal = (abortSignal && hedgeSignal && typeof AbortSignal?.any === 'function')
+                            ? AbortSignal.any([abortSignal, hedgeSignal])
+                            : (abortSignal || hedgeSignal || null);
+                        return backend.insertVectorItems(collectionId, batch, settings, effectiveSignal);
+                    };
                     if (hedgeEnabled) {
                         await callWithHedge(insertCall, hedgeAfterMs, HEDGE_MAX_COUNT, {
                             debugOn,

@@ -98,11 +98,11 @@ function _classifyEmptyReplyBody({ provider, model, status, data, settings }) {
  * @param {string} raw
  * @returns {unknown[]}
  */
-function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
+function _parseJsonArray(raw, windowIndex = -1, msgRange = '', finishReason = null) {
     let text = (raw || '').trim();
     const rangeStr = msgRange ? ` ${msgRange}` : '';
 
-    log.domain('raw_llm', `[EventBase] Parser window=${windowIndex}${rangeStr}: raw length=${text.length}, preview:`, text.slice(0, 150));
+    log.domain('raw_llm', `[EventBase] Parser window=${windowIndex}${rangeStr}: raw length=${text.length}, finishReason=${finishReason || 'unknown'}, preview:`, text.slice(0, 150));
 
     // Strip code fences
     if (text.startsWith('```')) {
@@ -110,28 +110,48 @@ function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
     }
 
     if (!text) {
-        throw new EventBaseExtractionError('Empty LLM response');
+        throw new EventBaseExtractionError('Empty LLM response', windowIndex);
     }
 
     /** @type {unknown[][]} */
     const candidates = [];
+    let directParsed = false;
+    let directEmpty = false;
 
     // 1) Direct parse first (covers valid array JSON immediately).
     try {
         const direct = JSON.parse(text);
-        if (Array.isArray(direct)) candidates.push(direct);
+        directParsed = true;
+        if (Array.isArray(direct)) {
+            candidates.push(direct);
+            if (direct.length === 0) directEmpty = true;
+        }
         if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
             // Some providers under json_object mode emit {} when the correct
             // semantic answer is "no events". Treat that as an empty result
             // instead of failing the whole window.
             if (Object.keys(direct).length === 0) {
                 candidates.push([]);
+                directEmpty = true;
             }
             const wrappedArr = Object.values(direct).find(v => Array.isArray(v));
-            if (Array.isArray(wrappedArr)) candidates.push(wrappedArr);
+            if (Array.isArray(wrappedArr)) {
+                candidates.push(wrappedArr);
+                if (wrappedArr.length === 0) directEmpty = true;
+            }
         }
     } catch {
         // Continue with extraction-based parsing.
+    }
+
+    // Reject truncated output (finish_reason === 'length') if top-level JSON
+    // did not parse cleanly — otherwise substring scanning would salvage an
+    // inner property like "factions": [] and silently wipe the window!
+    if (finishReason === 'length' && !directParsed) {
+        throw new EventBaseExtractionError(
+            `LLM response was truncated (finish_reason=length) before completing valid JSON (rawLength=${text.length})`,
+            windowIndex,
+        );
     }
 
     // 2) NDJSON / object-stream: one JSON object per line.
@@ -150,14 +170,30 @@ function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
         }
     }
 
-    // 3) Try every balanced array slice and keep parseable ones.
+    // 3) Try every balanced array slice (JSON string-quote and escape aware) and keep parseable ones.
     for (let i = 0; i < text.length; i++) {
         if (text[i] !== '[') continue;
         let depth = 0;
+        let inString = false;
+        let escaped = false;
         let end = -1;
         for (let j = i; j < text.length; j++) {
-            if (text[j] === '[') depth++;
-            else if (text[j] === ']') {
+            const ch = text[j];
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (ch === '\\') {
+                    escaped = true;
+                } else if (ch === '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (ch === '"') {
+                inString = true;
+            } else if (ch === '[') {
+                depth++;
+            } else if (ch === ']') {
                 depth--;
                 if (depth === 0) {
                     end = j;
@@ -170,25 +206,47 @@ function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
         const slice = text.slice(i, end + 1);
         try {
             const parsed = JSON.parse(slice);
-            if (Array.isArray(parsed)) candidates.push(parsed);
+            if (Array.isArray(parsed)) {
+                candidates.push(parsed);
+                // If an embedded array in prose is explicitly top-level [] (not a property like "items": []), allow it
+                const before = text.slice(0, i).trimEnd();
+                if (parsed.length === 0 && !before.endsWith(':')) {
+                    directEmpty = true;
+                }
+            }
         } catch {
             // Keep scanning for other candidates.
         }
     }
 
-    // 4) Extract top-level object stream from first '{' to last '}' as a fallback.
+    // 4) Extract top-level object stream from first '{' to last '}' (quote/escape aware).
     const firstBrace = text.indexOf('{');
     const lastBrace = text.lastIndexOf('}');
     if (firstBrace !== -1 && lastBrace > firstBrace) {
         const objectRegion = text.slice(firstBrace, lastBrace + 1);
         const stream = [];
         let depth = 0;
+        let inString = false;
+        let escaped = false;
         let start = -1;
         for (let i = 0; i < objectRegion.length; i++) {
-            if (objectRegion[i] === '{') {
+            const ch = objectRegion[i];
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (ch === '\\') {
+                    escaped = true;
+                } else if (ch === '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (ch === '"') {
+                inString = true;
+            } else if (ch === '{') {
                 if (depth === 0) start = i;
                 depth++;
-            } else if (objectRegion[i] === '}') {
+            } else if (ch === '}') {
                 depth--;
                 if (depth === 0 && start !== -1) {
                     const part = objectRegion.slice(start, i + 1);
@@ -209,7 +267,6 @@ function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
         }
     }
 
-    // Pick the first candidate that looks like event objects.
     if (log.domainEnabled('raw_llm')) {
         log.domain('raw_llm', `[EventBase] Parser window=${windowIndex}${rangeStr}: ${candidates.length} candidate array(s) found:`,
             candidates.map((c, i) => {
@@ -223,10 +280,10 @@ function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
         );
     }
 
-    // Prefer a non-empty array whose first item looks like an event object.
-    // Only fall back to an empty array [] if no event-object array is found
-    // (handles a legit "no events" response without mistaking property arrays
-    // like "items":[], "factions":[] for the top-level event array).
+    // Prefer the LARGEST non-empty array whose first item looks like an event object.
+    // Only fall back to [] when a clean top-level empty result was parsed (never
+    // an inner property array like "items": [] or "factions": [] salvaged from
+    // truncated/corrupt JSON).
     const isEventArray = arr => {
         if (!Array.isArray(arr) || arr.length === 0) return false;
         const first = arr[0];
@@ -235,8 +292,13 @@ function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
             || Object.prototype.hasOwnProperty.call(first, 'summary')
             || Object.prototype.hasOwnProperty.call(first, 'importance');
     };
-    const chosen = candidates.find(isEventArray)
-        ?? candidates.find(arr => Array.isArray(arr) && arr.length === 0);
+    const eventCandidates = candidates.filter(isEventArray);
+    let chosen = null;
+    if (eventCandidates.length > 0) {
+        chosen = eventCandidates.reduce((best, cur) => (cur.length > best.length ? cur : best), eventCandidates[0]);
+    } else if (directEmpty) {
+        chosen = [];
+    }
 
     if (!chosen) {
         const sample = candidates[0];
@@ -244,7 +306,8 @@ function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
         throw new EventBaseExtractionError(
             `Unable to find event-object array in LLM response. ` +
             `candidateCount=${candidates.length}, firstCandidateItemType=${sampleType}, ` +
-            `rawPreview=${text.slice(0, 200)}`
+            `rawPreview=${text.slice(0, 200)}`,
+            windowIndex,
         );
     }
 
@@ -256,7 +319,8 @@ function _parseJsonArray(raw, windowIndex = -1, msgRange = '') {
     if (chosen.length > 0 && (typeof chosen[0] !== 'object' || Array.isArray(chosen[0]))) {
         throw new EventBaseExtractionError(
             `Parsed array contains non-object items (first type: ${typeof chosen[0]}). ` +
-            `Raw: ${JSON.stringify(chosen).slice(0, 120)}`
+            `Raw: ${JSON.stringify(chosen).slice(0, 120)}`,
+            windowIndex,
         );
     }
 
@@ -370,7 +434,8 @@ async function _callOpenRouter(prompt, settings, windowIndex) {
         _classifyEmptyReplyBody({ provider: 'OpenRouter', model, status: result.status, data: result.data, settings });
         throw new EventBaseExtractionError('EventBase: OpenRouter returned empty response', windowIndex);
     }
-    return reply;
+    const finishReason = result.data?.choices?.[0]?.finish_reason || null;
+    return { reply, finishReason };
 }
 
 async function _callVLLM(prompt, settings, windowIndex) {
@@ -444,7 +509,8 @@ async function _callVLLM(prompt, settings, windowIndex) {
         _classifyEmptyReplyBody({ provider: 'vLLM', model, status: result.status, data: result.data, settings });
         throw new EventBaseExtractionError('EventBase: vLLM returned empty response', windowIndex);
     }
-    return reply;
+    const finishReason = result.data?.choices?.[0]?.finish_reason || null;
+    return { reply, finishReason };
 }
 
 // ---------------------------------------------------------------------------
@@ -505,19 +571,18 @@ export async function extractEvents({ messages, windowStart, windowEnd, settings
     log.verbose(`[EventBase] Extracting events — window=${windowIndex} ${msgRange}, provider=${provider}, messages=${messages.length}`);
 
     // Call provider
-    let rawReply;
-    if (provider === 'vllm') {
-        rawReply = await _callVLLM(prompt, settings, windowIndex);
-    } else {
-        rawReply = await _callOpenRouter(prompt, settings, windowIndex);
-    }
+    const callRes = provider === 'vllm'
+        ? await _callVLLM(prompt, settings, windowIndex)
+        : await _callOpenRouter(prompt, settings, windowIndex);
+    const rawReply = callRes.reply;
+    const finishReason = callRes.finishReason;
 
-    log.domain('raw_llm', `[EventBase] Raw LLM reply (window=${windowIndex} ${msgRange}):`, rawReply.slice(0, 500));
+    log.domain('raw_llm', `[EventBase] Raw LLM reply (window=${windowIndex} ${msgRange}, finishReason=${finishReason || 'unknown'}):`, rawReply.slice(0, 500));
 
     // Parse JSON
     let rawArray;
     try {
-        rawArray = _parseJsonArray(rawReply, windowIndex, msgRange);
+        rawArray = _parseJsonArray(rawReply, windowIndex, msgRange, finishReason);
     } catch (parseErr) {
         // Always log full raw reply on parse failure — this is a real failure.
         log.warn(`[EventBase] Window ${windowIndex} ${msgRange}: parse failed. Full raw reply:\n${rawReply}`);
