@@ -951,15 +951,77 @@ function renderReformatSection() {
         return;
     }
 
+    const globalSettings = extension_settings.vectfox || {};
+    const dedupEnabled = currentSettings.reformatDedupEnabled ?? (globalSettings.reformat_dedup_enabled !== false);
+    const autoAcceptClean = currentSettings.reformatAutoAcceptClean ?? Boolean(globalSettings.reformat_auto_accept_clean);
+    const selectedDedupCols = new Set(Array.isArray(currentSettings.reformatDedupCollections) ? currentSettings.reformatDedupCollections : []);
+
     container.html(`
         <div class="vectfox-cv-reformat-intro">
-            <span>Optional: have an LLM read this content, split it into clean per-entity/per-topic entries, and use those as the final chunks — instead of the mechanical strategy below. You'll review every entry before anything is stored.</span>
+            <span>Optional: have an LLM read this content, split it into clean per-entity/per-topic entries, and deduplicate overlapping facts before storing.</span>
+        </div>
+        <div class="vectfox-cv-reformat-options" style="margin: 8px 0; display: flex; flex-direction: column; gap: 6px;">
+            <label class="checkbox_label" style="font-size: 0.9em;">
+                <input type="checkbox" id="vectfox_cv_reformat_dedup_enabled" ${dedupEnabled ? 'checked' : ''} />
+                <span>Deduplicate &amp; merge overlapping entries (vector-gated LLM check)</span>
+            </label>
+            <div id="vectfox_cv_reformat_dedup_scope_wrap" style="margin-left: 20px; ${dedupEnabled ? '' : 'display:none;'}">
+                <label for="vectfox_cv_reformat_dedup_collections" style="display:block; font-size:0.85em; opacity:0.85; margin-bottom:3px;">
+                    Also deduplicate against existing collection(s) (optional, Ctrl/Cmd-click for multiple):
+                </label>
+                <select id="vectfox_cv_reformat_dedup_collections" multiple size="3" class="vectfox-select" style="width:100%; min-height: 62px;">
+                    <option value="" disabled>Loading collections...</option>
+                </select>
+            </div>
+            <label class="checkbox_label" style="font-size: 0.9em;">
+                <input type="checkbox" id="vectfox_cv_reformat_auto_accept" ${autoAcceptClean ? 'checked' : ''} />
+                <span>Auto-accept immediately when 0 warnings/conflicts</span>
+            </label>
         </div>
         <button class="vectfox-btn-secondary" id="vectfox_cv_reformat_run">
             <i class="fa-solid fa-wand-magic-sparkles"></i> Run Auto-Reformat
         </button>
     `);
-    $('#vectfox_cv_reformat_run').on('click', runAutoReformat);
+
+    $('#vectfox_cv_reformat_dedup_enabled').on('change', function() {
+        const checked = $(this).is(':checked');
+        currentSettings.reformatDedupEnabled = checked;
+        $('#vectfox_cv_reformat_dedup_scope_wrap').toggle(checked);
+    });
+    $('#vectfox_cv_reformat_auto_accept').on('change', function() {
+        currentSettings.reformatAutoAcceptClean = $(this).is(':checked');
+    });
+    $('#vectfox_cv_reformat_dedup_collections').on('change', function() {
+        const vals = $(this).val();
+        currentSettings.reformatDedupCollections = Array.isArray(vals) ? vals.filter(Boolean) : [];
+    });
+    $('#vectfox_cv_reformat_run').on('click', () => runAutoReformat());
+
+    // Populate existing non-chat collections asynchronously for cross-source dedup
+    (async () => {
+        try {
+            const { getCollectionListing } = await import('../core/collection-loader.js');
+            const merged = resolveEffectiveSettings(currentSettings);
+            const listing = (getCollectionListing(merged) || []).filter(item =>
+                item?.collectionId && item.meta?.contentType !== 'chat'
+            );
+            const sel = $('#vectfox_cv_reformat_dedup_collections');
+            if (!sel.length) return;
+            sel.empty();
+            if (listing.length === 0) {
+                sel.append('<option value="" disabled>(No existing document/wiki/lorebook collections)</option>');
+                return;
+            }
+            for (const item of listing) {
+                const label = `${item.meta?.sourceName || item.collectionId} [${item.meta?.contentType || 'collection'}]`;
+                const opt = $('<option>').val(item.collectionId).text(label);
+                if (selectedDedupCols.has(item.collectionId)) opt.prop('selected', true);
+                sel.append(opt);
+            }
+        } catch (err) {
+            console.warn('VectFox: Could not populate dedup collection selector:', err);
+        }
+    })();
 }
 
 /**
@@ -1144,6 +1206,23 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
 
         const { reformatDocument } = await import('../core/reformat-extractor.js');
         let lastCheckpoint = resumeCheckpoint;
+        const onProgress = (done, total, phase) => {
+            const label = phase === 'whole'
+                ? `Running Auto-Reformat — whole document in one response (attempt ${done}/${total})...`
+                : phase === 'link'
+                    ? `Running Auto-Reformat — linking pass (${done}/${total})...`
+                    : phase === 'dedup_embed'
+                        ? `Running Auto-Reformat — embedding entries for deduplication (${done}/${total})...`
+                        : phase === 'dedup_scan'
+                            ? `Running Auto-Reformat — scanning similarity (${done}/${total})...`
+                            : phase === 'dedup'
+                                ? `Running Auto-Reformat — checking for duplicates & merging (${done}/${total})...`
+                                : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
+            container.find('.vectfox-cv-loading').html(
+                `<i class="fa-solid fa-spinner fa-spin"></i> ${label}`
+            );
+        };
+
         const result = await reformatDocument({
             text,
             contentType: currentContentType,
@@ -1157,18 +1236,7 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
                 lastCheckpoint = { ...cp, sourceHash, sourceName, contentType: currentContentType };
                 await saveReformatCheckpoint(sourceHash, lastCheckpoint);
             },
-            onProgress: (done, total, phase) => {
-                const label = phase === 'whole'
-                    ? `Running Auto-Reformat — whole document in one response (attempt ${done}/${total})...`
-                    : phase === 'link'
-                        ? `Running Auto-Reformat — linking pass (${done}/${total})...`
-                        : phase === 'dedup'
-                            ? `Running Auto-Reformat — checking for duplicates & merging (${done}/${total})...`
-                            : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
-                container.find('.vectfox-cv-loading').html(
-                    `<i class="fa-solid fa-spinner fa-spin"></i> ${label}`
-                );
-            },
+            onProgress,
         });
 
         // Clear checkpoint only when run finished completely with zero failed batches
@@ -1182,25 +1250,98 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
             return;
         }
 
+        // Option D: Vector-gated LLM deduplication (intra-run + optional existing collections)
+        let finalChunks = result.chunks;
+        let combinedWarnings = [...(result.warnings || [])];
+        let dedupResult = null;
+        const dedupEnabled = currentSettings.reformatDedupEnabled ?? (mergedSettings.reformat_dedup_enabled !== false);
+        const existingCollectionIds = Array.isArray(currentSettings.reformatDedupCollections)
+            ? currentSettings.reformatDedupCollections
+            : [];
+
+        if (dedupEnabled && !result.aborted && finalChunks.length > 0) {
+            try {
+                const { deduplicateReformatEntries } = await import('../core/reformat-dedup.js');
+                dedupResult = await deduplicateReformatEntries(finalChunks, mergedSettings, {
+                    existingCollectionIds,
+                    abortSignal: abortController.signal,
+                    onProgress,
+                });
+                finalChunks = dedupResult.toInsert;
+                if (dedupResult.warnings?.length) {
+                    combinedWarnings.push(...dedupResult.warnings);
+                }
+            } catch (dedupErr) {
+                if (dedupErr?.name === 'AbortError') {
+                    combinedWarnings.push('Deduplication pass was stopped by user — keeping extracted entries as-is.');
+                } else {
+                    console.warn('VectFox: Auto-Reformat deduplication failed (non-fatal):', dedupErr);
+                    combinedWarnings.push(`Deduplication check skipped due to error: ${dedupErr?.message || dedupErr}`);
+                }
+            }
+        }
+
         renderReformatSection();
+
+        const failedBatchIndices = result.failedBatchIndices || [];
+        const toUpdateExisting = dedupResult?.toUpdateExisting || [];
+        const skippedDuplicates = dedupResult?.skippedDuplicates || [];
+        const conflicts = dedupResult?.conflicts || [];
+        const dedupStats = dedupResult?.stats || null;
+
+        // Opt-in hands-off Auto-Accept when 0 warnings, 0 conflicts, 0 failed batches, and 0 ungrounded flags
+        const autoAcceptClean = currentSettings.reformatAutoAcceptClean ?? Boolean(mergedSettings.reformat_auto_accept_clean);
+        const hasFlaggedChunks = finalChunks.some(c =>
+            c._nameGrounded === false || (c._ungroundedAliases?.length > 0) || Boolean(c._contradictionNote)
+        );
+        const isCompletelyClean = combinedWarnings.length === 0
+            && failedBatchIndices.length === 0
+            && conflicts.length === 0
+            && !hasFlaggedChunks;
+
+        if (autoAcceptClean && isCompletelyClean && !result.aborted) {
+            await _finalizeReformatAccept({
+                acceptedRecords: finalChunks,
+                toUpdateExisting,
+                sourceHash,
+                text,
+                sourceName,
+                mergedSettings,
+                selectionDescriptor: source.selectionDescriptor,
+            });
+            toastr.success(`Auto-Reformat auto-accepted cleanly (${finalChunks.length} entries, 0 warnings/conflicts).`, 'VectFox');
+            return;
+        }
 
         const { openReformatReview } = await import('./reformat-review.js');
         openReformatReview({
-            chunks: result.chunks,
-            warnings: result.warnings,
-            failedBatchIndices: result.failedBatchIndices || [],
+            chunks: finalChunks,
+            warnings: combinedWarnings,
+            failedBatchIndices,
+            dedupStats,
+            toUpdateExisting,
+            skippedDuplicates,
+            conflicts,
             sourceText: text,
             sourceName,
             contentType: currentContentType,
-            onAccept: (acceptedRecords) => _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sourceName, mergedSettings, selectionDescriptor: source.selectionDescriptor }),
+            onAccept: (acceptedRecords, acceptedUpdates = toUpdateExisting) => _finalizeReformatAccept({
+                acceptedRecords,
+                toUpdateExisting: acceptedUpdates,
+                sourceHash,
+                text,
+                sourceName,
+                mergedSettings,
+                selectionDescriptor: source.selectionDescriptor,
+            }),
             onDiscard: () => {
                 currentSettings.reformat = null;
                 renderReformatSection();
             },
             onRerun: () => runAutoReformat(),
-            onRetryFailedBatches: (result.failedBatchIndices?.length > 0 && lastCheckpoint)
+            onRetryFailedBatches: (failedBatchIndices.length > 0 && lastCheckpoint)
                 ? () => runAutoReformat({
-                    onlyBatchIndices: result.failedBatchIndices,
+                    onlyBatchIndices: failedBatchIndices,
                     retryCheckpoint: lastCheckpoint,
                 })
                 : null,
@@ -1221,9 +1362,9 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
  * via the existing adaptive splitter, shapes every physical chunk into the
  * same {text, metadata} form chunkText() itself produces (so nothing
  * downstream needs special-casing), freezes it in reformat-store.js keyed by
- * sourceHash, and flips currentSettings.reformat to accepted.
+ * sourceHash, applies any cross-collection updates, and flips currentSettings.reformat to accepted.
  */
-async function _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sourceName, mergedSettings, selectionDescriptor }) {
+async function _finalizeReformatAccept({ acceptedRecords, toUpdateExisting = [], sourceHash, text, sourceName, mergedSettings, selectionDescriptor }) {
     try {
         const { expandOversizedChunk } = await import('../core/reformat-extractor.js');
         const { saveReformatCache, getReformatCache } = await import('../core/reformat-store.js');
@@ -1235,12 +1376,17 @@ async function _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sour
         const shapedChunks = [];
         for (const record of acceptedRecords) {
             const expanded = await expandOversizedChunk(record, maxBodyChars);
+            const canReuseVector = expanded.length === 1
+                && !record._editedInReview
+                && Array.isArray(record._vector)
+                && record._vector.length > 0;
             for (const piece of expanded) {
                 shapedChunks.push({
                     // The stored text carries the name, the hidden-truth tag and the
                     // relationships as sentences, because only `text` reaches embedding,
                     // search and the injected context. See buildStoredText.
                     text: buildStoredText(piece, { part: piece.subChunkIndex ?? 0, total: piece.subChunkTotal ?? 1 }),
+                    ...(canReuseVector ? { vector: record._vector } : {}),
                     metadata: {
                         chunkIndex: shapedChunks.length,
                         totalChunks: 0, // patched below once the final count is known
@@ -1254,11 +1400,47 @@ async function _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sour
                         hidden: Boolean(piece.hidden),
                         subChunkIndex: piece.subChunkIndex,
                         subChunkTotal: piece.subChunkTotal,
+                        ...(piece._contradictionNote ? { contradictionNote: piece._contradictionNote } : {}),
                     },
                 });
             }
         }
         shapedChunks.forEach(c => { c.metadata.totalChunks = shapedChunks.length; });
+
+        // Apply cross-collection dedup updates (merge_into_existing / update_existing)
+        // directly onto their existing vector points so duplicates are not created.
+        if (Array.isArray(toUpdateExisting) && toUpdateExisting.length > 0) {
+            try {
+                const { updateChunkText, updateChunkMetadata } = await import('../core/core-vector-api.js');
+                let updatedOk = 0;
+                let updatedFailed = 0;
+                for (const upd of toUpdateExisting) {
+                    if (!upd?.collectionId || upd.hash == null || !upd.updatedEntry) continue;
+                    try {
+                        const nextText = buildStoredText(upd.updatedEntry);
+                        await updateChunkText(upd.collectionId, upd.hash, nextText, mergedSettings);
+                        await updateChunkMetadata(upd.collectionId, upd.hash, {
+                            ...(upd.updatedEntry.metadata || {}),
+                            name: upd.updatedEntry.name,
+                            entryName: upd.updatedEntry.name,
+                            aliases: upd.updatedEntry.aliases,
+                            keywords: upd.updatedEntry.keywords,
+                            relationships: upd.updatedEntry.relationships,
+                            ...(upd.contradictionNote ? { contradictionNote: upd.contradictionNote } : {}),
+                        }, mergedSettings);
+                        updatedOk++;
+                    } catch (updErr) {
+                        updatedFailed++;
+                        console.warn(`[Auto-Reformat Dedup] Failed updating existing point ${upd.collectionId}#${upd.hash}:`, updErr);
+                    }
+                }
+                if (updatedOk > 0) {
+                    toastr.success(`Updated ${updatedOk} existing entry/entries across prior collection(s)${updatedFailed ? ` (${updatedFailed} failed)` : ''}.`, 'VectFox');
+                }
+            } catch (err) {
+                console.warn('[Auto-Reformat Dedup] Could not apply existing-collection updates:', err);
+            }
+        }
 
         const providerModel = `${mergedSettings.reformat_provider || mergedSettings.summarize_provider || 'openrouter'}:${mergedSettings.reformat_model || mergedSettings.summarize_model || ''}`;
 
@@ -1272,14 +1454,6 @@ async function _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sour
             // Surface that plainly rather than guessing at which collection to touch.
             toastr.info(
                 'This replaces the saved Auto-Reformat draft. If you already vectorized the previous version into a collection, that collection is untouched — delete it via Database Browser if you don\'t want both.',
-                'VectFox',
-                { timeOut: 10000 },
-            );
-        }
-
-        if (text.length > 200000) {
-            toastr.warning(
-                `Auto-Reformat retains the original source text for audit (~${Math.round(text.length / 1024)} KB), adding to your settings storage size. Use "Clear Auto-Reformat originals" in Database Browser if this grows large.`,
                 'VectFox',
                 { timeOut: 10000 },
             );

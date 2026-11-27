@@ -958,6 +958,7 @@ export function enrichChunks(chunks, contentType, source, settings, preparedCont
             text: chunkText,
             index: index,
             keywords: dedupedKeywords,
+            ...(Array.isArray(chunk?.vector) && chunk.vector.length > 0 ? { vector: chunk.vector } : {}),
             metadata: {
                 // Chunk-level metadata first (chunkIndex/totalChunks/strategy/etc.)
                 // so the explicit fields below win on conflict. The per_entry strategy
