@@ -878,6 +878,8 @@ export class QdrantBackend extends VectorBackend {
                 prefetchLimit: topK * 4,
             },
             sparseQueryVector,
+            ...(Array.isArray(hybridOptions?.queryVector) && hybridOptions.queryVector.length > 0 ? { queryVector: hybridOptions.queryVector } : {}),
+            ...(typeof hybridOptions?.minSimilarity === 'number' && hybridOptions.minSimilarity > 0 ? { minSimilarity: hybridOptions.minSimilarity } : {}),
             ...getEmbeddingRequestParams(settings),
         };
 
@@ -927,6 +929,7 @@ export class QdrantBackend extends VectorBackend {
                         fusionMethod: r.fusionMethod || 'rrf',
                         hybridSearch: true,
                         nativeSparse: true,
+                        cosineFloorApplied: Boolean(r.cosineFloorApplied || data.cosineFloorApplied),
                     }))
                 };
             }
@@ -974,7 +977,7 @@ export class QdrantBackend extends VectorBackend {
      * @param {number} topK - Outer formula limit (typically finalTopK × 2 for dedup overfetch)
      * @param {object} settings - VectFox settings
      * @param {object} rerankParams - { weights, chatLength, halfLife, minImportance, visibleThreshold, applyContextDedupFilter, rrfScoreScale? }
-     * @param {object} hybridOptions - { prefetchLimit }
+     * @param {object} hybridOptions - { prefetchLimit, queryVector? }
      * @returns {Promise<{hashes:number[], metadata:object[]}>}
      */
     async hybridQueryWithRerank(collectionId, searchText, topK, settings, rerankParams, hybridOptions = {}, filters = {}) {
@@ -1030,6 +1033,7 @@ export class QdrantBackend extends VectorBackend {
             },
             sparseQueryVector,
             rerankParams,
+            ...(Array.isArray(hybridOptions?.queryVector) && hybridOptions.queryVector.length > 0 ? { queryVector: hybridOptions.queryVector } : {}),
             ...getEmbeddingRequestParams(settings),
         };
 
@@ -1071,6 +1075,7 @@ export class QdrantBackend extends VectorBackend {
                         hybridSearch: true,
                         nativeSparse: true,
                         rerankApplied: true,
+                        cosineFloorApplied: Boolean(r.cosineFloorApplied || data.cosineFloorApplied),
                     }))
                 };
             }

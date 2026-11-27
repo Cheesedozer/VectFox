@@ -17,7 +17,9 @@ import { stripKeywordTail, splitEntryKey, joinSplitEntries, dropRepeatedChunks, 
 import {
     getSavedHashes,
     queryCollection,
+    embedQueryOnce,
 } from './core-vector-api.js';
+import { cleanText } from './text-cleaning.js';
 import { isBackendAvailable } from '../backends/backend-manager.js';
 import { getCollectionRegistry, isCollectionEmpty } from './collection-loader.js';
 import { isCollectionEnabled, filterActiveCollections, getCharacterLockKey } from './collection-metadata.js';
@@ -274,34 +276,54 @@ function gatherCollectionsToQuery(settings) {
     return collectionsToQuery;
 }
 
+const MAX_SEARCH_QUERY_CHARS = 2000;
+
 /**
- * Stage 2: Build the search query from recent messages
+ * Stage 2: Build the search query from recent messages.
+ * Applies user text-cleaning patterns so HTML/thinking/MVU markup never
+ * pollutes dense/sparse search, and caps total length to 2000 chars
+ * preserving the newest text.
  * @param {object[]} chat Current chat messages
  * @param {object} settings VECTFOX settings
  * @returns {string} Query text
  */
 function buildSearchQuery(chat, settings) {
+    const queryCount = Math.max(1, Number(settings?.query) || 3);
     const recentMessages = chat
         .filter(x => !x.is_system)
-        .reverse()
-        .slice(0, settings.query)
-        .map(x => substituteParams(x.mes));
+        .slice(-queryCount)
+        .map(x => {
+            const raw = substituteParams(x.mes || '');
+            try {
+                return cleanText(raw);
+            } catch {
+                return raw;
+            }
+        })
+        .filter(s => s && s.trim().length > 0);
 
-    return recentMessages.join('\n').trim();
+    const joined = recentMessages.join('\n').trim();
+    if (joined.length <= MAX_SEARCH_QUERY_CHARS) return joined;
+    return joined.slice(-MAX_SEARCH_QUERY_CHARS).trim();
 }
 
 /**
- * Stage 3: Query all active collections and merge results
+ * Stage 3: Query all active collections in parallel and merge results
  * @param {string[]} activeCollections Collections that passed activation filters
  * @param {string} queryText Search query
  * @param {object} settings VECTFOX settings
  * @param {object[]} chat Current chat messages
  * @param {object} debugData Debug tracking object
+ * @param {number[]|null} [queryVector] Optional pre-computed dense query vector
  * @returns {Promise<object[]>} Array of chunk objects with scores
  */
-async function queryAndMergeCollections(activeCollections, queryText, settings, chat, debugData) {
-    let chunksForVisualizer = [];
+async function queryAndMergeCollections(activeCollections, queryText, settings, chat, debugData, queryVector = null) {
     const effectiveTopK = settings.top_k ?? settings.insert;
+    const minSimilarity = Number(settings.score_threshold) > 0 ? Number(settings.score_threshold) : null;
+    const queryHints = {
+        ...(Array.isArray(queryVector) && queryVector.length > 0 ? { queryVector } : {}),
+        ...(minSimilarity ? { minSimilarity } : {}),
+    };
 
     // PERF: Build hash-to-message Map lazily only if a returned chunk lacks meta.text
     let chatHashMap = null;
@@ -319,9 +341,9 @@ async function queryAndMergeCollections(activeCollections, queryText, settings, 
         return chatHashMap;
     };
 
-    for (const collectionId of activeCollections) {
+    const perCollectionChunks = await Promise.all(activeCollections.map(async (collectionId) => {
         try {
-            const queryResults = await queryCollection(collectionId, queryText, effectiveTopK, settings);
+            const queryResults = await queryCollection(collectionId, queryText, effectiveTopK, settings, queryHints);
 
             // TRACE: Vector query results for this collection
             addTrace(debugData, 'vector_search', `Query completed for ${collectionId}`, {
@@ -339,7 +361,7 @@ async function queryAndMergeCollections(activeCollections, queryText, settings, 
             log.trace(`VectFox: Retrieved ${queryResults.hashes.length} chunks from ${collectionId}`);
 
             // Build chunks with text for visualizer
-            const collectionChunks = queryResults.metadata.map((meta, idx) => {
+            return queryResults.metadata.map((meta, idx) => {
                 const hash = queryResults.hashes[idx];
 
                 // Prefer text from metadata (stored in vector DB)
@@ -387,18 +409,20 @@ async function queryAndMergeCollections(activeCollections, queryText, settings, 
                     // Hybrid search scores
                     vectorScore: meta.vectorScore,
                     textScore: meta.textScore,
-                    hybridSearch: meta.hybridSearch
+                    hybridSearch: meta.hybridSearch,
+                    cosineFloorApplied: Boolean(meta.cosineFloorApplied),
                 };
             });
-
-            chunksForVisualizer.push(...collectionChunks);
         } catch (error) {
             log.warn(`VectFox: Failed to query collection ${collectionId}:`, error.message);
             addTrace(debugData, 'vector_search', `Query failed for ${collectionId}`, {
                 error: error.message
             });
+            return [];
         }
-    }
+    }));
+
+    const chunksForVisualizer = perCollectionChunks.flat();
 
     // Sort merged results by score (descending).
     // No global topK cap here — each collection already queried with effectiveTopK.
@@ -566,7 +590,24 @@ async function expandSummaryChunks(chunks, activeCollections, settings, debugDat
 function applyThresholdFilter(chunks, threshold, debugData) {
     const beforeCount = chunks.length;
     const filtered = chunks.filter(chunk => {
-        const passes = chunk.score >= threshold;
+        // When Qdrant enforced dense minSimilarity on the prefetch leg, the chunk
+        // has already passed the cosine relevance floor; don't re-threshold its
+        // fused RRF rank score against a cosine-scale threshold.
+        if (chunk.cosineFloorApplied) {
+            recordChunkFate(debugData, chunk.hash, 'threshold', 'passed',
+                'Passed server-side dense cosine floor',
+                { score: chunk.score, threshold, cosineFloorApplied: true }
+            );
+            return true;
+        }
+        // Backwards compatibility on older Similharity builds without dense prefetch
+        // cosine filtering: raw Qdrant RRF scores sit in ~0.008–0.033; comparing them
+        // against a cosine-scale threshold (>0.1) would drop ranks #1–#10.
+        const isUnfilteredRawRrf = Boolean(chunk.hybridSearch && chunk.metadata?.nativeSparse)
+            && threshold > 0.1
+            && chunk.score > 0
+            && chunk.score <= 0.1;
+        const passes = isUnfilteredRawRrf || chunk.score >= threshold;
         if (!passes) {
             recordChunkFate(debugData, chunk.hash, 'threshold', 'dropped',
                 `Score ${chunk.score.toFixed(3)} < threshold ${threshold}`,
@@ -1386,68 +1427,17 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             return;
         }
 
-        // EventBase workflow: Phase A — skipped in dryRun (EventBase has its own dry-run path).
-        if (!dryRun) {
-            const queryText = buildSearchQuery(chat, settings);
-            if (queryText) {
-                const { runEventBaseRetrieval } = await import('./eventbase-workflow.js');
-                // When Agent Mode is enabled, give the outer timeout enough room for
-                // the planner's own timeout to fire FIRST and cleanly return preSearch
-                // instead of discarding the entire turn's EventBase memories.
-                const eventBaseTimeoutMs = settings.agentic_retrieval_enabled
-                    ? RETRIEVAL_TIMEOUT_MS + Math.min(15000, settings.agentic_retrieval_timeout_ms || 12000)
-                    : RETRIEVAL_TIMEOUT_MS;
-                let eventBaseTimedOut = false;
-                try {
-                    await AsyncUtils.timeout(
-                        runEventBaseRetrieval({
-                            chat,
-                            searchText: queryText,
-                            settings,
-                            chatUUID: getChatUUID(),
-                            isStale: () => eventBaseTimedOut || turnToken !== _currentTurnToken,
-                        }),
-                        eventBaseTimeoutMs,
-                        'EventBase retrieval timed out',
-                    );
-                } catch (error) {
-                    eventBaseTimedOut = true;
-                    log.error('VectFox EventBase: retrieval error (non-fatal, message sends without event memory):', error);
-                }
-            }
-        } // end if (!dryRun) EventBase block
-
-        // === STAGE 1: Gather collections to query ===
-        const collectionsToQuery = gatherCollectionsToQuery(settings);
-        const hasCollections = collectionsToQuery.length > 0;
-        const canQueryWI = settings.enabled_world_info;
-
-        if (!hasCollections && !canQueryWI) {
-            log.trace('[VECTFOX ChunkBase] No enabled ChunkBase collections and World Info disabled — skipping non-chat chunk injection (this is normal if you only use EventBase).');
-            return dryRun ? { injectionText: null, chunkCount: 0, noCollections: true } : undefined;
-        }
-        if (hasCollections) {
-            log.verbose(`VectFox: Will query ${collectionsToQuery.length} collections:`, collectionsToQuery);
-        } else {
-            log.verbose('VectFox: No ChunkBase collections enabled (lorebooks are handled by the Lorebook WI pipeline)');
-        }
-
-        // === STAGE 2: Build search query ===
+        // === STAGE 1: Build search query ONCE for both EventBase and ChunkBase ===
         const queryText = testMessage || buildSearchQuery(chat, settings);
         if (queryText.length === 0) {
             log.trace('VectFox: No text to query');
             return dryRun ? { injectionText: null, chunkCount: 0 } : undefined;
         }
 
-        // === STAGE 2.5: Extract keywords from query message ===
-        const extractionLevel = settings.keyword_extraction_level || 'balanced';
-        const queryKeywords = extractChatKeywords(queryText, {
-            level: extractionLevel,
-            baseWeight: settings.keyword_boost_base_weight || 1.5,
-            settings,
-        });
-        const queryKeywordTexts = queryKeywords.map(kw => kw.text.toLowerCase());
-        log.trace(`VectFox: Extracted ${queryKeywords.length} keywords from query:`, queryKeywordTexts);
+        // === STAGE 2: Gather & filter ChunkBase collections (local/fast) ===
+        const collectionsToQuery = gatherCollectionsToQuery(settings);
+        const hasCollections = collectionsToQuery.length > 0;
+        const canQueryWI = settings.enabled_world_info;
 
         // Build shared runtime metadata for collection & chunk condition evaluators
         const stContext = getContext();
@@ -1460,36 +1450,79 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             currentCharacterId: getCharacterLockKey(stContext),
         };
 
-        // === STAGE 3: Filter by activation conditions ===
         let activeCollections = [];
         if (hasCollections) {
             const searchContext = buildSearchContext(chat, Math.max(settings.query || 3, 10), [], conditionRuntimeContext);
             activeCollections = await filterActiveCollections(collectionsToQuery, searchContext);
+            const preEmptyFilter = activeCollections.length;
+            activeCollections = activeCollections.filter(key => !isCollectionEmpty(key));
+            if (activeCollections.length < preEmptyFilter) {
+                log.verbose(`VectFox: Skipped ${preEmptyFilter - activeCollections.length} empty collection(s) from retrieval`);
+            }
         }
 
-        // Skip collections that have 0 chunks on disk — they're shown in DB Browser
-        // so the user can delete them, but there's nothing to query.
-        const preEmptyFilter = activeCollections.length;
-        activeCollections = activeCollections.filter(key => !isCollectionEmpty(key));
-        if (activeCollections.length < preEmptyFilter) {
-            log.verbose(`VectFox: Skipped ${preEmptyFilter - activeCollections.length} empty collection(s) from retrieval`);
-        }
+        // Embed the shared query vector ONCE per turn so EventBase + N ChunkBase
+        // collections all reuse the same vector instead of 6–10 embedding calls.
+        const needsRetrieval = !dryRun || activeCollections.length > 0;
+        const sharedQueryVector = needsRetrieval
+            ? await embedQueryOnce(queryText, settings).catch(() => null)
+            : null;
 
-        // Allow WI-only mode even if no regular collections pass filters.
-        // Note: ChunkBase (lorebook/docs/URLs/wiki) is entirely optional —
-        // users who rely only on EventBase for chat memory will always have
-        // zero active ChunkBase collections, which is the intended setup,
-        // not an error. The earlier alarming "⚠️ chunks cannot be injected!"
-        // log was removed because it implied lorebook setup was required.
-        // EventBase injection happens on its own path (eventbase-workflow.js)
-        // and is unaffected by this branch.
+        // Launch Phase A (EventBase) immediately so it overlaps with Phase B (ChunkBase)!
+        const eventBasePromise = !dryRun
+            ? (async () => {
+                const { runEventBaseRetrieval } = await import('./eventbase-workflow.js');
+                const eventBaseTimeoutMs = settings.agentic_retrieval_enabled
+                    ? RETRIEVAL_TIMEOUT_MS + Math.min(15000, settings.agentic_retrieval_timeout_ms || 12000)
+                    : RETRIEVAL_TIMEOUT_MS;
+                let eventBaseTimedOut = false;
+                try {
+                    return await AsyncUtils.timeout(
+                        runEventBaseRetrieval({
+                            chat,
+                            searchText: queryText,
+                            queryVector: sharedQueryVector,
+                            activeChunkCollections: activeCollections,
+                            settings,
+                            chatUUID: getChatUUID(),
+                            isStale: () => eventBaseTimedOut || turnToken !== _currentTurnToken,
+                        }),
+                        eventBaseTimeoutMs,
+                        'EventBase retrieval timed out',
+                    );
+                } catch (error) {
+                    eventBaseTimedOut = true;
+                    log.error('VectFox EventBase: retrieval error (non-fatal, message sends without event memory):', error);
+                    return null;
+                }
+            })()
+            : Promise.resolve(null);
+
+        if (!hasCollections && !canQueryWI) {
+            await eventBasePromise;
+            log.trace('[VECTFOX ChunkBase] No enabled ChunkBase collections and World Info disabled — skipping non-chat chunk injection (this is normal if you only use EventBase).');
+            return dryRun ? { injectionText: null, chunkCount: 0, noCollections: true } : undefined;
+        }
         if (activeCollections.length === 0 && !canQueryWI) {
+            await eventBasePromise;
             log.trace('[VECTFOX ChunkBase] No active Standard/ChunkBase collections and World Info disabled — skipping non-chat chunk injection (this is normal if you only use EventBase).');
             return dryRun ? { injectionText: null, chunkCount: 0, noActive: true } : undefined;
         }
         if (activeCollections.length > 0) {
             log.verbose(`✅ VectFox: ${activeCollections.length} collections passed activation filters:`, activeCollections);
+        } else {
+            log.verbose('VectFox: No ChunkBase collections active (lorebooks are handled by the Lorebook WI pipeline)');
         }
+
+        // === STAGE 2.5: Extract keywords from query message ===
+        const extractionLevel = settings.keyword_extraction_level || 'balanced';
+        const queryKeywords = extractChatKeywords(queryText, {
+            level: extractionLevel,
+            baseWeight: settings.keyword_boost_base_weight || 1.5,
+            settings,
+        });
+        const queryKeywordTexts = queryKeywords.map(kw => kw.text.toLowerCase());
+        log.trace(`VectFox: Extracted ${queryKeywords.length} keywords from query:`, queryKeywordTexts);
 
         // === INITIALIZE DEBUG DATA ===
         const debugData = createDebugData();
@@ -1513,31 +1546,35 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             protect: settings.protect
         });
 
-        // === STAGE 4: Query all collections and merge results ===
-        // Popup gating:
-        //   - retrieval_popup_on_start / retrieval_popup_on_result: ChunkBase chunks
-        //   - world_info_retrieval_popup: lorebook/WI entries (handled in
-        //     world-info-integration.js, untouched here)
-        // We suppress the ChunkBase popups when activeCollections is empty (WI-only mode)
-        // — the "0 results" message would just be misleading noise.
+        // === STAGE 4: Query all ChunkBase collections in parallel alongside Phase A ===
         if (activeCollections.length > 0 && settings.retrieval_popup_on_start && !dryRun) {
             toastr.info(`Retrieving context from ${activeCollections.length} collection(s)...`, 'VectFox Retrieval');
         }
 
-        // Bound chunk retrieval the same way as EventBase above — a hung query
-        // must not freeze generation. On timeout/error we proceed with no chunks
-        // this turn (downstream handles an empty list = no injection).
-        // See core/constants.js::RETRIEVAL_TIMEOUT_MS.
-        let chunks;
-        try {
-            chunks = await AsyncUtils.timeout(
-                queryAndMergeCollections(activeCollections, queryText, settings, chat, debugData),
+        const chunkBasePromise = activeCollections.length > 0
+            ? AsyncUtils.timeout(
+                queryAndMergeCollections(activeCollections, queryText, settings, chat, debugData, sharedQueryVector),
                 RETRIEVAL_TIMEOUT_MS,
                 'Chunk retrieval timed out',
-            );
-        } catch (error) {
-            log.error('VectFox: chunk retrieval error (non-fatal, message sends without chunk memory):', error);
-            chunks = [];
+            ).catch(error => {
+                log.error('VectFox: chunk retrieval error (non-fatal, message sends without chunk memory):', error);
+                return [];
+            })
+            : Promise.resolve([]);
+
+        const [ebResult, chunkBaseResults] = await Promise.all([eventBasePromise, chunkBasePromise]);
+        let chunks = Array.isArray(chunkBaseResults) ? chunkBaseResults : [];
+        // Merge any cross-pipeline lore chunks retrieved by Agent Mode (Step 5.2)
+        if (Array.isArray(ebResult?.extraChunks) && ebResult.extraChunks.length > 0) {
+            const seenHashes = new Set(chunks.map(c => `${c.collectionId}:${c.hash}`));
+            for (const extra of ebResult.extraChunks) {
+                const key = `${extra.collectionId}:${extra.hash}`;
+                if (!seenHashes.has(key)) {
+                    seenHashes.add(key);
+                    chunks.push(extra);
+                }
+            }
+            chunks.sort((a, b) => (b.score || 0) - (a.score || 0));
         }
 
         if (activeCollections.length > 0 && settings.retrieval_popup_on_result && !dryRun) {

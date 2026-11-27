@@ -663,6 +663,36 @@ describe('QdrantBackend', () => {
 
             expect(result.hashes).toEqual([12345]);
         });
+
+        it('forwards queryVector and minSimilarity and propagates cosineFloorApplied on hybridQuery and hybridQueryWithRerank', async () => {
+            fetchMock
+                .mockResolvedValueOnce(mockFetchResponse({ payload: null, supported: true }))
+                .mockResolvedValueOnce(mockFetchResponse({
+                    cosineFloorApplied: true,
+                    results: [{ hash: 99, text: 'Lore hit', score: 0.032 }],
+                }))
+                .mockResolvedValueOnce(mockFetchResponse({ payload: null, supported: true }))
+                .mockResolvedValueOnce(mockFetchResponse({
+                    results: [{ hash: 100, text: 'Event hit', score: 0.75, cosineFloorApplied: true }],
+                }));
+
+            const qVec = [0.25, 0.5, 0.75];
+            const res = await backend.hybridQuery('test-col-hybrid-a', 'search', 5, defaultSettings, {
+                queryVector: qVec,
+                minSimilarity: 0.58,
+            });
+            const hybridBody = JSON.parse(fetchMock.mock.calls[1][1].body);
+            expect(hybridBody.queryVector).toEqual(qVec);
+            expect(hybridBody.minSimilarity).toBe(0.58);
+            expect(res.metadata[0].cosineFloorApplied).toBe(true);
+
+            const rerankRes = await backend.hybridQueryWithRerank('test-col-rerank-b', 'search', 5, defaultSettings, { weights: {} }, {
+                queryVector: qVec,
+            });
+            const rerankBody = JSON.parse(fetchMock.mock.calls[3][1].body);
+            expect(rerankBody.queryVector).toEqual(qVec);
+            expect(rerankRes.metadata[0].cosineFloorApplied).toBe(true);
+        });
     });
 });
 

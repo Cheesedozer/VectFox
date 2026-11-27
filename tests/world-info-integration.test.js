@@ -29,6 +29,7 @@ vi.mock('../../../../../script.js', () => ({
 
 vi.mock('../core/core-vector-api.js', () => ({
     queryCollection: vi.fn(),
+    embedQueryOnce: vi.fn(async () => null),
 }));
 
 vi.mock('../core/collection-metadata.js', () => ({
@@ -384,7 +385,8 @@ describe('getSemanticWorldInfoEntries', () => {
             expect.any(String),
             'msg3\nmsg4\nmsg5',
             expect.any(Number),
-            settings
+            settings,
+            expect.objectContaining({ minSimilarity: 0.3 })
         );
     });
 
@@ -406,8 +408,27 @@ describe('getSemanticWorldInfoEntries', () => {
             expect.any(String),
             'msg4\nmsg5',
             expect.any(Number),
-            settings
+            settings,
+            expect.objectContaining({ minSimilarity: 0.3 })
         );
+    });
+
+    it('passes low raw-RRF scores when Qdrant already enforced dense cosineFloorApplied server-side', async () => {
+        const settings = {
+            enabled_world_info: true,
+            vector_backend: 'qdrant',
+            world_info_threshold: 0.58,
+            world_info_top_k: 3,
+            vectfox_collection_registry: ['vf_lorebook_global_test_T0'],
+        };
+        queryCollection.mockResolvedValue({
+            hashes: [77],
+            metadata: [{ entryUid: 77, text: 'Server-filtered lore entry', score: 0.032, cosineFloorApplied: true }],
+        });
+
+        const entries = await getSemanticWorldInfoEntries(['Tell me about the law'], [], settings);
+        expect(entries).toHaveLength(1);
+        expect(entries[0].uid).toBe(77);
     });
 
     it('should include lorebook name and collection info in results', async () => {

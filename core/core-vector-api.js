@@ -25,7 +25,7 @@
 import { getRequestHeaders } from '../../../../../script.js';
 import { getBackend, getBackendForCollection, invalidateBackendHealth, recordQuery, recordInsert, recordDelete, recordError } from '../backends/backend-manager.js';
 import { resolveBackendForCollection, getRegistryBackend } from './collection-ids.js';
-import { getModelFromSettings } from './providers.js';
+import { getModelFromSettings, getEmbeddingRequestParams } from './providers.js';
 import { getOverfetchAmount } from './keyword-boost.js';
 import { applyBM25Scoring, porterStemmer } from './bm25-scorer.js';
 import { hybridSearch } from './hybrid-search.js';
@@ -691,6 +691,63 @@ export async function deleteVectorItems(collectionId, hashes, settings) {
     }
 }
 
+let _embedEndpointUnsupported = false;
+
+/** Test-only reset for the /get-embedding capability flag. */
+export function _resetEmbedQueryOnceCacheForTests() {
+    _embedEndpointUnsupported = false;
+}
+
+/**
+ * Computes a single dense query vector once per turn via Similharity's
+ * `/api/plugins/similharity/get-embedding` endpoint so querying 5+ collections
+ * across EventBase + ChunkBase + World Info reuses one embedding call instead
+ * of 6–10 redundant provider calls.
+ *
+ * Gracefully returns `null` when non-Qdrant, when the plugin doesn't expose
+ * `/get-embedding` (404/405/501 — memoized for the session so we never pay
+ * repeated 404 round-trips), or on any network error.
+ *
+ * @param {string} queryText
+ * @param {object} settings
+ * @returns {Promise<number[]|null>}
+ */
+export async function embedQueryOnce(queryText, settings) {
+    if (_embedEndpointUnsupported) return null;
+    if (!queryText || !String(queryText).trim()) return null;
+    if ((settings?.vector_backend || 'standard') !== 'qdrant') return null;
+
+    try {
+        const response = await fetch('/api/plugins/similharity/get-embedding', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            signal: AbortSignal.timeout(15000),
+            body: JSON.stringify({
+                text: String(queryText),
+                texts: [String(queryText)],
+                ...getEmbeddingRequestParams(settings),
+            }),
+        });
+        if (!response.ok) {
+            if (response.status === 404 || response.status === 405 || response.status === 501) {
+                _embedEndpointUnsupported = true;
+            }
+            return null;
+        }
+        const data = await response.json();
+        const vec = Array.isArray(data?.vector)
+            ? data.vector
+            : Array.isArray(data?.embeddings?.[0])
+                ? data.embeddings[0]
+                : Array.isArray(data?.vectors?.[0])
+                    ? data.vectors[0]
+                    : null;
+        return Array.isArray(vec) && vec.length > 0 ? vec : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Queries a single collection for similar vectors
  * Applies keyword boost system: overfetch → boost → trim
@@ -698,6 +755,7 @@ export async function deleteVectorItems(collectionId, hashes, settings) {
  * @param {string} searchText - The text to query
  * @param {number} topK - The number of results to return
  * @param {object} settings VectFox settings object
+ * @param {object} [filters] Optional payload filters plus optional { queryVector, minSimilarity }
  * @returns {Promise<{ hashes: number[], metadata: object[]}>} - Hashes and metadata of the results
  */
 export async function queryCollection(collectionId, searchText, topK, settings, filters = {}) {
@@ -712,13 +770,22 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
         ? await getBackendForCollection(resolved.backend, settings)
         : await getBackend(settings);
 
+    // Separate retrieval hints (queryVector / minSimilarity) from Qdrant payload filters
+    const {
+        queryVector = null,
+        minSimilarity = null,
+        ...payloadFilters
+    } = filters || {};
+
     // Append concepts_any terms to the query text so BM25 naturally boosts events containing
     // those theme words — without hard-filtering anything out.
     let effectiveQuery = searchText;
-    if (Array.isArray(filters.concepts_any) && filters.concepts_any.length > 0) {
-        effectiveQuery = `${searchText} ${filters.concepts_any.join(' ')}`;
+    let effectiveQueryVector = queryVector;
+    if (Array.isArray(payloadFilters.concepts_any) && payloadFilters.concepts_any.length > 0) {
+        effectiveQuery = `${searchText} ${payloadFilters.concepts_any.join(' ')}`;
+        effectiveQueryVector = null; // query text changed, let backend re-embed or match sparse
         if (log.enabled('lifecycle')) {
-            log.verbose(`[VectFox] concepts_any appended to query text: [${filters.concepts_any.join(', ')}]`);
+            log.verbose(`[VectFox] concepts_any appended to query text: [${payloadFilters.concepts_any.join(', ')}]`);
         }
     }
 
@@ -739,7 +806,11 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
         }
         const queryStart = Date.now();
         try {
-            const result = await hybridSearch(collectionId, effectiveQuery, topK, settings, { filters });
+            const result = await hybridSearch(collectionId, effectiveQuery, topK, settings, {
+                filters: payloadFilters,
+                queryVector: effectiveQueryVector,
+                minSimilarity,
+            });
             const queryLatency = Date.now() - queryStart;
             recordQuery(resolved.backend || settings?.vector_backend || 'standard', queryLatency);
             if (log.enabled('lifecycle')) {
@@ -755,7 +826,7 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
     }
 
     // Standard vector search flow (A1/A2). Filters are not supported here.
-    if (Object.keys(filters).length > 0 && log.enabled('lifecycle')) {
+    if (Object.keys(payloadFilters).length > 0 && log.enabled('lifecycle')) {
         log.warn('[VectFox] queryCollection: filters ignored on A1/A2 Standard backend path');
     }
     // Overfetch to allow keyword-boosted chunks to surface
@@ -766,7 +837,7 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
     // Backend name for metrics — resolved backend wins, fall back to settings.
     const actualBackendName = resolved.backend || settings?.vector_backend || 'standard';
     try {
-        rawResults = await backend.queryCollection(bareCollectionId, effectiveQuery, overfetchAmount, settings);
+        rawResults = await backend.queryCollection(bareCollectionId, effectiveQuery, overfetchAmount, settings, effectiveQueryVector);
         const queryLatency = Date.now() - queryStart;
         recordQuery(actualBackendName, queryLatency);
         if (log.enabled('lifecycle')) {

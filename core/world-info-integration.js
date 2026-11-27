@@ -11,7 +11,7 @@
  */
 
 import { extension_settings, getContext } from '../../../../extensions.js';
-import { queryCollection } from './core-vector-api.js';
+import { queryCollection, embedQueryOnce } from './core-vector-api.js';
 import { resolveBackendForCollection } from './collection-ids.js';
 import { getCollectionListing, getCollectionRegistry } from './collection-loader.js';
 import { getCollectionMeta, isCollectionEnabled, shouldCollectionActivate, getCharacterLockKey } from './collection-metadata.js';
@@ -101,13 +101,22 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
         });
     }
 
-    for (const collection of lorebookCollections) {
+    // Embed the 1-2 query strings ONCE so querying N lorebook collections reuses them
+    const queryVectors = await Promise.all(
+        queryTexts.map(qt => embedQueryOnce(qt, settings).catch(() => null))
+    );
+
+    const perCollectionEntries = await Promise.all(lorebookCollections.map(async (collection) => {
+        const hits = [];
         try {
             const lookupKey = collection.id || collection.registryKey;
             const { collectionId: rawCollectionId } = resolveBackendForCollection(lookupKey);
 
             const queryResults = await Promise.all(
-                queryTexts.map(qt => queryCollection(lookupKey, qt, topK, settings).catch(() => null))
+                queryTexts.map((qt, qi) => queryCollection(lookupKey, qt, topK, settings, {
+                    ...(Array.isArray(queryVectors[qi]) && queryVectors[qi].length > 0 ? { queryVector: queryVectors[qi] } : {}),
+                    ...(baseThreshold > 0 ? { minSimilarity: baseThreshold } : {}),
+                }).catch(() => null))
             );
 
             const bestByUid = new Map();
@@ -126,6 +135,9 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
             for (const meta of bestByUid.values()) {
                 const score = meta.score || 0;
                 const resolvedUid = meta.entryUid ?? meta.uid ?? meta.hash;
+                // When Qdrant enforced dense cosine floor server-side, don't drop
+                // valid RRF-fused results against a cosine-scale threshold.
+                const passesThreshold = Boolean(meta.cosineFloorApplied) || score >= threshold;
 
                 if (debugData) {
                     const debugChunk = {
@@ -136,14 +148,15 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
                         textScore: meta.textScore,
                         fusionMethod: meta.fusionMethod,
                         hybridSearch: meta.hybridSearch,
+                        cosineFloorApplied: Boolean(meta.cosineFloorApplied),
                         collection: collection.name,
                         metadata: meta,
                     };
                     debugData.stages.initial.push(debugChunk);
-                    if (score >= threshold) debugData.stages.afterThreshold.push(debugChunk);
+                    if (passesThreshold) debugData.stages.afterThreshold.push(debugChunk);
                 }
 
-                if (score >= threshold) {
+                if (passesThreshold) {
                     const entry = {
                         uid: resolvedUid,
                         key: meta.keywords || meta.entryName || [],
@@ -155,7 +168,7 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
                         vectorActivated: true,
                         metadata: meta
                     };
-                    semanticEntries.push(entry);
+                    hits.push(entry);
                     const keyDisplay = Array.isArray(entry.key)
                         ? entry.key.map(k => typeof k === 'object' ? (k.text || k.keyword || JSON.stringify(k)) : k).join(', ')
                         : (entry.key || 'unknown');
@@ -165,6 +178,11 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
         } catch (error) {
             log.warn(`VectFox: Failed to query lorebook collection ${collection.id}:`, error);
         }
+        return hits;
+    }));
+
+    for (const hits of perCollectionEntries) {
+        semanticEntries.push(...hits);
     }
 
     // Sort by score descending
