@@ -9,11 +9,13 @@ import { describe, it, expect } from 'vitest';
 import {
     REFORMAT_ENTRY_TYPES,
     HIDDEN_TRUTH_TAG,
+    MAX_LEDGER_CHARS,
     validateReformattedChunk,
     computeNameVerification,
     computeKeywordVerification,
     validateReformatExtension,
     buildReformatPrompt,
+    buildReformatMessages,
     buildLedgerText,
     buildStoredText,
     buildLinkingPrompt,
@@ -604,11 +606,50 @@ describe('buildLedgerText', () => {
         expect(text).toBe('- Bulwark [character] (also called: Eleanor Graves)\n\n- The Ashen Circle [organization]\n\n- Bulwark: Hidden truth [character, hidden]');
     });
 
-    it('drops the first-sentence summaries once the ledger is very large', () => {
+    it('drops the first-sentence summaries once the ledger is very large and enforces MAX_LEDGER_CHARS ceiling', () => {
         const many = Array.from({ length: 2000 }, (_, i) => ({ entry_type: 'item', name: `Relic ${i}`, aliases: [], body: `Relic ${i} is an artifact of the old world with a long and storied history. ${'x'.repeat(40)}` }));
         const text = buildLedgerText(many, 'Nothing here names any of them.');
+        expect(text.length).toBeLessThanOrEqual(MAX_LEDGER_CHARS);
         expect(text).toContain('- Relic 1999 [item]');
         expect(text).not.toContain('is an artifact');
+    });
+
+    it('matches partial surname tokens from multi-word aliases/names (e.g. Graves -> Eleanor Graves)', () => {
+        const text = buildLedgerText(entries, 'Commander Graves inspected the perimeter.');
+        expect(text).toContain('Her Spark turns her skin to metal.');
+    });
+
+    it('requires BOTH parent and part words for normal <Parent>: <Part> sub-entries so mentioning parent alone does not dump all sub-entries', () => {
+        const circleEntries = [
+            { entry_type: 'organization', name: 'The Ashen Circle', aliases: [], hidden: false, body: 'The Ashen Circle is a secretive cult. It operates across three provinces.' },
+            { entry_type: 'concept', name: 'Ashen Circle: Blood Rituals', aliases: [], hidden: false, body: 'Blood rituals mark key calendar dates. Secret crimson incantation details performed at winter solstice.' },
+            { entry_type: 'concept', name: 'Ashen Circle: Membership Hierarchy', aliases: [], hidden: false, body: 'The order uses tiered ranks. Initiate ranks include Ember, Cinder, and Pyre.' },
+        ];
+        const parentOnly = buildLedgerText(circleEntries, 'The Ashen Circle arrived in the capital.');
+        expect(parentOnly).toContain('It operates across three provinces.');
+        expect(parentOnly).not.toContain('Secret crimson incantation details');
+        expect(parentOnly).not.toContain('Initiate ranks include');
+
+        const withPart = buildLedgerText(circleEntries, 'The Ashen Circle performed dark rituals in the crypt.');
+        expect(withPart).toContain('Secret crimson incantation details');
+        expect(withPart).not.toContain('Initiate ranks include');
+    });
+});
+
+describe('buildReformatMessages', () => {
+    it('splits static instructions into system and per-batch notes/text into user, including contradiction attribution rule', () => {
+        const msgs = buildReformatMessages('Some lore text.', { headingPath: 'World › Lore' });
+        expect(msgs.system).toContain('You are converting reference material');
+        expect(msgs.system).toMatch(/contradicts a fact/i);
+        expect(msgs.user).toContain('World › Lore');
+        expect(msgs.user).toContain('TEXT:\nSome lore text.');
+        expect(msgs.user).not.toContain('You are converting reference material');
+    });
+
+    it('falls back to single user message when customPrompt is provided', () => {
+        const msgs = buildReformatMessages('MY TEXT', { customPrompt: 'Custom.\n{{text}}' });
+        expect(msgs.system).toBe('');
+        expect(msgs.user).toBe('Custom.\nMY TEXT');
     });
 });
 

@@ -446,11 +446,11 @@ export function computeKeywordVerification(chunks, sourceText, threshold = 0.7) 
 // ---------------------------------------------------------------------------
 
 /**
- * Default extraction prompt. {{notes}} carries per-batch context (where the
- * text sits in the document, transcript handling, continuation and repair
- * notes); {{text}} is the batch.
+ * Static system instructions for Auto-Reformat. Placed in `role: 'system'`
+ * by buildReformatMessages() so prompt-caching providers (e.g. Claude Haiku 5.5)
+ * can cache it across every batch of a large document/wiki run.
  */
-const DEFAULT_REFORMAT_PROMPT = `You are converting reference material (a lore document, world bible, wiki export, web page or video transcript) into self-contained entries for an AI roleplay memory system. Each entry is retrieved on its own, so it must make sense without the rest of the document.
+const DEFAULT_REFORMAT_SYSTEM_PROMPT = `You are converting reference material (a lore document, world bible, wiki export, web page or video transcript) into self-contained entries for an AI roleplay memory system. Each entry is retrieved on its own, so it must make sense without the rest of the document.
 
 Read the TEXT and split it into entries. An entry is either:
 - a named thing: a character, organization, location, item or event; or
@@ -481,6 +481,7 @@ Writing the body:
 - Write clear third-person prose. Fix spelling and grammar and replace pronouns with names, but keep the source's own words for names, terms, quotations and specific details.
 - Keep quotations word for word, together with who said them.
 - Keep attribution. When the TEXT presents something as the claim, belief or official position of a person or group, say whose it is ("According to the Daughters of the Victory, ..."). A claim stays a claim and a fact stays a fact.
+- Handle contradictions explicitly. If this TEXT contradicts a fact stated in an existing entry or another part of the source, state both versions with source or in-world attribution instead of silently overwriting one or stacking both as bare conflicting facts.
 - Describe the world, not the document. If a note aimed at editors or the author contains a fact about the world, state the fact and drop the note. Never write that something is "mentioned in" or "listed in" the document.
 - Put hidden content in its own entries with "hidden": true, and keep it out of public entries. Name each one "<Subject>: Hidden truth", where the subject is the thing the secret is about, not the section it appears in.
 
@@ -501,7 +502,13 @@ Example output (the Settings section is a writing setting for the author, so it 
   {"entry_type":"organization","name":"Ironclad Agency","aliases":[],"affiliation":"","relationships":[{"target":"New York City","type":"is based in"}],"keywords":["Ironclad Agency","hero agency","We hold the line"],"hidden":false,"body":"Ironclad Agency is a hero agency based in New York City. Its lead hero is Bulwark. According to its founder, the agency's motto is \\"We hold the line.\\""},
   {"entry_type":"character","name":"Bulwark","aliases":["Eleanor Graves"],"affiliation":"Ironclad Agency","relationships":[{"target":"Ironclad Agency","type":"is the lead hero of"},{"target":"Solaris","type":"is the mentor of"}],"keywords":["Bulwark","Fortress","Spark","metal skin"],"hidden":false,"body":"Bulwark, whose real name is Eleanor Graves, is the lead hero of Ironclad Agency. Her Spark, Fortress, turns her skin to metal. Bulwark mentors Solaris."},
   {"entry_type":"character","name":"Bulwark: Hidden truth","aliases":[],"affiliation":"","relationships":[{"target":"Bulwark","type":"is a secret about"}],"keywords":["Bulwark","Fortress","metal form"],"hidden":true,"body":"Bulwark's metal form is slowly killing her."}
-]
+]`;
+
+/**
+ * Default extraction prompt (single-string form for backwards compatibility).
+ * {{notes}} carries per-batch context; {{text}} is the batch.
+ */
+const DEFAULT_REFORMAT_PROMPT = `${DEFAULT_REFORMAT_SYSTEM_PROMPT}
 
 {{notes}}TEXT:
 {{text}}
@@ -528,41 +535,134 @@ function _fillTemplate(template, notes, text) {
     return out;
 }
 
-/** Ledger size above which entries the batch doesn't mention are listed by name only. */
-const LEDGER_FULL_DETAIL_CHARS = 120000;
+/** Strict hard ceiling for rendered ledger text (prevents prompt blowup on 300-page wikis). */
+export const MAX_LEDGER_CHARS = 28000;
+/** Budget reserved for full-body relevant entries inside MAX_LEDGER_CHARS. */
+const LEDGER_FULL_BUDGET_CHARS = 20000;
+/** Maximum number of non-alwaysFull relevant entries shown with full body per batch. */
+const LEDGER_MAX_FULL_ENTRIES = 20;
+
+const _LEDGER_STOPWORDS = new Set([
+    'this', 'that', 'with', 'from', 'they', 'them', 'their', 'have', 'were',
+    'been', 'into', 'about', 'which', 'there', 'would', 'could', 'should',
+    'other', 'after', 'before', 'under', 'over', 'between', 'through', 'during',
+    'part', 'section', 'history', 'overview', 'general', 'notes', 'group',
+    'order', 'system', 'house', 'world', 'city', 'state', 'great', 'first',
+]);
 
 /**
- * Lookup keys for finding an entry's names in a batch: lowercased, a leading
- * "the" dropped, and for "<Parent>: <Part>" names the parent only.
- * @param {object} entry
+ * Extracts normalized distinctive word tokens (length >= 4, non-stopword) for
+ * partial-name and sub-entry part matching (e.g., "Graves" → "Eleanor Graves").
+ * @param {string} text
  * @returns {string[]}
  */
-function _mentionKeys(entry) {
-    return [entry?.name, ...(Array.isArray(entry?.aliases) ? entry.aliases : [])]
-        .map(n => String(n || '').toLowerCase().split(':')[0].replace(/^the\s+/, '').replace(/\s+/g, ' ').trim())
-        .filter(k => k.length > 2);
+function _distinctiveTokens(text) {
+    const norm = normalizeForMatch(text);
+    if (!norm) return [];
+    return norm.split(' ').filter(t => t.length >= 4 && !_LEDGER_STOPWORDS.has(t));
 }
 
 /**
- * Renders the entries written so far (the "ledger") for one batch's prompt.
+ * Strips leading "the " and normalizes whitespace for exact substring checks.
+ * @param {string} raw
+ * @returns {string}
+ */
+function _normalizeKeyPhrase(raw) {
+    return String(raw || '').toLowerCase().replace(/^the\s+/, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Scores how relevant an earlier ledger entry is to the current batch text.
+ * - Exact name/alias match gets highest score (100/90).
+ * - Multi-word partial token overlap (e.g. "Graves" matching "Eleanor Graves")
+ *   earns partial relevance (40–75) so surname references still see the full entry.
+ * - "<Parent>: <Part>" colon sub-entries require BOTH parent and part words to
+ *   appear (stopping one mention of "Ashen Circle" from dumping 25 unrelated
+ *   sub-entries), except "<Subject>: Hidden truth" whose suffix is synthetic.
  *
- * detail 'full' (default): entries the batch mentions by name or alias, and
- * those in `alwaysFull` (the earlier parts of a section this batch
- * continues), are shown with their whole body, so the model can see which
- * facts already exist; the rest are shown by name and first sentence. This
- * keeps the prompt size tied to what a batch talks about rather than to the
- * document's length.
+ * @param {object} entry
+ * @param {string} haystack - Lowercased single-spaced batchText
+ * @param {Set<string>} batchTokens - Distinctive word tokens in batchText
+ * @returns {number}
+ */
+function _scoreLedgerRelevance(entry, haystack, batchTokens) {
+    const rawName = String(entry?.name || '').trim();
+    const aliases = Array.isArray(entry?.aliases) ? entry.aliases : [];
+    const colonIdx = rawName.indexOf(':');
+
+    let best = 0;
+
+    if (colonIdx > 0) {
+        const parentPhrase = _normalizeKeyPhrase(rawName.slice(0, colonIdx));
+        const partRaw = rawName.slice(colonIdx + 1).trim();
+        const fullPhrase = _normalizeKeyPhrase(rawName);
+
+        if (fullPhrase.length > 2 && haystack.includes(fullPhrase)) {
+            best = Math.max(best, 100);
+        } else if (/^hidden truth$/i.test(partRaw)) {
+            // Synthetic suffix from the prompt: match on parent subject
+            if (parentPhrase.length > 2 && haystack.includes(parentPhrase)) {
+                best = Math.max(best, 85);
+            } else {
+                const pTokens = _distinctiveTokens(parentPhrase);
+                if (pTokens.some(t => batchTokens.has(t))) best = Math.max(best, 45);
+            }
+        } else {
+            // Normal "<Parent>: <Part>" sub-entry: require BOTH parent AND part overlap
+            const parentHit = (parentPhrase.length > 2 && haystack.includes(parentPhrase))
+                || _distinctiveTokens(parentPhrase).some(t => batchTokens.has(t));
+            const partPhrase = _normalizeKeyPhrase(partRaw);
+            const partTokens = _distinctiveTokens(partPhrase);
+            const partHit = (partPhrase.length > 2 && haystack.includes(partPhrase))
+                || (partTokens.length > 0 && partTokens.some(t => batchTokens.has(t)));
+            if (parentHit && partHit) {
+                best = Math.max(best, 75);
+            }
+        }
+    } else {
+        const namePhrase = _normalizeKeyPhrase(rawName);
+        if (namePhrase.length > 2 && haystack.includes(namePhrase)) {
+            best = Math.max(best, 100);
+        } else {
+            const nameTokens = _distinctiveTokens(namePhrase);
+            if (nameTokens.length >= 2) {
+                const hits = nameTokens.filter(t => batchTokens.has(t)).length;
+                if (hits > 0) best = Math.max(best, Math.min(75, hits * 40));
+            }
+        }
+    }
+
+    for (const alias of aliases) {
+        const aliasPhrase = _normalizeKeyPhrase(alias);
+        if (aliasPhrase.length > 2 && haystack.includes(aliasPhrase)) {
+            best = Math.max(best, 90);
+            continue;
+        }
+        const aliasTokens = _distinctiveTokens(aliasPhrase);
+        if (aliasTokens.length >= 2) {
+            const hits = aliasTokens.filter(t => batchTokens.has(t)).length;
+            if (hits > 0) best = Math.max(best, Math.min(70, hits * 35));
+        }
+    }
+
+    return best;
+}
+
+/**
+ * Renders the entries written so far (the "ledger") for one batch's prompt,
+ * strictly bounded to MAX_LEDGER_CHARS (28,000 chars) so large 300-page wikis
+ * never blow up context or cost.
  *
- * detail 'names': every entry is shown by name, type and aliases only. The
- * model then reuses names (no duplicate entries) but cannot tell which facts
- * exist, so it writes each batch in full and more sentences end up restated
- * across entries. Small models need this: shown the bodies, Gemini 3.5 Flash
- * Lite treated the document as already covered and dropped detail (88% of a
- * test checklist against 98.5% with names only), while Claude Haiku 5.5 kept
- * 97–100% either way and restated 12–18% of sentences with bodies (two
- * runs) against 27%. The two details come with different instructions (see
- * _buildNotes): with the bodies shown and the "write everything" wording,
- * Haiku restated 23% in the one run that tried it.
+ * detail 'full' (default):
+ *   1. Entries in `alwaysFull` (earlier parts of a split section) are shown in full.
+ *   2. Up to top-20 relevant entries (exact name/alias, partial multi-word token
+ *      overlap, or colon sub-entries matching BOTH parent & part) are shown in
+ *      full within a 20,000-char budget.
+ *   3. Remaining entries render with first-sentence summaries for small ledgers
+ *      (<= 30 entries when fitting under MAX_LEDGER_CHARS), or compact 1-line
+ *      headers capped cleanly within the remaining MAX_LEDGER_CHARS budget.
+ *
+ * detail 'names': compact 1-line headers only, still bounded by MAX_LEDGER_CHARS.
  *
  * @param {object[]} entries - Entries written from earlier batches
  * @param {string} batchText
@@ -574,7 +674,10 @@ function _mentionKeys(entry) {
 export function buildLedgerText(entries, batchText, { alwaysFull = new Set(), detail = 'full' } = {}) {
     const list = Array.isArray(entries) ? entries : [];
     if (list.length === 0) return '';
+
     const haystack = String(batchText || '').toLowerCase().replace(/\s+/g, ' ');
+    const batchTokens = new Set(_distinctiveTokens(batchText));
+
     const firstSentence = body => {
         const first = String(body || '').split(/(?<=[.!?。！？])\s/)[0] || '';
         return first.length > 200 ? `${first.slice(0, 200)}…` : first;
@@ -584,16 +687,108 @@ export function buildLedgerText(entries, batchText, { alwaysFull = new Set(), de
         const aliases = e.aliases?.length ? ` (also called: ${e.aliases.join(', ')})` : '';
         return `- ${e.name} [${tags}]${aliases}`;
     };
-    const isFull = e => detail !== 'names' && (alwaysFull.has(e) || _mentionKeys(e).some(k => haystack.includes(k)));
+    const fullBlock = e => `${header(e)}\n${String(e.body || '').trim()}`;
+    const summaryBlock = e => `${header(e)}\n${firstSentence(e.body)} […]`;
 
-    const render = withSummaries => list.map(e => {
-        if (isFull(e)) return `${header(e)}\n${String(e.body || '').trim()}`;
-        return withSummaries ? `${header(e)}\n${firstSentence(e.body)} […]` : header(e);
-    }).join('\n\n');
+    if (detail === 'names') {
+        const headers = list.map(header);
+        const joined = headers.join('\n\n');
+        if (joined.length <= MAX_LEDGER_CHARS) return joined;
+        // Keep the most relevant + most recent headers within MAX_LEDGER_CHARS
+        const scored = list.map((e, idx) => ({
+            idx,
+            text: headers[idx],
+            score: alwaysFull.has(e) ? 1000 : _scoreLedgerRelevance(e, haystack, batchTokens),
+        }));
+        scored.sort((a, b) => (b.score - a.score) || (b.idx - a.idx));
+        const kept = [];
+        let used = 0;
+        const noticeReserve = 64;
+        for (const item of scored) {
+            const add = item.text.length + (kept.length > 0 ? 2 : 0);
+            if (used + add > MAX_LEDGER_CHARS - noticeReserve) continue;
+            kept.push(item);
+            used += add;
+        }
+        kept.sort((a, b) => a.idx - b.idx);
+        const omitted = list.length - kept.length;
+        const out = kept.map(k => k.text).join('\n\n');
+        return omitted > 0 ? `${out}\n\n(... ${omitted} earlier entries omitted for length)` : out;
+    }
 
-    if (detail === 'names') return render(false);
-    const text = render(true);
-    return text.length > LEDGER_FULL_DETAIL_CHARS ? render(false) : text;
+    // Score every entry for relevance to this batch
+    const scored = list.map((e, idx) => ({
+        entry: e,
+        idx,
+        isAlways: alwaysFull.has(e),
+        score: alwaysFull.has(e) ? 1000 : _scoreLedgerRelevance(e, haystack, batchTokens),
+    }));
+
+    // Select full-body entries: alwaysFull first, then top relevant up to LEDGER_MAX_FULL_ENTRIES & LEDGER_FULL_BUDGET_CHARS
+    const fullCandidates = scored
+        .filter(item => item.isAlways || item.score > 0)
+        .sort((a, b) => (Number(b.isAlways) - Number(a.isAlways)) || (b.score - a.score) || (b.idx - a.idx));
+
+    const fullIndices = new Set();
+    let fullChars = 0;
+    let nonAlwaysFullCount = 0;
+
+    for (const item of fullCandidates) {
+        const block = fullBlock(item.entry);
+        const add = block.length + (fullIndices.size > 0 ? 2 : 0);
+        if (item.isAlways) {
+            if (fullChars + add <= MAX_LEDGER_CHARS || fullIndices.size === 0) {
+                fullIndices.add(item.idx);
+                fullChars += add;
+            }
+            continue;
+        }
+        if (nonAlwaysFullCount >= LEDGER_MAX_FULL_ENTRIES) continue;
+        if (fullChars + add > LEDGER_FULL_BUDGET_CHARS) continue;
+        fullIndices.add(item.idx);
+        fullChars += add;
+        nonAlwaysFullCount++;
+    }
+
+    // For small ledgers (<= 30 entries), try full + first-sentence summaries if under MAX_LEDGER_CHARS
+    if (list.length <= 30) {
+        const withSummaries = list.map((e, idx) => (fullIndices.has(idx) ? fullBlock(e) : summaryBlock(e))).join('\n\n');
+        if (withSummaries.length <= MAX_LEDGER_CHARS) {
+            return withSummaries;
+        }
+    }
+
+    // Compact mode: full entries + 1-line headers for remaining entries within remaining MAX_LEDGER_CHARS cap
+    const fullItems = scored.filter(item => fullIndices.has(item.idx)).map(item => ({
+        idx: item.idx,
+        text: fullBlock(item.entry),
+    }));
+    const compactCandidates = scored
+        .filter(item => !fullIndices.has(item.idx))
+        .sort((a, b) => (b.score - a.score) || (b.idx - a.idx));
+
+    // Check if ALL compact headers fit without omission
+    const allCompact = list.map((e, idx) => (fullIndices.has(idx) ? fullBlock(e) : header(e))).join('\n\n');
+    if (allCompact.length <= MAX_LEDGER_CHARS) {
+        return allCompact;
+    }
+
+    // Otherwise pack as many compact headers as fit into remaining budget (prioritizing relevant & most recent)
+    let used = fullItems.reduce((sum, it, i) => sum + it.text.length + (i > 0 ? 2 : 0), 0);
+    const noticeReserve = 64;
+    const kept = [...fullItems];
+    for (const item of compactCandidates) {
+        const line = header(item.entry);
+        const add = line.length + (kept.length > 0 ? 2 : 0);
+        if (used + add > MAX_LEDGER_CHARS - noticeReserve) continue;
+        kept.push({ idx: item.idx, text: line });
+        used += add;
+    }
+    kept.sort((a, b) => a.idx - b.idx);
+    const omitted = list.length - kept.length;
+    const out = kept.map(k => k.text).join('\n\n');
+    const finalOut = omitted > 0 ? `${out}\n\n(... ${omitted} earlier entries omitted for length)` : out;
+    return finalOut.length <= MAX_LEDGER_CHARS ? finalOut : finalOut.slice(0, MAX_LEDGER_CHARS);
 }
 
 /**
@@ -630,10 +825,11 @@ Write up this TEXT as completely as if it were the whole document: every fact in
 ENTRIES WRITTEN SO FAR:
 ${ledgerText}`);
     } else if (ledgerText) {
-        notes.push(`NOTE: This TEXT is a later part of a document you are working through part by part. ENTRIES WRITTEN SO FAR lists every entry made from the earlier parts. An entry ending in […] is shown shortened because this TEXT does not mention it.
+        notes.push(`NOTE: This TEXT is a later part of a document you are working through part by part. ENTRIES WRITTEN SO FAR lists entries made from the earlier parts. An entry ending in […] or shown as a single header line is shortened because this TEXT does not mention it directly.
 - For a thing or topic that has no entry yet, write a new entry as described above.
 - For a thing that already has an entry, never write a second entry. Output this instead: {"op": "extend", "name": the existing entry's exact name, "body": only the facts from this TEXT that the entry does not already state, written as prose that can be added to the end of it, "aliases": [], "keywords": [], "relationships": []}. Leave it out entirely when this TEXT adds nothing to that entry.
 - Never repeat a fact that an existing entry already states, in an extension or in a new entry; refer to the existing entry by its name.
+- If this TEXT contradicts a fact in an existing entry, output an extension stating the discrepancy with source attribution rather than silently overwriting or repeating the old fact.
 - If this TEXT adds nothing new at all, output [].
 
 ENTRIES WRITTEN SO FAR:
@@ -643,7 +839,7 @@ ${ledgerText}`);
 }
 
 /**
- * Builds the extraction prompt for one batch.
+ * Builds the extraction prompt for one batch as a single string (legacy/custom).
  *
  * @param {string} text - The batch's source text
  * @param {object} [options]
@@ -659,6 +855,28 @@ export function buildReformatPrompt(text, { customPrompt = '', headingPath = '',
     const template = (customPrompt && customPrompt.trim()) ? customPrompt : DEFAULT_REFORMAT_PROMPT;
     const notes = _buildNotes({ headingPath, contentType, continuation: batchContext, ledgerText, ledgerDetail });
     return _fillTemplate(template, notes, text);
+}
+
+/**
+ * Builds `{ system, user }` prompt messages for one batch so static rules sit
+ * in `role: 'system'` (enabling prompt caching on Haiku/Claude/OpenAI) while
+ * per-batch notes, ledger, and text sit in `role: 'user'`.
+ * Falls back seamlessly to `{ system: '', user: filledCustomPrompt }` when a
+ * customPrompt template is configured.
+ *
+ * @param {string} text
+ * @param {object} [options]
+ * @returns {{ system: string, user: string }}
+ */
+export function buildReformatMessages(text, { customPrompt = '', headingPath = '', contentType = '', batchContext = null, ledgerText = '', ledgerDetail = 'full' } = {}) {
+    const notes = _buildNotes({ headingPath, contentType, continuation: batchContext, ledgerText, ledgerDetail });
+    if (customPrompt && customPrompt.trim()) {
+        return { system: '', user: _fillTemplate(customPrompt, notes, text) };
+    }
+    return {
+        system: DEFAULT_REFORMAT_SYSTEM_PROMPT,
+        user: `${notes}TEXT:\n${text}\n\nOutput only the JSON array.`,
+    };
 }
 
 /**

@@ -55,7 +55,7 @@ import {
     ReformatFatalError,
     validateReformattedChunk,
     validateReformatExtension,
-    buildReformatPrompt,
+    buildReformatMessages,
     buildLedgerText,
     buildLinkingPrompt,
     computeBatchCoverage,
@@ -635,7 +635,8 @@ function _applyReply(reply, batch, { ledger, settings, batchIndex, batchLabel })
             const target = _findLedgerEntry(ledger, extension.name, hidden);
             if (target) {
                 // The target's name was grounded when it was created.
-                _absorbRecord(target, { ...extension, hidden: target.hidden, ...grounding(extension), _nameGrounded: true });
+                // Extensions append chronologically after the existing body rather than flipping order on length.
+                _absorbRecord(target, { ...extension, hidden: target.hidden, ...grounding(extension), _nameGrounded: true }, { preserveOrder: true });
                 extended++;
                 return;
             }
@@ -653,9 +654,17 @@ function _applyReply(reply, batch, { ledger, settings, batchIndex, batchLabel })
         }
         const record = { ...chunk, ...grounding(chunk) };
 
-        // A "new" entry under a name that already has one is an extension in disguise.
+        // A "new" entry under a name or alias that already has one is an extension in disguise.
+        // Match primary name across any entry_type, or match name/alias within the same entry_type
+        // (respecting hidden visibility separation).
+        const recordNameKeys = _nameKeys(record.name);
+        const recordEntityKeys = _entityKeys(record);
+        const recordType = record.entry_type || 'other';
         const existing = ledger.find(e => Boolean(e.hidden) === Boolean(record.hidden)
-            && _nameKeys(e.name).some(k => _nameKeys(record.name).includes(k)));
+                && _nameKeys(e.name).some(k => recordNameKeys.includes(k)))
+            || ledger.find(e => Boolean(e.hidden) === Boolean(record.hidden)
+                && (e.entry_type || 'other') === recordType
+                && _entityKeys(e).some(k => recordEntityKeys.includes(k)));
         if (existing) {
             _absorbRecord(existing, record);
             extended++;
@@ -728,7 +737,7 @@ async function _processBatches(batches, settings, warnings, contentType, {
         if (!batch.continuation) sectionEntries = new Set();
         const before = new Set(ledger);
 
-        const prompt = buildReformatPrompt(batch.text, {
+        const prompt = buildReformatMessages(batch.text, {
             customPrompt: settings.reformat_custom_prompt,
             headingPath: batch.headingPath,
             contentType,
@@ -911,20 +920,24 @@ function _isRestatement(sentence, mergedNorm, mergedWords) {
 }
 
 /**
- * Lossless body merge: keeps the longer body, then appends each sentence of
- * the other body that isn't a restatement of what is already there
+ * Lossless body merge: keeps the longer body (or bodyA first when preserveOrder
+ * is true, e.g. for chronological op:"extend" additions), then appends each
+ * sentence of the other body that isn't a restatement of what is already there
  * (grouped by the paragraph it came from).
  * @param {string} bodyA
  * @param {string} bodyB
+ * @param {{ preserveOrder?: boolean }} [options]
  * @returns {string}
  */
-function _mergeBodies(bodyA, bodyB) {
+function _mergeBodies(bodyA, bodyB, { preserveOrder = false } = {}) {
     const a = (bodyA || '').trim();
     const b = (bodyB || '').trim();
     if (!a) return b;
     if (!b) return a;
 
-    const [primary, secondary] = b.length > a.length ? [b, a] : [a, b];
+    const [primary, secondary] = preserveOrder
+        ? [a, b]
+        : (b.length > a.length ? [b, a] : [a, b]);
 
     let merged = primary;
     let mergedNorm = normalizeForMatch(merged);
@@ -1032,8 +1045,9 @@ export function mergeDuplicateEntities(chunks) {
  * and position.
  * @param {object} existing
  * @param {object} record
+ * @param {{ preserveOrder?: boolean }} [options]
  */
-function _absorbRecord(existing, record) {
+function _absorbRecord(existing, record, { preserveOrder = false } = {}) {
     const existingName = existing.name.trim().toLowerCase();
     const incomingNames = record.name && record.name.trim().toLowerCase() !== existingName ? [record.name] : [];
     existing.aliases = _unionStrings(existing.aliases || [], [...incomingNames, ...(record.aliases || [])])
@@ -1045,7 +1059,7 @@ function _absorbRecord(existing, record) {
 
     if (!existing.affiliation && record.affiliation) existing.affiliation = record.affiliation;
     existing.hidden = Boolean(existing.hidden) || Boolean(record.hidden);
-    existing.body = _mergeBodies(existing.body, record.body);
+    existing.body = _mergeBodies(existing.body, record.body, { preserveOrder });
 
     const relSeen = new Set((existing.relationships || []).map(_relationshipKey));
     for (const rel of record.relationships || []) {

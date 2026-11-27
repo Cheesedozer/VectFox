@@ -47,7 +47,7 @@ function mockChatCompletionResponse(entries, finishReason = 'stop') {
 
 function extractPrompt(fetchCallArgs) {
     const body = JSON.parse(fetchCallArgs[1].body);
-    return body.messages[0].content;
+    return body.messages.map(m => m.content).join('\n\n');
 }
 
 function baseSettings(overrides = {}) {
@@ -401,7 +401,7 @@ describe('reformatDocument — ledger of entries written so far', () => {
             maxInFlight = Math.max(maxInFlight, inFlight);
             await new Promise(r => setTimeout(r, 5));
             inFlight--;
-            const prompt = JSON.parse(opts.body).messages[0].content;
+            const prompt = JSON.parse(opts.body).messages.map(m => m.content).join('\n\n');
             return prompt.includes('ENTRIES WRITTEN SO FAR')
                 ? mockChatCompletionResponse([{ op: 'extend', name: 'Gestapo', body: 'The Gestapo also runs the courts.', aliases: ['Secret State Police'], keywords: ['courts'], relationships: [] }])
                 : mockChatCompletionResponse([gestapo('The Gestapo conducts political investigations.')]);
@@ -933,7 +933,7 @@ describe('reformatDocument — whole-document mode', () => {
         expect(calls).toHaveLength(1);
         const body = JSON.parse(calls[0][1].body);
         expect(body.max_tokens).toBe(65536);
-        const prompt = body.messages[0].content;
+        const prompt = body.messages.map(m => m.content).join('\n\n');
         expect(prompt).toContain('## Ironclad Agency');
         expect(prompt).toContain('## Bulwark');
         expect(prompt).not.toContain('**Voice:** grim');
@@ -1269,6 +1269,73 @@ describe('reformatDocument — checkpoints, retry-after, selective retry & abort
         expect(attempt).toBe(2);
         expect(result.chunks).toHaveLength(1);
         expect(result.failedBatchIndices).toEqual([]);
+
+        vi.unstubAllGlobals();
+    });
+
+    it('sends system + user messages on default prompt and folds alias-named new entries while preserving chronological extension order', async () => {
+        const doc = [
+            '# Part 1',
+            'Bulwark (Eleanor Graves) is a veteran protector who guards the northern wall with her fortress armor.',
+            '',
+            '# Part 2',
+            'Eleanor Graves later commanded the southern garrison and established three new outposts across the frontier ridge in great detail.',
+        ].join('\n');
+
+        let call = 0;
+        const fetchMock = vi.fn(async () => {
+            call++;
+            if (call === 1) {
+                return mockChatCompletionResponse([
+                    {
+                        entry_type: 'character',
+                        name: 'Bulwark',
+                        aliases: ['Eleanor Graves'],
+                        affiliation: 'Ironclad Agency',
+                        relationships: [],
+                        keywords: ['Bulwark'],
+                        body: 'First paragraph: Bulwark guards the northern wall.',
+                    },
+                ]);
+            }
+            return mockChatCompletionResponse([
+                {
+                    op: 'extend',
+                    name: 'Bulwark',
+                    body: 'Second paragraph: She later commanded the southern garrison and established three major fortified outposts across the entire frontier ridge during the winter campaign.',
+                },
+                {
+                    // New entry emitted under alias "Eleanor Graves" — should fold into Bulwark immediately!
+                    entry_type: 'character',
+                    name: 'Eleanor Graves',
+                    aliases: [],
+                    affiliation: '',
+                    relationships: [],
+                    keywords: ['frontier'],
+                    body: 'Third detail: Known for unwavering calm under fire.',
+                },
+            ]);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await reformatDocument({
+            text: doc,
+            contentType: 'document',
+            settings: baseSettings({ reformat_batch_chars: 140 }),
+        });
+
+        // Verify system + user message split for prompt caching
+        const firstBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+        expect(firstBody.messages).toHaveLength(2);
+        expect(firstBody.messages[0].role).toBe('system');
+        expect(firstBody.messages[1].role).toBe('user');
+
+        // Single merged entry with chronological paragraph order preserved (First before Second even though Second is much longer!)
+        expect(result.chunks).toHaveLength(1);
+        const bulwark = result.chunks[0];
+        expect(bulwark.name).toBe('Bulwark');
+        expect(bulwark.body.indexOf('First paragraph:')).toBeLessThan(bulwark.body.indexOf('Second paragraph:'));
+        expect(bulwark.body).toContain('Known for unwavering calm under fire.');
 
         vi.unstubAllGlobals();
     });
