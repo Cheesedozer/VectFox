@@ -1,15 +1,14 @@
 /* ============================================================================
  * VECTFOX AUTO-REFORMAT REVIEW MODAL
  * ============================================================================
- * Wide two-column layout: read-only source text alongside editable record
- * cards. Builds on the shared .vectfox-modal/.vectfox-btn base styles from
- * styles/modals.css and styles/buttons.css — only the review-specific layout
- * lives here.
+ * Hands-off flagged-first review layout with summary stats, filter pills,
+ * search bar, lazy-loaded collapsible source drawer, conflict/merged badges,
+ * and 50-card pagination.
  * ============================================================================ */
 
 .vectfox-rr-modal {
     width: 95%;
-    max-width: 1200px;
+    max-width: 1120px;
     max-height: 90vh;
     display: flex;
     flex-direction: column;
@@ -32,54 +31,122 @@
     align-items: flex-start;
     padding: 10px 14px;
     border-radius: 8px;
-    background: color-mix(in srgb, var(--vectfox-warning) 12%, transparent);
-    border: 1px solid color-mix(in srgb, var(--vectfox-warning) 40%, transparent);
-    color: var(--SmartThemeBodyColor);
+    background: color-mix(in srgb, var(--vectfox-warning, #e6a817) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--vectfox-warning, #e6a817) 40%, transparent);
+    color: var(--SmartThemeBodyColor, inherit);
     font-size: 0.85em;
 }
 
 .vectfox-rr-run-warnings i {
-    color: var(--vectfox-warning);
+    color: var(--vectfox-warning, #e6a817);
     margin-top: 2px;
 }
 
 .vectfox-rr-summary {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
     flex-wrap: wrap;
     gap: 8px;
     font-size: 0.9em;
 }
 
-.vectfox-rr-hint {
-    opacity: 0.7;
+.vectfox-rr-stats-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.vectfox-rr-stat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 0.8em;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #1e1e24) 80%, transparent);
+}
+
+.vectfox-rr-stat-clean i {
+    color: var(--vectfox-success, #4caf50);
+}
+
+.vectfox-rr-stat-merged i {
+    color: var(--vectfox-primary, #5b8def);
+}
+
+.vectfox-rr-stat-skipped i {
+    color: var(--grey70, #aaa);
+}
+
+.vectfox-rr-stat-warn {
+    border-color: color-mix(in srgb, var(--vectfox-warning, #e6a817) 50%, transparent);
+    background: color-mix(in srgb, var(--vectfox-warning, #e6a817) 12%, transparent);
+}
+
+.vectfox-rr-stat-warn i {
+    color: var(--vectfox-warning, #e6a817);
+}
+
+.vectfox-rr-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.vectfox-rr-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.vectfox-rr-pill {
+    padding: 6px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
+    color: var(--SmartThemeBodyColor, inherit);
+    font-size: 0.82em;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.vectfox-rr-pill.active {
+    background: color-mix(in srgb, var(--vectfox-primary, #5b8def) 22%, transparent);
+    border-color: var(--vectfox-primary, #5b8def);
+    font-weight: 600;
+}
+
+.vectfox-rr-search {
+    flex: 1;
+    min-width: 220px;
+    max-width: 380px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
+    color: var(--SmartThemeBodyColor, inherit);
     font-size: 0.85em;
 }
 
-.vectfox-rr-columns {
-    flex: 1;
-    display: grid;
-    grid-template-columns: minmax(220px, 1fr) minmax(320px, 2fr);
-    gap: 16px;
-    min-height: 0;
-}
-
-.vectfox-rr-source-panel {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    border: 1px solid var(--SmartThemeBorderColor);
+.vectfox-rr-source-drawer {
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
     border-radius: 10px;
     overflow: hidden;
+    max-height: 260px;
+    display: flex;
+    flex-direction: column;
 }
 
 .vectfox-rr-panel-title {
     padding: 8px 12px;
     font-weight: 600;
     font-size: 0.85em;
-    border-bottom: 1px solid var(--SmartThemeBorderColor);
-    background: color-mix(in srgb, var(--vectfox-primary) 8%, transparent);
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    background: color-mix(in srgb, var(--vectfox-primary, #5b8def) 8%, transparent);
 }
 
 .vectfox-rr-source-text {
@@ -99,23 +166,56 @@
     flex-direction: column;
     gap: 10px;
     overflow-y: auto;
-    min-height: 0;
+    min-height: 120px;
     padding-right: 4px;
 }
 
+.vectfox-rr-clean-banner {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+    padding: 18px 20px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--vectfox-success, #4caf50) 45%, transparent);
+    background: color-mix(in srgb, var(--vectfox-success, #4caf50) 10%, transparent);
+}
+
+.vectfox-rr-clean-banner i {
+    font-size: 1.8em;
+    color: var(--vectfox-success, #4caf50);
+    margin-top: 2px;
+}
+
+.vectfox-rr-clean-banner h4 {
+    margin: 0 0 6px 0;
+}
+
+.vectfox-rr-clean-banner p {
+    margin: 4px 0;
+    font-size: 0.9em;
+    opacity: 0.9;
+}
+
+.vectfox-rr-empty {
+    padding: 24px;
+    text-align: center;
+    opacity: 0.7;
+    font-size: 0.9em;
+}
+
 .vectfox-rr-card {
-    border: 1px solid var(--SmartThemeBorderColor);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
     border-radius: 10px;
     padding: 12px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 90%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #1e1e24) 90%, transparent);
 }
 
 .vectfox-rr-card-dirty {
-    border-color: color-mix(in srgb, var(--vectfox-primary) 60%, var(--SmartThemeBorderColor));
+    border-color: color-mix(in srgb, var(--vectfox-primary, #5b8def) 60%, var(--SmartThemeBorderColor, #444));
 }
 
 .vectfox-rr-card-flagged {
-    border-color: color-mix(in srgb, var(--vectfox-warning) 55%, var(--SmartThemeBorderColor));
+    border-color: color-mix(in srgb, var(--vectfox-warning, #e6a817) 65%, var(--SmartThemeBorderColor, #444));
 }
 
 .vectfox-rr-card-header {
@@ -129,11 +229,44 @@
 .vectfox-rr-entry-type {
     padding: 4px 8px;
     border-radius: 6px;
-    border: 1px solid var(--SmartThemeBorderColor);
-    background: var(--SmartThemeBlurTintColor);
-    color: var(--SmartThemeBodyColor);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+    background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
+    color: var(--SmartThemeBodyColor, inherit);
     font-size: 0.8em;
     text-transform: capitalize;
+}
+
+.vectfox-rr-conflict-badge {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--vectfox-danger, #e5534b) 16%, transparent);
+    border: 1px solid color-mix(in srgb, var(--vectfox-danger, #e5534b) 45%, transparent);
+    font-size: 0.82em;
+    line-height: 1.4;
+}
+
+.vectfox-rr-conflict-badge i {
+    color: var(--vectfox-danger, #e5534b);
+    margin-top: 2px;
+}
+
+.vectfox-rr-merged-badge {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 10px;
+    margin-bottom: 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--vectfox-primary, #5b8def) 12%, transparent);
+    font-size: 0.8em;
+}
+
+.vectfox-rr-merged-badge i {
+    color: var(--vectfox-primary, #5b8def);
 }
 
 .vectfox-rr-hallucination-warning {
@@ -143,19 +276,16 @@
     padding: 6px 10px;
     margin-bottom: 8px;
     border-radius: 6px;
-    background: color-mix(in srgb, var(--vectfox-warning) 15%, transparent);
+    background: color-mix(in srgb, var(--vectfox-warning, #e6a817) 15%, transparent);
     font-size: 0.8em;
     line-height: 1.4;
 }
 
 .vectfox-rr-hallucination-warning i {
-    color: var(--vectfox-warning);
+    color: var(--vectfox-warning, #e6a817);
     margin-top: 1px;
 }
 
-/* Deliberately softer/neutral than .vectfox-rr-hallucination-warning above —
-   keywords are allowed to be inferred/thematic, so this is advisory, not a
-   hallucination alarm. Never pairs with .vectfox-rr-card-flagged. */
 .vectfox-rr-keyword-advisory {
     display: flex;
     gap: 8px;
@@ -163,14 +293,14 @@
     padding: 6px 10px;
     margin-bottom: 8px;
     border-radius: 6px;
-    background: color-mix(in srgb, var(--vectfox-primary) 10%, transparent);
+    background: color-mix(in srgb, var(--vectfox-primary, #5b8def) 10%, transparent);
     font-size: 0.8em;
     line-height: 1.4;
     opacity: 0.85;
 }
 
 .vectfox-rr-keyword-advisory i {
-    color: var(--vectfox-primary);
+    color: var(--vectfox-primary, #5b8def);
     margin-top: 1px;
 }
 
@@ -188,20 +318,21 @@
     padding-top: 6px;
 }
 
-.vectfox-rr-field-row-body {
-    grid-template-columns: 100px 1fr;
-}
-
 input.vectfox-rr-field,
 textarea.vectfox-rr-field {
     width: 100%;
     padding: 6px 8px;
-    border: 1px solid var(--SmartThemeBorderColor);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
     border-radius: 6px;
-    background: var(--SmartThemeBlurTintColor);
-    color: var(--SmartThemeBodyColor);
+    background: var(--SmartThemeBlurTintColor, rgba(0, 0, 0, 0.25));
+    color: var(--SmartThemeBodyColor, inherit);
     font-size: 0.85em;
     resize: vertical;
+}
+
+.vectfox-rr-load-more {
+    align-self: center;
+    margin: 6px 0;
 }
 
 .vectfox-rr-footer {
@@ -209,16 +340,6 @@ textarea.vectfox-rr-field {
     justify-content: flex-end;
     gap: 10px;
     padding: 14px 20px;
-    border-top: 1px solid var(--SmartThemeBorderColor);
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
     flex-wrap: wrap;
-}
-
-@media (max-width: 768px) {
-    .vectfox-rr-columns {
-        grid-template-columns: 1fr;
-    }
-
-    .vectfox-rr-source-panel {
-        max-height: 200px;
-    }
 }

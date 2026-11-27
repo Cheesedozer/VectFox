@@ -322,6 +322,8 @@ const defaultSettings = {
     reformat_reasoning_effort: '',      // '' = model default | 'low' | 'medium' | 'high'
     reformat_single_pass_timeout_ms: 600000,
     reformat_custom_prompt: '',
+    reformat_dedup_enabled: true,        // Vector-gated LLM dedup (Option D) after extraction
+    reformat_auto_accept_clean: false,   // Opt-in hands-off accept when 0 warnings/conflicts/failed batches
 
     // ─── Hidden / Power-User ────────────────────────────────────────────
     // SUPERADMIN MODE — no GUI toggle. Set to true by hand-editing settings.json
