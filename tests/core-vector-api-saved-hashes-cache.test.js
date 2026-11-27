@@ -1,13 +1,15 @@
 /**
  * Unit tests for core/core-vector-api.js's getSavedHashes(..., includeMetadata=true)
- * cache — see the module-level `_savedHashesMetaCache` docstring.
+ * cache and single-call listChunks routing.
  *
- * Uncached, this call fetches the ENTIRE collection twice (backend.getSavedHashes
- * for hashes + a direct /chunks/list POST for metadata) on every retrieval that
- * surfaces a summary/force-linked chunk. These tests cover: cache hit avoids both
- * fetches, concurrent calls dedupe to one in-flight fetch, the plain-hashes path
- * stays uncached (insert dedup needs freshness), and every write path
- * (insert/delete/purge/purgeAll/updateChunkText/updateChunkMetadata) invalidates.
+ * Verifies:
+ *  - single backend.listChunks call (no redundant double fetch)
+ *  - registry-key prefixes ("qdrant:vf_...") are stripped and routed to the collection's backend
+ *  - item.text and item.hash are preserved onto metadata (required by split-entry rejoin)
+ *  - cache hit avoids network calls; concurrent calls dedupe to one in-flight fetch
+ *  - hashes-only fallback when listChunks fails is NOT cached
+ *  - includeMetadata=false stays uncached
+ *  - every write path invalidates the collection's cache
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -26,10 +28,23 @@ vi.mock('../core/providers.js', () => ({
 }));
 
 const savedHashesSpy = vi.fn(async () => [1, 2, 3]);
+const listChunksSpy = vi.fn(async () => ({
+    items: [
+        { hash: 1, text: 'text A', metadata: { name: 'A' } },
+        { hash: 2, text: 'text B', metadata: { name: 'B' } },
+        { hash: 3, text: 'text C', metadata: { name: 'C' } },
+    ],
+}));
+const qdrantListChunksSpy = vi.fn(async () => ({
+    items: [
+        { hash: 101, text: 'Qdrant Part 1', metadata: { name: 'Entry', subChunkIndex: 0, subChunkTotal: 2 } },
+    ],
+}));
 
 vi.mock('../backends/backend-manager.js', () => ({
     getBackend: vi.fn(async () => ({
         getSavedHashes: savedHashesSpy,
+        listChunks: listChunksSpy,
         insertVectorItems: vi.fn(async () => {}),
         deleteVectorItems: vi.fn(async () => {}),
         purgeVectorIndex: vi.fn(async () => {}),
@@ -37,7 +52,11 @@ vi.mock('../backends/backend-manager.js', () => ({
         updateChunkText: vi.fn(async () => ({ ok: true })),
         updateChunkMetadata: vi.fn(async () => ({ ok: true })),
     })),
-    getBackendForCollection: vi.fn(async () => ({})),
+    getBackendForCollection: vi.fn(async (backendName) => (
+        backendName === 'qdrant'
+            ? { listChunks: qdrantListChunksSpy, getSavedHashes: savedHashesSpy }
+            : { listChunks: listChunksSpy, getSavedHashes: savedHashesSpy }
+    )),
     invalidateBackendHealth: vi.fn(),
     recordQuery: vi.fn(),
     recordInsert: vi.fn(),
@@ -60,99 +79,103 @@ import {
     clearSavedHashesMetaCache,
 } from '../core/core-vector-api.js';
 
-function mockChunksListResponse(metadataItems) {
-    return {
-        ok: true,
-        json: async () => ({ success: true, items: metadataItems.map(m => ({ metadata: m })) }),
-    };
-}
-
 const settings = { vector_backend: 'standard', source: 'transformers' };
 
 beforeEach(() => {
     vi.clearAllMocks();
     clearSavedHashesMetaCache();
-    savedHashesSpy.mockClear();
     savedHashesSpy.mockImplementation(async () => [1, 2, 3]);
+    listChunksSpy.mockImplementation(async () => ({
+        items: [
+            { hash: 1, text: 'text A', metadata: { name: 'A' } },
+            { hash: 2, text: 'text B', metadata: { name: 'B' } },
+            { hash: 3, text: 'text C', metadata: { name: 'C' } },
+        ],
+    }));
+    qdrantListChunksSpy.mockImplementation(async () => ({
+        items: [
+            { hash: 101, text: 'Qdrant Part 1', metadata: { name: 'Entry', subChunkIndex: 0, subChunkTotal: 2 } },
+        ],
+    }));
     globalThis.toastr = { success: vi.fn(), error: vi.fn() };
 });
 
-/** Flushes pending microtasks (getBackend/backend.getSavedHashes awaits) without racing real timers. */
 function flushMicrotasks() {
     return new Promise(resolve => setTimeout(resolve, 0));
 }
 
-describe('getSavedHashes(..., includeMetadata=true) — caching', () => {
-    it('fetches once, then serves subsequent calls from cache without hitting the network again', async () => {
-        const fetchMock = vi.fn(async () => mockChunksListResponse([{ name: 'A' }, { name: 'B' }, { name: 'C' }]));
-        vi.stubGlobal('fetch', fetchMock);
-
+describe('getSavedHashes(..., includeMetadata=true) — caching & routing', () => {
+    it('fetches once via backend.listChunks, preserves text+hash, and serves subsequent calls from cache', async () => {
         const first = await getSavedHashes('col1', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(savedHashesSpy).toHaveBeenCalledTimes(1);
-        expect(first).toEqual({ hashes: [1, 2, 3], metadata: [{ name: 'A' }, { name: 'B' }, { name: 'C' }] });
+        expect(listChunksSpy).toHaveBeenCalledTimes(1);
+        expect(savedHashesSpy).not.toHaveBeenCalled();
+        expect(first).toEqual({
+            hashes: [1, 2, 3],
+            metadata: [
+                { name: 'A', hash: 1, text: 'text A' },
+                { name: 'B', hash: 2, text: 'text B' },
+                { name: 'C', hash: 3, text: 'text C' },
+            ],
+        });
 
         const second = await getSavedHashes('col1', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1); // no new network call
-        expect(savedHashesSpy).toHaveBeenCalledTimes(1); // no new backend call either
-        expect(second).toBe(first); // same cached object
+        expect(listChunksSpy).toHaveBeenCalledTimes(1);
+        expect(second).toBe(first);
+    });
 
-        vi.unstubAllGlobals();
+    it('strips registry-key prefix and routes to the collection backend (fixes Qdrant split-entry rejoin)', async () => {
+        const result = await getSavedHashes('qdrant:vf_document_qdrant_user_lore_123', settings, true);
+        expect(qdrantListChunksSpy).toHaveBeenCalledTimes(1);
+        expect(qdrantListChunksSpy).toHaveBeenCalledWith(
+            'vf_document_qdrant_user_lore_123',
+            settings,
+            expect.objectContaining({ limit: 10000 }),
+        );
+        expect(result.hashes).toEqual([101]);
+        expect(result.metadata[0]).toMatchObject({
+            name: 'Entry',
+            hash: 101,
+            text: 'Qdrant Part 1',
+            subChunkIndex: 0,
+            subChunkTotal: 2,
+        });
     });
 
     it('dedupes concurrent calls into a single in-flight fetch', async () => {
-        let resolveFetch;
-        const fetchMock = vi.fn(() => new Promise(resolve => { resolveFetch = resolve; }));
-        vi.stubGlobal('fetch', fetchMock);
+        let resolveList;
+        listChunksSpy.mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve; }));
 
         const p1 = getSavedHashes('col1', settings, true);
         const p2 = getSavedHashes('col1', settings, true);
 
-        // getSavedHashes has no `await` of its own before registering the
-        // in-flight promise, so p2 already joined it synchronously — but the
-        // underlying fetch is still a few microtask hops away (getBackend,
-        // then backend.getSavedHashes both await first). Flush those before
-        // asserting call counts.
         await flushMicrotasks();
-        expect(fetchMock).toHaveBeenCalledTimes(1); // second call joined the in-flight promise
-        expect(savedHashesSpy).toHaveBeenCalledTimes(1);
+        expect(listChunksSpy).toHaveBeenCalledTimes(1);
 
-        resolveFetch(mockChunksListResponse([{ name: 'X' }]));
+        resolveList({ items: [{ hash: 9, text: 'X text', metadata: { name: 'X' } }] });
         const [r1, r2] = await Promise.all([p1, p2]);
         expect(r1).toBe(r2);
-
-        vi.unstubAllGlobals();
     });
 
     it('keeps separate cache entries per collection', async () => {
-        const fetchMock = vi.fn(async () => mockChunksListResponse([{ name: 'only-entry' }]));
-        vi.stubGlobal('fetch', fetchMock);
+        await getSavedHashes('col1', settings, true);
+        await getSavedHashes('col2', settings, true);
+        expect(listChunksSpy).toHaveBeenCalledTimes(2);
 
         await getSavedHashes('col1', settings, true);
         await getSavedHashes('col2', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(2); // distinct collections, both fetched
-
-        await getSavedHashes('col1', settings, true);
-        await getSavedHashes('col2', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(2); // both now warm
-
-        vi.unstubAllGlobals();
+        expect(listChunksSpy).toHaveBeenCalledTimes(2);
     });
 
-    it('does not cache the hashes-only fallback when the metadata plugin call fails', async () => {
-        const fetchMock = vi.fn(async () => ({ ok: false, status: 500 }));
-        vi.stubGlobal('fetch', fetchMock);
+    it('does not cache the hashes-only fallback when listChunks fails', async () => {
+        listChunksSpy.mockRejectedValueOnce(new Error('plugin unavailable'));
 
         const first = await getSavedHashes('col1', settings, true);
-        expect(first).toEqual([1, 2, 3]); // fallback: plain hashes array
+        expect(first).toEqual([1, 2, 3]);
+        expect(savedHashesSpy).toHaveBeenCalledTimes(1);
 
-        // A later successful call must NOT be poisoned by the failed one —
-        // it should attempt the fetch again, not return the stale fallback.
-        fetchMock.mockImplementationOnce(async () => mockChunksListResponse([{ name: 'A' }]));
+        listChunksSpy.mockResolvedValueOnce({ items: [{ hash: 1, text: 'A text', metadata: { name: 'A' } }] });
         const second = await getSavedHashes('col1', settings, true);
-        expect(second).toEqual({ hashes: [1, 2, 3], metadata: [{ name: 'A' }] });
-
-        vi.unstubAllGlobals();
+        expect(second).toEqual({ hashes: [1], metadata: [{ name: 'A', hash: 1, text: 'A text' }] });
     });
 
     it('the includeMetadata=false path is never cached — always calls the backend fresh', async () => {
@@ -161,112 +184,100 @@ describe('getSavedHashes(..., includeMetadata=true) — caching', () => {
         const first = await getSavedHashes('col1', settings, false);
         const second = await getSavedHashes('col1', settings, false);
         expect(first).toEqual([1]);
-        expect(second).toEqual([1, 2]); // reflects the second (fresh) backend call, not a cached value
+        expect(second).toEqual([1, 2]);
         expect(savedHashesSpy).toHaveBeenCalledTimes(2);
     });
 });
 
 describe('getSavedHashes(..., true) cache — invalidation on writes', () => {
     async function warmCache(collectionId = 'col1') {
-        const fetchMock = vi.fn(async () => mockChunksListResponse([{ name: 'A' }]));
-        vi.stubGlobal('fetch', fetchMock);
         await getSavedHashes(collectionId, settings, true);
-        vi.unstubAllGlobals();
-        return fetchMock;
     }
 
     it('insertVectorItems invalidates the collection\'s cache', async () => {
         await warmCache('col1');
-        savedHashesSpy.mockClear();
+        listChunksSpy.mockClear();
 
         await insertVectorItems('col1', [{ hash: 1, text: 'x' }], settings);
 
-        const fetchMock = vi.fn(async () => mockChunksListResponse([{ name: 'A' }, { name: 'B' }]));
-        vi.stubGlobal('fetch', fetchMock);
+        listChunksSpy.mockResolvedValueOnce({
+            items: [
+                { hash: 1, text: 'A', metadata: { name: 'A' } },
+                { hash: 2, text: 'B', metadata: { name: 'B' } },
+            ],
+        });
         const result = await getSavedHashes('col1', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1); // refetched, not served stale
-        expect(savedHashesSpy).toHaveBeenCalledTimes(1);
+        expect(listChunksSpy).toHaveBeenCalledTimes(1);
         expect(result.metadata).toHaveLength(2);
-        vi.unstubAllGlobals();
     });
 
     it('deleteVectorItems invalidates the collection\'s cache', async () => {
         await warmCache('col1');
+        listChunksSpy.mockClear();
 
         await deleteVectorItems('col1', [1], settings);
 
-        const fetchMock = vi.fn(async () => mockChunksListResponse([]));
-        vi.stubGlobal('fetch', fetchMock);
+        listChunksSpy.mockResolvedValueOnce({ items: [] });
         await getSavedHashes('col1', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        vi.unstubAllGlobals();
+        expect(listChunksSpy).toHaveBeenCalledTimes(1);
     });
 
     it('purgeVectorIndex invalidates the collection\'s cache', async () => {
         await warmCache('col1');
+        listChunksSpy.mockClear();
 
         await purgeVectorIndex('col1', settings);
 
-        const fetchMock = vi.fn(async () => mockChunksListResponse([]));
-        vi.stubGlobal('fetch', fetchMock);
+        listChunksSpy.mockResolvedValueOnce({ items: [] });
         await getSavedHashes('col1', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        vi.unstubAllGlobals();
+        expect(listChunksSpy).toHaveBeenCalledTimes(1);
     });
 
     it('purgeAllVectorIndexes invalidates every collection\'s cache', async () => {
         await warmCache('col1');
         await warmCache('col2');
+        listChunksSpy.mockClear();
 
         await purgeAllVectorIndexes(settings);
 
-        const fetchMock = vi.fn(async () => mockChunksListResponse([]));
-        vi.stubGlobal('fetch', fetchMock);
+        listChunksSpy.mockResolvedValue({ items: [] });
         await getSavedHashes('col1', settings, true);
         await getSavedHashes('col2', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(2); // both refetched
-        vi.unstubAllGlobals();
+        expect(listChunksSpy).toHaveBeenCalledTimes(2);
     });
 
     it('updateChunkText invalidates the collection\'s cache', async () => {
         await warmCache('col1');
+        listChunksSpy.mockClear();
 
         await updateChunkText('col1', 1, 'new text', settings);
 
-        const fetchMock = vi.fn(async () => mockChunksListResponse([{ name: 'edited' }]));
-        vi.stubGlobal('fetch', fetchMock);
+        listChunksSpy.mockResolvedValueOnce({ items: [{ hash: 1, text: 'new text', metadata: { name: 'edited' } }] });
         const result = await getSavedHashes('col1', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(result.metadata).toEqual([{ name: 'edited' }]);
-        vi.unstubAllGlobals();
+        expect(listChunksSpy).toHaveBeenCalledTimes(1);
+        expect(result.metadata).toEqual([{ name: 'edited', hash: 1, text: 'new text' }]);
     });
 
     it('updateChunkMetadata invalidates the collection\'s cache', async () => {
         await warmCache('col1');
+        listChunksSpy.mockClear();
 
         await updateChunkMetadata('col1', 1, { enabled: false }, settings);
 
-        const fetchMock = vi.fn(async () => mockChunksListResponse([{ name: 'edited-meta' }]));
-        vi.stubGlobal('fetch', fetchMock);
+        listChunksSpy.mockResolvedValueOnce({ items: [{ hash: 1, text: 't', metadata: { name: 'edited-meta' } }] });
         const result = await getSavedHashes('col1', settings, true);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(result.metadata).toEqual([{ name: 'edited-meta' }]);
-        vi.unstubAllGlobals();
+        expect(listChunksSpy).toHaveBeenCalledTimes(1);
+        expect(result.metadata).toEqual([{ name: 'edited-meta', hash: 1, text: 't' }]);
     });
 
     it('a write to one collection does not invalidate another collection\'s cache', async () => {
         await warmCache('col1');
         await warmCache('col2');
-        savedHashesSpy.mockClear();
+        listChunksSpy.mockClear();
 
         await insertVectorItems('col1', [{ hash: 1, text: 'x' }], settings);
 
-        // col2 must still be served from cache — no new fetch/backend call
-        const fetchMock = vi.fn();
-        vi.stubGlobal('fetch', fetchMock);
         await getSavedHashes('col2', settings, true);
-        expect(fetchMock).not.toHaveBeenCalled();
-        expect(savedHashesSpy).not.toHaveBeenCalled();
-        vi.unstubAllGlobals();
+        expect(listChunksSpy).not.toHaveBeenCalled();
     });
 });

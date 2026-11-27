@@ -99,7 +99,8 @@ import {
     RETRY_MAX_ATTEMPTS,
     RETRY_INITIAL_DELAY_MS,
     RETRY_MAX_DELAY_MS,
-    RETRY_BACKOFF_MULTIPLIER
+    RETRY_BACKOFF_MULTIPLIER,
+    VECTOR_LIST_LIMIT
 } from './constants.js';
 
 /**
@@ -391,38 +392,40 @@ export async function getSavedHashes(collectionId, settings, includeMetadata = f
  * dedupe concurrent calls and skip this entirely on a warm cache.
  */
 async function _fetchSavedHashesWithMetadata(collectionId, settings) {
-    const backend = await getBackend(settings);
-    const hashes = await backend.getSavedHashes(collectionId, settings);
+    const resolved = resolveBackendForCollection(collectionId);
+    const bareCollectionId = resolved.collectionId;
+    const backend = resolved.backend
+        ? await getBackendForCollection(resolved.backend, settings)
+        : await getBackend(settings);
 
-    try {
-        const backendName = settings.vector_backend || 'standard';
-        const response = await fetch('/api/plugins/similharity/chunks/list', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                backend: getRegistryBackend(backendName),
-                collectionId: collectionId,
-                source: settings.source || 'transformers',
-                model: getModelFromSettings(settings),
-                limit: 10000
-            })
-        });
-
-        if (response.ok) {
-            const data = await response.json();
-            if (data.success && data.items) {
-                return {
-                    hashes: hashes,
-                    metadata: data.items.map(item => item.metadata || item)
-                };
+    if (typeof backend?.listChunks === 'function') {
+        try {
+            const data = await backend.listChunks(bareCollectionId, settings, { limit: VECTOR_LIST_LIMIT });
+            if (Array.isArray(data?.items)) {
+                const hashes = [];
+                const metadata = [];
+                for (const item of data.items) {
+                    const hash = item?.hash;
+                    hashes.push(hash);
+                    const baseMeta = (item?.metadata && typeof item.metadata === 'object') ? item.metadata : {};
+                    const text = typeof item?.text === 'string'
+                        ? item.text
+                        : (typeof baseMeta.text === 'string' ? baseMeta.text : undefined);
+                    metadata.push({
+                        ...baseMeta,
+                        ...(hash !== undefined ? { hash } : {}),
+                        ...(text !== undefined ? { text } : {}),
+                    });
+                }
+                return { hashes, metadata };
             }
+        } catch (error) {
+            log.warn('VectFox: Failed to get full metadata from listChunks, falling back to hashes only:', error?.message || error);
         }
-    } catch (error) {
-        log.warn('VectFox: Failed to get full metadata from chunks API, returning hashes only', error);
     }
 
-    // Fallback: return hashes as array (old format)
-    return hashes;
+    // Fallback: return hashes as array (no-plugin / native ST path)
+    return await backend.getSavedHashes(bareCollectionId, settings);
 }
 
 /**
@@ -712,7 +715,7 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
         }
         const queryStart = Date.now();
         try {
-            const result = await hybridSearch(bareCollectionId, effectiveQuery, topK, settings, { filters });
+            const result = await hybridSearch(collectionId, effectiveQuery, topK, settings, { filters });
             const queryLatency = Date.now() - queryStart;
             recordQuery(resolved.backend || settings?.vector_backend || 'standard', queryLatency);
             if (log.enabled('lifecycle')) {

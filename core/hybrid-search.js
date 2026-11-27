@@ -97,6 +97,9 @@ export async function hybridSearch(collectionId, searchText, topK, settings, opt
                 rrfK,
             }, filters);
         } catch (error) {
+            if (error?._alreadyFellBackToVector) {
+                throw error;
+            }
             log.warn(`[HybridSearch] Native hybrid failed, falling back to client-side:`, error.message);
             // Fall through to client-side fusion
         }
