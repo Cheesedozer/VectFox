@@ -43,7 +43,7 @@
  * see VectFox/plans/review-fix.md §H-4 for the threat-model reasoning.
  * ─────────────────────────────────────────────────────────────────────────
  *
- * @version 3.3.5
+ * @version 3.4.0
  */
 
 import path from 'node:path';
@@ -53,7 +53,7 @@ import vectra from 'vectra';
 import qdrantBackend from './qdrant-backend.js';
 
 const pluginName = 'similharity';
-const pluginVersion = '3.3.5';
+const pluginVersion = '3.4.0';
 
 // ─── ST secret_state bridge (server-side API key resolution) ─────────────────
 // The qdrant_api_key migration (2026-05-26) moved the key out of VectFox's
@@ -458,10 +458,15 @@ export async function init(router) {
                         }, { nativeSparse, cjkTokenizerMode });
                     },
 
-                    updateText: async (collectionId, hash, newText, source, model, directories, req, filters = {}) => {
+                    updateText: async (collectionId, hash, newText, source, model, directories, req, filters = {}, sparseVector = null) => {
                         const newVector = await getEmbeddingForSource(source, newText, model, directories, req);
                         const newHash = getStringHash(newText);
-                        await qdrantBackend.updateItem(collectionId, hash, { text: newText, hash: newHash, vector: newVector }, filters);
+                        await qdrantBackend.updateItem(collectionId, hash, {
+                            text: newText,
+                            hash: newHash,
+                            vector: newVector,
+                            ...(sparseVector ? { sparseVector } : {}),
+                        }, filters);
                         return { oldHash: hash, newHash, text: newText };
                     },
 
@@ -569,14 +574,15 @@ export async function init(router) {
      */
     router.post('/get-embedding', async (req, res) => {
         try {
-            const { text, source, model = '' } = req.body;
+            const { text, texts, source, model = '' } = req.body;
+            const inputText = text || (Array.isArray(texts) ? texts[0] : '');
 
-            if (!text || !source) {
+            if (!inputText || !source) {
                 return res.status(400).json({ error: 'text and source are required' });
             }
 
-            const embedding = await getEmbeddingForSource(source, text, model, req.user.directories, req);
-            res.json({ success: true, embedding });
+            const embedding = await getEmbeddingForSource(source, inputText, model, req.user.directories, req);
+            res.json({ success: true, embedding, vector: embedding });
 
         } catch (error) {
             console.error(`[${pluginName}] get-embedding error:`, error);
@@ -1113,7 +1119,8 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                 text,
                 source = 'transformers',
                 model = '',
-                filters = {}
+                filters = {},
+                sparseVector = null,
             } = req.body;
 
             if (!collectionId || !text) {
@@ -1121,7 +1128,7 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
             }
 
             const handler = getBackendHandler(backend);
-            const result = await handler.updateText(collectionId, hash, text, source, model, req.user.directories, req, filters);
+            const result = await handler.updateText(collectionId, hash, text, source, model, req.user.directories, req, filters, sparseVector);
 
             res.json({
                 success: true,
@@ -1294,12 +1301,15 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                 model = '',
                 hybridOptions = {},
                 sparseQueryVector = null,
+                minSimilarity = null,
             } = req.body;
+
+            const hasValidQueryVector = Array.isArray(queryVector) && queryVector.length > 0;
 
             if (!collectionId) {
                 return res.status(400).json({ error: 'collectionId is required' });
             }
-            if (!queryVector && !searchText) {
+            if (!hasValidQueryVector && !searchText) {
                 return res.status(400).json({ error: 'queryVector or searchText is required' });
             }
             if (backend !== 'qdrant') {
@@ -1311,9 +1321,13 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
 
             const mergedOptions = { ...hybridOptions, ...options };
             const debug = !!mergedOptions.eventbaseDebug;
+            const rawMinSim = typeof minSimilarity === 'number'
+                ? minSimilarity
+                : (typeof mergedOptions.minSimilarity === 'number' ? mergedOptions.minSimilarity : 0);
+            const effectiveMinSimilarity = rawMinSim > 0 && rawMinSim <= 1 ? rawMinSim : 0;
 
-            // Generate embedding if searchText provided.
-            let vector = queryVector;
+            // Use pre-computed queryVector if provided; otherwise embed searchText.
+            let vector = hasValidQueryVector ? queryVector : null;
             let embedMs = null;
             if (!vector && searchText) {
                 const tEmbed = Date.now();
@@ -1330,19 +1344,22 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                 {
                     fusion: 'rrf',
                     prefetchLimit: mergedOptions.prefetchLimit,
+                    minSimilarity: effectiveMinSimilarity,
                     eventbaseDebug: debug,
                     debugQuery: debug ? searchText : undefined,
                 },
                 filters,
             );
             const queryMs = Date.now() - tQuery;
-            if (debug) console.log(`[similharity query] chunks/hybrid-query: qdrant query took ${queryMs}ms, results=${results.length}`);
+            const cosineFloorApplied = effectiveMinSimilarity > 0;
+            if (debug) console.log(`[similharity query] chunks/hybrid-query: qdrant query took ${queryMs}ms, results=${results.length}, minSimilarity=${effectiveMinSimilarity || '(off)'}`);
 
             return res.json({
                 success: true,
                 backend: 'qdrant',
                 collectionId,
                 count: results.length,
+                cosineFloorApplied,
                 results: results.map(r => ({
                     hash: r.hash,
                     text: r.text,
@@ -1350,6 +1367,7 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                     metadata: r.metadata,
                     nativeSparse: true,
                     fusionMethod: r.fusionMethod,
+                    cosineFloorApplied: Boolean(r.cosineFloorApplied ?? cosineFloorApplied),
                 })),
                 // See chunks/query — lets the extension blame the embedding provider, not Qdrant.
                 timings: { embedMs, queryMs },
@@ -1392,10 +1410,12 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                 rerankParams = null,
             } = req.body;
 
+            const hasValidQueryVector = Array.isArray(queryVector) && queryVector.length > 0;
+
             if (!collectionId) {
                 return res.status(400).json({ error: 'collectionId is required' });
             }
-            if (!queryVector && !searchText) {
+            if (!hasValidQueryVector && !searchText) {
                 return res.status(400).json({ error: 'queryVector or searchText is required' });
             }
             if (backend !== 'qdrant') {
@@ -1416,8 +1436,8 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
             const mergedOptions = { ...hybridOptions, ...options };
             const debug = !!mergedOptions.eventbaseDebug;
 
-            // Generate dense embedding if searchText provided.
-            let vector = queryVector;
+            // Use pre-computed queryVector if provided; otherwise embed searchText.
+            let vector = hasValidQueryVector ? queryVector : null;
             let embedMs = null;
             if (!vector && searchText) {
                 const tEmbed = Date.now();
@@ -1440,6 +1460,9 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                 filters,
             );
             const queryMs = Date.now() - tQuery;
+            const cosineFloorApplied = typeof rerankParams.minSimilarity === 'number'
+                && rerankParams.minSimilarity > 0
+                && rerankParams.minSimilarity <= 1;
             if (debug) console.log(`[similharity query] chunks/hybrid-query-rerank: qdrant query took ${queryMs}ms, results=${results.length}`);
 
             return res.json({
@@ -1448,6 +1471,7 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                 collectionId,
                 count: results.length,
                 rerankApplied: true,
+                cosineFloorApplied,
                 results: results.map(r => ({
                     hash: r.hash,
                     text: r.text,
@@ -1457,6 +1481,7 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                     nativeSparse: true,
                     rerankApplied: true,
                     fusionMethod: r.fusionMethod,
+                    cosineFloorApplied: Boolean(r.cosineFloorApplied ?? cosineFloorApplied),
                 })),
                 // See chunks/query — lets the extension blame the embedding provider, not Qdrant.
                 timings: { embedMs, queryMs },
