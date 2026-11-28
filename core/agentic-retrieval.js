@@ -33,6 +33,31 @@ import { log } from './log.js';
 const _now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const _ms = (start) => Math.round(_now() - start);
 
+const _RECALL_CUE_REGEX = /[?？]|(\b(remember|recall|forgot|why|who|what|when|where|how|last\s+time|before|earlier|previously|back\s+when|used\s+to|happened|promised|told|said)\b)|(記得|记得|以前|之前|上次|當時|当时|為什麼|为什么|怎麼|怎么|誰|谁|哪裡|哪里|覚えて|なぜ|どうして|いつ|どこ|誰|기억|왜|언제|어디|누가)/i;
+
+/**
+ * Decides whether to invoke the Agent Mode planner LLM on this turn.
+ * Skips the LLM call (0 ms delay, $0 cost) when the user's message is a short
+ * reaction/emote (< 25 chars), contains no question or recall cue, and
+ * pre-search already surfaced >= 3 candidates.
+ *
+ * @param {{ keywordQuery?: string, preSearchEvents?: object[], settings?: object }} input
+ * @returns {{ invoke: boolean, reason: string }}
+ */
+export function shouldInvokePlanner({ keywordQuery = '', preSearchEvents = [], settings = {} } = {}) {
+    if (settings?.agentic_gate_enabled === false) {
+        return { invoke: true, reason: 'gate_disabled' };
+    }
+    const trimmed = String(keywordQuery || '').trim();
+    const hasRecallCue = _RECALL_CUE_REGEX.test(trimmed);
+    const strongPreSearchCount = Array.isArray(preSearchEvents) ? preSearchEvents.length : 0;
+
+    if (trimmed.length < 25 && !hasRecallCue && strongPreSearchCount >= 3) {
+        return { invoke: false, reason: 'short_turn_strong_presearch' };
+    }
+    return { invoke: true, reason: hasRecallCue ? 'recall_cue' : 'passed_gate' };
+}
+
 // ============================================================================
 // Public API
 // ============================================================================
@@ -48,7 +73,7 @@ const _ms = (start) => Math.round(_now() - start);
  *
  * @param {object} params - Same shape as retrieveEvents params; this function
  *        runs the pre-search itself before the planner sees the candidates.
- * @returns {Promise<{events: object[], debug: object}>}
+ * @returns {Promise<{events: object[], extraChunks?: object[], debug: object}>}
  */
 export async function retrieveEventsWithAgent(params) {
     const { settings } = params;
@@ -70,13 +95,35 @@ export async function retrieveEventsWithAgent(params) {
     }
 
     // STAGE 3 — gather context for planner and call LLM.
-    const { liveCollectionIds, archiveCollectionIds = [], keywordQuery, searchText, additionalCandidates } = params;
+    const { liveCollectionIds, archiveCollectionIds = [], activeChunkCollections = [], keywordQuery, searchText, additionalCandidates } = params;
     const llmCfg = _resolveAgenticLLMConfig(settings);
     if (!llmCfg.ok) {
         if (agenticDebug) {
             log.warn(`[VectFox-Agentic] mode=SKIPPED reason=${llmCfg.reason}`);
         }
         return preSearch;
+    }
+
+    // Confidence / turn gate — skip planner on short trivial turns when pre-search already has strong hits.
+    const gate = shouldInvokePlanner({
+        keywordQuery,
+        preSearchEvents: preSearch.events,
+        settings,
+    });
+    if (!gate.invoke) {
+        if (agenticDebug) {
+            log.domain('agent', `[VectFox-Agentic] mode=GATED_SKIP reason=${gate.reason} len=${String(keywordQuery || '').trim().length} preSearch=${preSearch.events?.length || 0}`);
+        }
+        return {
+            ...preSearch,
+            extraChunks: [],
+            debug: {
+                ...(preSearch.debug || {}),
+                agenticMode: false,
+                agenticGateSkipped: true,
+                agenticGateReason: gate.reason,
+            },
+        };
     }
 
     if (agenticDebug) {

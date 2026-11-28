@@ -50,6 +50,7 @@ vi.mock('../core/model-config-notifier.js', () => ({
 
 import {
     retrieveEventsWithAgent,
+    shouldInvokePlanner,
     _resolveAgenticLLMConfig,
     _validatePlannerFilters,
 } from '../core/agentic-retrieval.js';
@@ -769,3 +770,69 @@ describe('merge back through retrieveEvents', () => {
         expect(globalThis.fetch).not.toHaveBeenCalled();
     });
 });
+
+// ---------------------------------------------------------------------------
+// Step 5.1 — Confidence / turn gate & queries: [] escape
+// ---------------------------------------------------------------------------
+
+describe('shouldInvokePlanner (Step 5.1 turn gate)', () => {
+    const threeHits = [
+        { event_id: 'e1', _finalScore: 0.85 },
+        { event_id: 'e2', _finalScore: 0.78 },
+        { event_id: 'e3', _finalScore: 0.72 },
+    ];
+
+    it('skips planner on short non-question turns when pre-search already has >= 3 hits', () => {
+        const res = shouldInvokePlanner({
+            keywordQuery: '*nods slowly.*',
+            preSearchEvents: threeHits,
+            settings: { agentic_gate_enabled: true },
+        });
+        expect(res.invoke).toBe(false);
+        expect(res.reason).toBe('short_turn_strong_presearch');
+    });
+
+    it('invokes planner on short turns when they contain a question or recall cue (EN & CJK)', () => {
+        expect(shouldInvokePlanner({ keywordQuery: 'Why?', preSearchEvents: threeHits }).invoke).toBe(true);
+        expect(shouldInvokePlanner({ keywordQuery: 'Remember him?', preSearchEvents: threeHits }).invoke).toBe(true);
+        expect(shouldInvokePlanner({ keywordQuery: '你記得嗎', preSearchEvents: threeHits }).invoke).toBe(true);
+        expect(shouldInvokePlanner({ keywordQuery: 'なぜ？', preSearchEvents: threeHits }).invoke).toBe(true);
+    });
+
+    it('invokes planner when pre-search returned fewer than 3 candidates', () => {
+        expect(shouldInvokePlanner({
+            keywordQuery: '*shrugs.*',
+            preSearchEvents: [{ event_id: 'e1' }],
+        }).invoke).toBe(true);
+    });
+
+    it('invokes planner unconditionally when agentic_gate_enabled is false', () => {
+        expect(shouldInvokePlanner({
+            keywordQuery: '*nods.*',
+            preSearchEvents: threeHits,
+            settings: { agentic_gate_enabled: false },
+        })).toEqual({ invoke: true, reason: 'gate_disabled' });
+    });
+
+    it('retrieveEventsWithAgent skips the LLM call on gated turns and returns preSearch cleanly', async () => {
+        retrieveEvents.mockResolvedValueOnce(preSearchResult(threeHits));
+        const res = await retrieveEventsWithAgent(params({
+            keywordQuery: '*smiles and nods.*',
+        }));
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+        expect(res.events).toEqual(threeHits);
+        expect(res.debug.agenticGateSkipped).toBe(true);
+    });
+
+    it('returns preSearch cleanly when planner explicitly emits queries: []', async () => {
+        retrieveEvents.mockResolvedValueOnce(preSearchResult(threeHits));
+        globalThis.fetch.mockResolvedValue(plannerReply({ queries: [], rationale: 'Pre-search already covers it.' }));
+        const res = await retrieveEventsWithAgent(params({
+            keywordQuery: 'Tell me about the whole treaty signing back in winter',
+        }));
+        expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+        expect(queryCollection).not.toHaveBeenCalled();
+        expect(res.events).toEqual(threeHits);
+    });
+});
+

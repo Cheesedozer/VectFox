@@ -29,9 +29,11 @@ const _PLANNER_HEADER =
 
 Filterable event fields: event_type, importance (1–10), characters, locations, factions, items, concepts (themes), keywords, DateTime.
 
-Output STRICT JSON with exactly three fields:
+Output STRICT JSON with three fields (plus optional lore_queries when world lore collections are listed):
 
-  queries    1–4 short search strings (5–15 words). LANGUAGE: match the recent
+  queries    0–4 short search strings (5–15 words) targeting past chat events.
+             Return [] if the pre-search candidate events already cover the user's
+             message. LANGUAGE: match the recent
              chat — CHECK the chat's language before writing (English chat →
              English queries; Chinese chat → Chinese queries; Japanese → Japanese;
              etc.). Each query MUST differ on at least one of these axes — not
