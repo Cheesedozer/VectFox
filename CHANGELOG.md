@@ -2,7 +2,49 @@
 
 ## Unreleased
 
-### Retrieval
+### Simple View, Presets & UX Overhaul
+
+- **New: Simple View + 3 one-click presets** (`Balanced RP`, `Deep Recall`, `Fast & Lean`) at the top of VectFox settings. Presets calibrate similarity floors automatically for your active embedding model (`0.60` for `google/gemini-embedding-2`, `0.45` for `qwen/qwen3-embedding`, `0` for unknown/local models) and never overwrite your API keys, endpoints, or models. Every existing option remains available under the collapsible **Advanced Settings** drawer (two-way synced with Simple View and remembered across reloads).
+- **Tuned defaults for Qdrant Cloud + Gemini Embedding 2 + Claude Haiku 5.5:** Clean defaults out of the box (including `eventbase_min_similarity: 0.60`, `max_injected_chunks: 8`, compact chronological EventBase injection, and 11 dead/duplicate settings keys removed with one-time cleanup). Existing profiles keep their saved settings untouched — click **Balanced RP** in Simple View to opt in.
+- **Standard mode labeled clearly as Basic Mode (local Vectra)** with BM25/RRF tuning tucked in a collapsed drawer.
+- **SillyTavern & SillyBunny UI polish:** Fixed CSS selector casing (`#VectFox_settings`, `.VectFox_hint`, `#VectFox_provider_settings`), added SillyBunny CSS variable fallbacks, raised Chunk Visualizer modal z-index, replaced every native `confirm()`/`prompt()` popup with themed non-blocking dialogs (`ui/popup-dialogs.js`), stopped startup Qdrant toast spam, mounted Diagnostics modal cleanly on `document.body`, and fixed Diagnostics Copy Report Qdrant keys and 3 broken Fix buttons.
+
+### Auto-Reformat v2 (Hands-Off Large-Document Ingestion)
+
+- **Crash-safe IndexedDB checkpoints & cancel/resume:** Auto-Reformat jobs now persist every completed batch to browser IndexedDB (`core/reformat-idb.js`) with `Retry-After` rate-limit backoff and true Cancel/Resume support so 100+ page wikis and large books no longer lose progress on timeouts or reloads.
+- **Bounded 28k entity ledger & contradiction handling:** Long multi-batch runs now hard-cap the running ledger at 28,000 characters (full bodies for directly referenced entries, name + first sentence for secondary entries, capped names list for the rest), fold aliases, extend entries chronologically, separate system/user prompts, and preserve contradictions explicitly instead of silently overwriting facts.
+- **Vector-gated LLM deduplication (Option D) & existing-collection merge:** Before saving, Auto-Reformat embeds candidate entries once, uses vector similarity to flag only borderline duplicates for a targeted LLM merge check, supports deduplicating against an existing Qdrant collection, and reuses the already-computed vectors at save time (zero double-embedding cost).
+- **Hands-off Review Modal:** Rebuilt around **Flagged / Merged / All** filter tabs, 50-card pagination, conflict badges, and a lazy source drawer so you only need to check flagged/merged items instead of auditing hundreds of clean entries.
+
+### Retrieval, EventBase & Agent Mode
+
+- **Clean Qdrant dense/sparse separation with 2× title boost:** Dense embeddings now index clean prose (without `[KEYWORDS: ...]` tail pollution), while sparse vectors (`encodeSparseDocument`) boost entry titles 2× and index keywords cleanly.
+- **Parallel per-turn retrieval & shared query embedding (`embedQueryOnce`):** EventBase, ChunkBase, and World Info now run in parallel with cleaned, length-capped queries and share a single dense query embedding per turn via Similharity `/get-embedding` (cutting per-turn embedding API calls by ~70–85%), with dense `minSimilarity` forwarded to Qdrant `/chunks/hybrid-query`.
+- **Compact chronological EventBase format & soft token budgets:** EventBase defaults to a leaner chronological `'compact'` injection format with soft token budgets to reduce prompt overhead.
+- **Independent Auto-Sync window & Last-N turn injection:** Auto-Sync now uses its own `eventbase_autosync_window_turns` setting (decoupled from backfill window sliders, which moved to the Vectorize Content modal), persists `eventbase_vectorization_tip`, and can always inject the last N turns (`core/eventbase-last-n-injection.js`).
+- **Smart Turn Gate & Cross-Pipeline Agent Mode:** Agent Mode now skips the planner LLM on short routine messages that already have strong pre-search hits (`shouldInvokePlanner`, toggleable via `#VectFox_agentic_gate_enabled`, logs `mode=GATED_SKIP`), allows `queries: []` escape hatches, and lets the planner emit `0–2` `lore_queries` fanned out in parallel into active ChunkBase wikis and lorebooks.
+
+### Database Browser & Chunk Visualizer
+
+- **Unified Search tab (Exact Text + Semantic AI):** Search across collections with a free **Exact Text** mode or **Semantic (AI)** mode (parallel `embedQueryOnce` queries), a Collection/Type scope dropdown, fixed persona scoping (`👥 Show all` synced on open), live client-side keyword re-filtering without re-querying, expandable previews, inline **Delete**, and **Jump to Entry (Edit)**.
+- **Upgraded Chunk Visualizer:** Jumping from Search highlights and scrolls straight to the target entry; added per-collection filter/sort reset, EventBase `event_type` & `importance` quick filters, unified atomic Save (inline text edit via `updateChunkText` + metadata), fixed Copy Hash button, depth `0` handling, and a fixed Condition Editor (`negate` + dynamic type-specific inputs).
+
+### Similharity Server Plugin (`v3.4.0`, `Similharity-Plugin` branch)
+
+- **Zero-install plugin (no `npm install` needed):** Removed external npm dependencies from `package.json`; replaced `sanitize-filename` (exact 1.6.3 parity) and `url-join` with built-in helpers, and lazy-loaded `vectra` from SillyTavern's own `node_modules` only when local Vectra mode is used.
+- **Companion v4 endpoints & edit fixes:** `/get-embedding` returns both `embedding` and `vector`; `/chunks/hybrid-query` enforces optional dual-leg `minSimilarity` and surfaces `cosineFloorApplied`; `PATCH /chunks/:hash/text` updates both dense and `text_sparse` vectors on sparse-enabled collections, stops leaking raw vectors into Qdrant payloads, preserves tenant metadata, and upserts before deleting old hashes.
+
+### Bug Fixes (v4 Overhaul)
+
+- **Qdrant & retrieval:** Fixed Qdrant split-entry rejoin (single `listChunks`, spread order, multitenancy & `cosineInactive`), dedup depth `0`, bounded additive keyword boost (replacing the unconditional 1.0 score clamp so tag weights work without swamping dense scores), newest-message condition scanning + runtime context, and oversize chunk splitting.
+- **EventBase & Auto-Sync:** Fixed Auto-Sync stats probe & marker slicing, truncation-safe JSON parsing, `$` prompt-replacement safety, HTTP 429 hedge short-circuiting, archive protection, and Semantic World Info dedup/slicing.
+- **Agent Mode & generation:** Fixed Agent Mode timeouts, stale prompt assembly, Stage 4–5 pipeline ordering, non-chat LLM gating, and `continueMode` `collectionIdOverride`.
+
+---
+
+### Earlier Unreleased Changes
+
+#### Retrieval
 
 - **Long Auto-Reformat entries are injected whole.** An entry over Max Entry
   Size is still stored in parts so each part can be found, but when any part
