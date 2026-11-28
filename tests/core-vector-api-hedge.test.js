@@ -74,4 +74,36 @@ describe('callWithHedge', () => {
         expect(err.message).toMatch(/last error: Error: network error/);
         expect(fn).toHaveBeenCalledTimes(3);
     });
+
+    it('short-circuits HTTP 429 immediately WITHOUT isHedgeFatal so outer retry can back off cleanly', async () => {
+        const fn = vi.fn(async () => { throw new Error('HTTP 429 Too Many Requests'); });
+        const result = callWithHedge(fn, 15000, 3, ctx).catch(e => e);
+        await vi.advanceTimersByTimeAsync(0);
+        const err = await result;
+        expect(err.message).toContain('429');
+        expect(err.isHedgeFatal).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(fn).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts losing in-flight attempt signals when a hedge wins', async () => {
+        const signals = [];
+        let call = 0;
+        const fn = vi.fn((signal) => {
+            signals.push(signal);
+            call++;
+            if (call === 1) {
+                // Primary stalls forever until aborted
+                return new Promise(() => {});
+            }
+            return Promise.resolve('hedge-won');
+        });
+        const result = callWithHedge(fn, 1000, 2, ctx);
+        await vi.advanceTimersByTimeAsync(1000);
+        await expect(result).resolves.toBe('hedge-won');
+        expect(signals).toHaveLength(2);
+        expect(signals[0].aborted).toBe(true);
+        expect(signals[1].aborted).toBe(false);
+    });
 });
+

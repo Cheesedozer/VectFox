@@ -146,8 +146,11 @@ export function validateEvent(raw) {
         importance = clamped;
     }
 
-    // summary — required non-empty string
-    const summary = typeof (/** @type {any} */ (raw)).summary === 'string' ? (/** @type {any} */ (raw)).summary.trim() : '';
+    // summary — required non-empty single-line string (embedded newlines would
+    // truncate _summaryFromText / parseEmbedText which read line 0)
+    const summary = typeof (/** @type {any} */ (raw)).summary === 'string'
+        ? (/** @type {any} */ (raw)).summary.replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
+        : '';
     if (!summary) {
         return { ok: false, errors: ['summary is empty or missing'] };
     }
@@ -288,5 +291,5 @@ export function buildExtractionPrompt(text, maxCount, customPrompt = '', mode = 
         : getEventBaseExtractionPrompt(mode);
     return template
         .replace(/\{\{maxCount\}\}/g, String(maxCount))
-        .replace(/\{\{text\}\}/g, text);
+        .replace(/\{\{text\}\}/g, () => text);
 }

@@ -161,7 +161,7 @@
 }
 
 .diagnostic-item.skipped {
-    border-left-color: var(--grey70);
+    border-left-color: var(--grey70, #aaa);
     background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 60%, transparent);
     opacity: 0.6;
 }

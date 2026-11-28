@@ -609,10 +609,10 @@ export class StandardBackend extends VectorBackend {
         return {
             hashes: data.hashes || [],
             metadata: (data.metadata || []).map((m, idx) => ({
+                ...(m || {}),
                 hash: data.hashes?.[idx],
                 text: m.text,
                 score: m.score || 0,
-                ...m,
             })),
         };
     }

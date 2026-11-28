@@ -25,7 +25,7 @@
 import { getRequestHeaders } from '../../../../../script.js';
 import { getBackend, getBackendForCollection, invalidateBackendHealth, recordQuery, recordInsert, recordDelete, recordError } from '../backends/backend-manager.js';
 import { resolveBackendForCollection, getRegistryBackend } from './collection-ids.js';
-import { getModelFromSettings } from './providers.js';
+import { getModelFromSettings, getEmbeddingRequestParams } from './providers.js';
 import { getOverfetchAmount } from './keyword-boost.js';
 import { applyBM25Scoring, porterStemmer } from './bm25-scorer.js';
 import { hybridSearch } from './hybrid-search.js';
@@ -99,7 +99,8 @@ import {
     RETRY_MAX_ATTEMPTS,
     RETRY_INITIAL_DELAY_MS,
     RETRY_MAX_DELAY_MS,
-    RETRY_BACKOFF_MULTIPLIER
+    RETRY_BACKOFF_MULTIPLIER,
+    VECTOR_LIST_LIMIT
 } from './constants.js';
 
 /**
@@ -216,12 +217,26 @@ export async function callWithHedge(fn, thresholdMs, maxHedges, ctx) {
         let settled = false;
         const timers = [];
         const errors = [];
+        const controllers = [];
         const { debugOn, batchIdx, totalBatches, provider } = ctx || {};
 
-        const settle = (kind, val) => {
+        const isRateLimitError = (e) => {
+            if (!e) return false;
+            if (e.status === 429) return true;
+            const msg = String(e.message || '');
+            return /\b429\b|rate[\s_-]?limit|too many requests/i.test(msg);
+        };
+
+        const settle = (kind, val, winnerIdx = -1) => {
             if (settled) return;
             settled = true;
             for (const t of timers) clearTimeout(t);
+            // Abort all losing/in-flight attempts so they stop consuming API quota
+            controllers.forEach((ctrl, idx) => {
+                if (idx !== winnerIdx && !ctrl.signal.aborted) {
+                    try { ctrl.abort(); } catch (_) {}
+                }
+            });
             kind === 'ok' ? resolve(val) : reject(val);
         };
 
@@ -229,7 +244,9 @@ export async function callWithHedge(fn, thresholdMs, maxHedges, ctx) {
 
         const fire = (attemptIdx) => {
             const start = performance.now();
-            fn().then(
+            const controller = new AbortController();
+            controllers[attemptIdx] = controller;
+            fn(controller.signal).then(
                 (r) => {
                     if (settled) return; // someone else already won
                     if (attemptIdx > 0) {
@@ -240,24 +257,27 @@ export async function callWithHedge(fn, thresholdMs, maxHedges, ctx) {
                         const elapsed = ((performance.now() - start) / 1000).toFixed(1);
                         log.lifecycle(`VectFox: hedge — primary WON for batch ${batchIdx}/${totalBatches} via ${provider} after ${elapsed}s`);
                     }
-                    settle('ok', r);
+                    settle('ok', r, attemptIdx);
                 },
                 (e) => {
+                    if (settled) return;
                     errors.push({ attemptIdx, error: e });
-                    if (debugOn && !settled) {
+                    if (debugOn) {
                         const elapsed = ((performance.now() - start) / 1000).toFixed(1);
                         log.warn(
                             `VectFox: hedge — ${label(attemptIdx)} FAILED after ${elapsed}s for batch ${batchIdx}/${totalBatches} — ${e?.name || 'Error'}: ${e?.message || e}`,
                         );
                     }
                     // Abort short-circuit: user pressed Stop, every future hedge would
-                    // also bail with AbortError before even making the HTTP request,
-                    // spamming the console for up to (maxHedges + 1) × thresholdMs (60s
-                    // with defaults). Settle the whole race as failed immediately so
-                    // the scheduled hedge timers' `!settled` check turns them into no-ops.
-                    // Same applies to any abort propagated from the caller's signal.
-                    // See 2026-05-30 bug: hedge kept firing for 60s after Stop.
+                    // also bail with AbortError before even making the HTTP request.
                     if (e?.name === 'AbortError') {
+                        settle('err', e);
+                        return;
+                    }
+                    // Rate-limit (HTTP 429) short-circuit: do NOT fire more concurrent
+                    // hedges into a throttled endpoint, and do NOT tag isHedgeFatal so
+                    // outer AsyncUtils.retry backs off cleanly instead of aborting bulk jobs.
+                    if (isRateLimitError(e)) {
                         settle('err', e);
                         return;
                     }
@@ -391,38 +411,40 @@ export async function getSavedHashes(collectionId, settings, includeMetadata = f
  * dedupe concurrent calls and skip this entirely on a warm cache.
  */
 async function _fetchSavedHashesWithMetadata(collectionId, settings) {
-    const backend = await getBackend(settings);
-    const hashes = await backend.getSavedHashes(collectionId, settings);
+    const resolved = resolveBackendForCollection(collectionId);
+    const bareCollectionId = resolved.collectionId;
+    const backend = resolved.backend
+        ? await getBackendForCollection(resolved.backend, settings)
+        : await getBackend(settings);
 
-    try {
-        const backendName = settings.vector_backend || 'standard';
-        const response = await fetch('/api/plugins/similharity/chunks/list', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify({
-                backend: getRegistryBackend(backendName),
-                collectionId: collectionId,
-                source: settings.source || 'transformers',
-                model: getModelFromSettings(settings),
-                limit: 10000
-            })
-        });
-
-        if (response.ok) {
-            const data = await response.json();
-            if (data.success && data.items) {
-                return {
-                    hashes: hashes,
-                    metadata: data.items.map(item => item.metadata || item)
-                };
+    if (typeof backend?.listChunks === 'function') {
+        try {
+            const data = await backend.listChunks(bareCollectionId, settings, { limit: VECTOR_LIST_LIMIT });
+            if (Array.isArray(data?.items)) {
+                const hashes = [];
+                const metadata = [];
+                for (const item of data.items) {
+                    const hash = item?.hash;
+                    hashes.push(hash);
+                    const baseMeta = (item?.metadata && typeof item.metadata === 'object') ? item.metadata : {};
+                    const text = typeof item?.text === 'string'
+                        ? item.text
+                        : (typeof baseMeta.text === 'string' ? baseMeta.text : undefined);
+                    metadata.push({
+                        ...baseMeta,
+                        ...(hash !== undefined ? { hash } : {}),
+                        ...(text !== undefined ? { text } : {}),
+                    });
+                }
+                return { hashes, metadata };
             }
+        } catch (error) {
+            log.warn('VectFox: Failed to get full metadata from listChunks, falling back to hashes only:', error?.message || error);
         }
-    } catch (error) {
-        log.warn('VectFox: Failed to get full metadata from chunks API, returning hashes only', error);
     }
 
-    // Fallback: return hashes as array (old format)
-    return hashes;
+    // Fallback: return hashes as array (no-plugin / native ST path)
+    return await backend.getSavedHashes(bareCollectionId, settings);
 }
 
 /**
@@ -520,7 +542,12 @@ export async function insertVectorItems(collectionId, items, settings, onProgres
                 );
                 try {
                     if (abortSignal?.aborted) throw Object.assign(new Error('Vectorization stopped by user'), { name: 'AbortError' });
-                    const insertCall = () => backend.insertVectorItems(collectionId, batch, settings, abortSignal);
+                    const insertCall = (hedgeSignal = null) => {
+                        const effectiveSignal = (abortSignal && hedgeSignal && typeof AbortSignal?.any === 'function')
+                            ? AbortSignal.any([abortSignal, hedgeSignal])
+                            : (abortSignal || hedgeSignal || null);
+                        return backend.insertVectorItems(collectionId, batch, settings, effectiveSignal);
+                    };
                     if (hedgeEnabled) {
                         await callWithHedge(insertCall, hedgeAfterMs, HEDGE_MAX_COUNT, {
                             debugOn,
@@ -664,6 +691,65 @@ export async function deleteVectorItems(collectionId, hashes, settings) {
     }
 }
 
+let _embedEndpointUnsupported = false;
+
+/** Test-only reset for the /get-embedding capability flag. */
+export function _resetEmbedQueryOnceCacheForTests() {
+    _embedEndpointUnsupported = false;
+}
+
+/**
+ * Computes a single dense query vector once per turn via Similharity's
+ * `/api/plugins/similharity/get-embedding` endpoint so querying 5+ collections
+ * across EventBase + ChunkBase + World Info reuses one embedding call instead
+ * of 6–10 redundant provider calls.
+ *
+ * Gracefully returns `null` when non-Qdrant, when the plugin doesn't expose
+ * `/get-embedding` (404/405/501 — memoized for the session so we never pay
+ * repeated 404 round-trips), or on any network error.
+ *
+ * @param {string} queryText
+ * @param {object} settings
+ * @returns {Promise<number[]|null>}
+ */
+export async function embedQueryOnce(queryText, settings) {
+    if (_embedEndpointUnsupported) return null;
+    if (!queryText || !String(queryText).trim()) return null;
+    if ((settings?.vector_backend || 'standard') !== 'qdrant') return null;
+
+    try {
+        const response = await fetch('/api/plugins/similharity/get-embedding', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            signal: AbortSignal.timeout(15000),
+            body: JSON.stringify({
+                text: String(queryText),
+                texts: [String(queryText)],
+                ...getEmbeddingRequestParams(settings),
+            }),
+        });
+        if (!response.ok) {
+            if (response.status === 404 || response.status === 405 || response.status === 501) {
+                _embedEndpointUnsupported = true;
+            }
+            return null;
+        }
+        const data = await response.json();
+        const vec = Array.isArray(data?.vector)
+            ? data.vector
+            : Array.isArray(data?.embedding)
+                ? data.embedding
+                : Array.isArray(data?.embeddings?.[0])
+                    ? data.embeddings[0]
+                    : Array.isArray(data?.vectors?.[0])
+                        ? data.vectors[0]
+                        : null;
+        return Array.isArray(vec) && vec.length > 0 ? vec : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Queries a single collection for similar vectors
  * Applies keyword boost system: overfetch → boost → trim
@@ -671,6 +757,7 @@ export async function deleteVectorItems(collectionId, hashes, settings) {
  * @param {string} searchText - The text to query
  * @param {number} topK - The number of results to return
  * @param {object} settings VectFox settings object
+ * @param {object} [filters] Optional payload filters plus optional { queryVector, minSimilarity }
  * @returns {Promise<{ hashes: number[], metadata: object[]}>} - Hashes and metadata of the results
  */
 export async function queryCollection(collectionId, searchText, topK, settings, filters = {}) {
@@ -685,13 +772,22 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
         ? await getBackendForCollection(resolved.backend, settings)
         : await getBackend(settings);
 
+    // Separate retrieval hints (queryVector / minSimilarity) from Qdrant payload filters
+    const {
+        queryVector = null,
+        minSimilarity = null,
+        ...payloadFilters
+    } = filters || {};
+
     // Append concepts_any terms to the query text so BM25 naturally boosts events containing
     // those theme words — without hard-filtering anything out.
     let effectiveQuery = searchText;
-    if (Array.isArray(filters.concepts_any) && filters.concepts_any.length > 0) {
-        effectiveQuery = `${searchText} ${filters.concepts_any.join(' ')}`;
+    let effectiveQueryVector = queryVector;
+    if (Array.isArray(payloadFilters.concepts_any) && payloadFilters.concepts_any.length > 0) {
+        effectiveQuery = `${searchText} ${payloadFilters.concepts_any.join(' ')}`;
+        effectiveQueryVector = null; // query text changed, let backend re-embed or match sparse
         if (log.enabled('lifecycle')) {
-            log.verbose(`[VectFox] concepts_any appended to query text: [${filters.concepts_any.join(', ')}]`);
+            log.verbose(`[VectFox] concepts_any appended to query text: [${payloadFilters.concepts_any.join(', ')}]`);
         }
     }
 
@@ -712,7 +808,11 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
         }
         const queryStart = Date.now();
         try {
-            const result = await hybridSearch(bareCollectionId, effectiveQuery, topK, settings, { filters });
+            const result = await hybridSearch(collectionId, effectiveQuery, topK, settings, {
+                filters: payloadFilters,
+                queryVector: effectiveQueryVector,
+                minSimilarity,
+            });
             const queryLatency = Date.now() - queryStart;
             recordQuery(resolved.backend || settings?.vector_backend || 'standard', queryLatency);
             if (log.enabled('lifecycle')) {
@@ -728,7 +828,7 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
     }
 
     // Standard vector search flow (A1/A2). Filters are not supported here.
-    if (Object.keys(filters).length > 0 && log.enabled('lifecycle')) {
+    if (Object.keys(payloadFilters).length > 0 && log.enabled('lifecycle')) {
         log.warn('[VectFox] queryCollection: filters ignored on A1/A2 Standard backend path');
     }
     // Overfetch to allow keyword-boosted chunks to surface
@@ -739,7 +839,7 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
     // Backend name for metrics — resolved backend wins, fall back to settings.
     const actualBackendName = resolved.backend || settings?.vector_backend || 'standard';
     try {
-        rawResults = await backend.queryCollection(bareCollectionId, effectiveQuery, overfetchAmount, settings);
+        rawResults = await backend.queryCollection(bareCollectionId, effectiveQuery, overfetchAmount, settings, effectiveQueryVector);
         const queryLatency = Date.now() - queryStart;
         recordQuery(actualBackendName, queryLatency);
         if (log.enabled('lifecycle')) {

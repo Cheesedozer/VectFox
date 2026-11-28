@@ -823,9 +823,9 @@ function checkTriggers(triggers, context, options = {}) {
         scanDepth = 5,
     } = options;
 
-    // Get recent message text to scan
+    // Get recent message text to scan (recentMessages is oldest-first)
     const recentMessages = context.recentMessages || [];
-    const messagesToScan = recentMessages.slice(0, scanDepth);
+    const messagesToScan = scanDepth > 0 ? recentMessages.slice(-scanDepth) : [];
     const searchText = messagesToScan.join('\n');
 
     if (!searchText) {

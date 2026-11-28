@@ -11,7 +11,7 @@
  */
 
 import { extension_settings, getContext } from '../../../../extensions.js';
-import { queryCollection } from './core-vector-api.js';
+import { queryCollection, embedQueryOnce } from './core-vector-api.js';
 import { resolveBackendForCollection } from './collection-ids.js';
 import { getCollectionListing, getCollectionRegistry } from './collection-loader.js';
 import { getCollectionMeta, isCollectionEnabled, shouldCollectionActivate, getCharacterLockKey } from './collection-metadata.js';
@@ -65,16 +65,14 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
         return [];
     }
 
-    // Build search query from recent messages (broad narrative context)
-    const query = recentMessages.slice(-settings.world_info_query_depth || -3).join('\n');
+    // Build search query from recent messages (oldest-first array: slice from newest end)
+    const queryDepth = Math.max(1, Number(settings.world_info_query_depth) || 3);
+    const query = recentMessages.slice(-queryDepth).join('\n');
     if (!query.trim()) {
         return [];
     }
 
     // Dual-query mode: user's last message (precision) + full context (breadth).
-    // Same approach as EventBase retrieveEvents — the short message pins intent
-    // while the full context activates entries referenced in prior AI turns.
-    // Falls back to single query when keywordQuery is absent or identical to query.
     const kq = keywordQuery?.trim();
     const dualQuery = kq && kq !== query;
     const queryTexts = dualQuery ? [kq, query] : [query];
@@ -91,7 +89,7 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
     const topK = settings.world_info_top_k || 3;
 
     // Use pre-fetched collections if provided (avoids double call from handleGenerationStarted)
-    const lorebookCollections = preloadedCollections ?? await getEnabledLorebookCollections(settings);
+    const lorebookCollections = preloadedCollections ?? await getEnabledLorebookCollections(settings, recentMessages);
 
     if (debugData) {
         debugData.query = dualQuery ? `${kq}\n---\n${query}` : query;
@@ -103,37 +101,30 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
         });
     }
 
-    for (const collection of lorebookCollections) {
+    // Embed the 1-2 query strings ONCE so querying N lorebook collections reuses them
+    const queryVectors = await Promise.all(
+        queryTexts.map(qt => embedQueryOnce(qt, settings).catch(() => null))
+    );
+
+    const perCollectionEntries = await Promise.all(lorebookCollections.map(async (collection) => {
+        const hits = [];
         try {
-            // Canonical routing (Doc/collection_helper.md): pass the
-            // registry-key form ("backend:id") to queryCollection. Its
-            // resolveBackendForCollection helper picks the right backend
-            // per-collection. Previously we extracted the bare ID here and
-            // passed that down, which silently routed all lorebook queries
-            // through settings.vector_backend — broken for any user with
-            // mixed-backend lorebooks (e.g. a qdrant lorebook locked
-            // alongside a vectra lorebook).
-            //
-            // We also keep the bare collectionId on hand because downstream
-            // ST WI consumers expect entry.collectionId in bare form (the
-            // ID-only field on the semanticEntry object below).
             const lookupKey = collection.id || collection.registryKey;
             const { collectionId: rawCollectionId } = resolveBackendForCollection(lookupKey);
 
-            // Run all query texts in parallel, merge by uid keeping the highest score.
-            // In dual-query mode the user's last message runs alongside the full context —
-            // a chunk that ranks outside topK for the context query can still be surfaced
-            // if it ranks within topK for the focused user-message query.
             const queryResults = await Promise.all(
-                queryTexts.map(qt => queryCollection(lookupKey, qt, topK, settings).catch(() => null))
+                queryTexts.map((qt, qi) => queryCollection(lookupKey, qt, topK, settings, {
+                    ...(Array.isArray(queryVectors[qi]) && queryVectors[qi].length > 0 ? { queryVector: queryVectors[qi] } : {}),
+                    ...(baseThreshold > 0 ? { minSimilarity: baseThreshold } : {}),
+                }).catch(() => null))
             );
 
             const bestByUid = new Map();
             for (const result of queryResults) {
                 if (!result?.metadata) continue;
                 for (const meta of result.metadata) {
-                    const uid = meta.uid || meta.hash;
-                    if (!uid) continue;
+                    const uid = meta.entryUid ?? meta.uid ?? meta.hash;
+                    if (uid == null || uid === '') continue;
                     const prev = bestByUid.get(uid);
                     if (!prev || (meta.score || 0) > (prev.score || 0)) {
                         bestByUid.set(uid, meta);
@@ -143,26 +134,31 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
 
             for (const meta of bestByUid.values()) {
                 const score = meta.score || 0;
+                const resolvedUid = meta.entryUid ?? meta.uid ?? meta.hash;
+                // When Qdrant enforced dense cosine floor server-side, don't drop
+                // valid RRF-fused results against a cosine-scale threshold.
+                const passesThreshold = Boolean(meta.cosineFloorApplied) || score >= threshold;
 
                 if (debugData) {
                     const debugChunk = {
-                        hash: meta.uid || meta.hash,
+                        hash: resolvedUid,
                         text: meta.text || '',
                         score,
                         vectorScore: meta.vectorScore,
                         textScore: meta.textScore,
                         fusionMethod: meta.fusionMethod,
                         hybridSearch: meta.hybridSearch,
+                        cosineFloorApplied: Boolean(meta.cosineFloorApplied),
                         collection: collection.name,
                         metadata: meta,
                     };
                     debugData.stages.initial.push(debugChunk);
-                    if (score >= threshold) debugData.stages.afterThreshold.push(debugChunk);
+                    if (passesThreshold) debugData.stages.afterThreshold.push(debugChunk);
                 }
 
-                if (score >= threshold) {
+                if (passesThreshold) {
                     const entry = {
-                        uid: meta.uid || meta.hash,
+                        uid: resolvedUid,
                         key: meta.keywords || meta.entryName || [],
                         content: stripKeywordTail(meta.text) || '',
                         score,
@@ -172,7 +168,7 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
                         vectorActivated: true,
                         metadata: meta
                     };
-                    semanticEntries.push(entry);
+                    hits.push(entry);
                     const keyDisplay = Array.isArray(entry.key)
                         ? entry.key.map(k => typeof k === 'object' ? (k.text || k.keyword || JSON.stringify(k)) : k).join(', ')
                         : (entry.key || 'unknown');
@@ -182,6 +178,11 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
         } catch (error) {
             log.warn(`VectFox: Failed to query lorebook collection ${collection.id}:`, error);
         }
+        return hits;
+    }));
+
+    for (const hits of perCollectionEntries) {
+        semanticEntries.push(...hits);
     }
 
     // Sort by score descending
@@ -233,40 +234,25 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
 
 /**
  * Get all enabled lorebook collections for semantic WI search.
- * No keyword-trigger or lock gate — vector similarity is the activation mechanism.
- * shouldCollectionActivate() returns false for collections with no triggers/conditions/locks,
- * which is the default state for a semantic-WI lorebook. Gating on it silently blocks all results.
  * @param {object} settings - VectFox settings
+ * @param {string[]} [recentMessages] - Recent chat messages (oldest-first) for trigger/condition checks
  * @returns {Promise<Array<{id: string, name: string, sourceName: string|null}>>}
  */
-async function getEnabledLorebookCollections(settings) {
+async function getEnabledLorebookCollections(settings, recentMessages = []) {
     const listing = getCollectionListing(settings);
     const collections = [];
 
     const currentChatId = getCurrentChatId() ? String(getCurrentChatId()) : null;
     const currentCharacterId = getCharacterLockKey(getContext());
-    const context = { currentChatId, currentCharacterId };
+    const context = { currentChatId, currentCharacterId, recentMessages };
 
     for (const entry of listing) {
         if (!entry.collectionId.startsWith('vf_lorebook_')) continue;
         if (entry.meta.enabled === false) continue;
-        // Respect persona ownership before checking activation. The activation
-        // chain (Doc/collection_helper.md) lets trigger keywords activate a
-        // collection regardless of who owns it — which leaks another persona's
-        // lorebooks into the current persona's chat when keywords coincide.
-        // `isOwn` (from getCollectionListing) is true when the current persona
-        // owns the collection OR superadmin mode is on, so single-persona and
-        // superadmin users see no behavior change; only multi-persona users
-        // stop seeing cross-persona content. Surfaced by prod symptom on
-        // 2026-05-23 (rabbit's Your Wives lorebook leaking into critblade's
-        // ArtificRealm chat) — TEST 011 covers this gate.
         if (!entry.isOwn) continue;
         if (!(await shouldCollectionActivate(entry.registryKey, context))) continue;
 
         const sourceName = entry.meta?.sourceName || null;
-        // Fatbody-owned campaign books are always hands-off: Fatbody handles its
-        // own entry activation, and semantically re-surfacing them would fight
-        // its controlled token budget.
         if (sourceName && isFatbodyOwnedBook(sourceName)) {
             log.trace(`VectFox WI: skipping Fatbody-owned lorebook "${sourceName}" (managed by Fatbody DnD)`);
             continue;
@@ -528,32 +514,92 @@ export function enhanceWorldInfoEntriesUI(lorebookName, entries, settings) {
  * Known edge case: if a lorebook is renamed after vectorization, sourceName will not
  * match and the entry silently misses activation. Re-vectorizing fixes it.
  */
+// Staged semantic WI entries for the current generation so WORLD_INFO_ACTIVATED
+// can deduplicate them against ST's live keyword-activated World Info entries
+// before final prompt assembly.
+let _stagedSemanticWI = null;
+
+function _formatAndSetLorebookPrompt(entries, settings) {
+    const rawTexts = (entries || [])
+        .filter(e => e.content?.trim())
+        .map(e => {
+            const title = _resolveEntryTitle(e);
+            const content = e.content.trim();
+            return title ? `# ${title}\n${content}` : content;
+        });
+
+    const maxTokens = Number(settings?.world_info_max_tokens_inject) || 0;
+    let entryTexts = rawTexts;
+    if (maxTokens > 0 && rawTexts.length > 1) {
+        const kept = [];
+        let used = 0;
+        for (const text of rawTexts) {
+            const cost = Math.ceil(text.length / 4);
+            if (kept.length > 0 && used + cost > maxTokens) break;
+            kept.push(text);
+            used += cost;
+        }
+        entryTexts = kept;
+    }
+
+    if (!entryTexts.length) {
+        setExtensionPrompt(LOREBOOK_PROMPT_TAG, '', settings.position, settings.depth, false);
+        return { injectionText: '', count: 0 };
+    }
+
+    const xmlTag = settings.lorebook_xml_tag || 'VectFoxLorebook';
+    const injectionContent = entryTexts.join('\n\n');
+    const injectionText = `<${xmlTag}>\n${injectionContent}\n</${xmlTag}>`;
+    setExtensionPrompt(LOREBOOK_PROMPT_TAG, injectionText, settings.position, settings.depth, false);
+    return { injectionText, count: entryTexts.length };
+}
+
+/**
+ * WORLD_INFO_ACTIVATED listener: when ST finishes its keyword scan for this
+ * generation, deduplicate any staged semantic lorebook entries against the
+ * entries ST just activated so the same lorebook entry is never injected twice.
+ */
+function handleWorldInfoActivated(activeEntries) {
+    if (!_stagedSemanticWI || !Array.isArray(activeEntries) || activeEntries.length === 0) return;
+    const { entries, settings } = _stagedSemanticWI;
+    _stagedSemanticWI = null;
+    if (!settings?.enabled_world_info || !entries?.length) return;
+
+    const deduped = deduplicateWithActiveEntries(entries, activeEntries);
+    if (deduped.length !== entries.length) {
+        log.verbose(`VectFox WI: Removed ${entries.length - deduped.length} semantic lorebook duplicate(s) already keyword-activated by ST`);
+        _formatAndSetLorebookPrompt(deduped, settings);
+    }
+}
+
 async function handleGenerationStarted(type, options, dryRun) {
     if (dryRun) return;
     const settings = extension_settings.vectfox;
     if (!settings?.enabled_world_info) return;
 
+    _stagedSemanticWI = null;
     // Always clear the previous lorebook injection first
     setExtensionPrompt(LOREBOOK_PROMPT_TAG, '', settings.position, settings.depth, false);
 
     try {
         const context = getContext();
         const chat = context.chat || [];
+        const depth = Math.max(1, Number(settings.world_info_query_depth || settings.query) || 3);
 
-        const recentMessages = [...chat]
+        // Chronological oldest-first slice of the newest `depth` non-system messages
+        const recentMessages = chat
             .filter(m => !m.is_system)
-            .reverse()
-            .slice(0, settings.world_info_query_depth || settings.query || 3)
+            .slice(-depth)
             .map(m => substituteParams((m.mes || '').toString()));
 
         if (!recentMessages.length) return;
 
-        // Dual query: focused user-message query for precision, full context for breadth
+        // Dual query: focused user-message query for precision (with macros substituted)
         const lastUserMessage = [...chat].reverse().find(m => !m.is_system && m.is_user);
-        const keywordQuery = lastUserMessage?.mes?.trim() || null;
+        const keywordQuery = lastUserMessage?.mes ? substituteParams(lastUserMessage.mes.toString()).trim() : null;
 
-        // Fetch collections once — used for rename detection and passed to the query.
-        const lorebookCollections = await getEnabledLorebookCollections(settings);
+        // Fetch collections once — pass recentMessages so collection triggers work
+        const lorebookCollections = await getEnabledLorebookCollections(settings, recentMessages);
 
         // Rename detection: if a lorebook was renamed after vectorization, its
         // sourceName won't match any entry in world_names. Show a blocking popup.
@@ -574,17 +620,9 @@ async function handleGenerationStarted(type, options, dryRun) {
             // 'continue' — user acknowledged stale content, proceed
         }
 
-        // Search Debug modal capture (ui/search-debug.js) — tagged so it's
-        // distinguishable from chat-vectorization.js's ChunkBase/EventBase entries
-        // in the shared query history.
         const debugData = createDebugData();
         debugData.source = 'lorebook-wi';
 
-        // Bound the vector query the same way as the sibling ChunkBase/EventBase
-        // pipelines (core/chat-vectorization.js) — a hung embedding provider must
-        // not freeze generation. Soft timeout: on expiry we proceed with no
-        // semantic WI injection this turn; the orphaned fetch is reaped
-        // server-side. See core/constants.js::RETRIEVAL_TIMEOUT_MS.
         let semanticEntries;
         try {
             semanticEntries = await AsyncUtils.timeout(
@@ -611,26 +649,18 @@ async function handleGenerationStarted(type, options, dryRun) {
             return;
         }
 
-        // Format entries into direct prompt injection under <VectFoxLorebook>
-        const entryTexts = liveEntries
-            .filter(e => e.content?.trim())
-            .map(e => {
-                const title = _resolveEntryTitle(e);
-                const content = e.content.trim();
-                return title ? `# ${title}\n${content}` : content;
-            });
+        // Stage for same-turn deduplication if ST fires WORLD_INFO_ACTIVATED
+        _stagedSemanticWI = { entries: liveEntries, settings };
 
-        if (!entryTexts.length) {
+        const { injectionText, count } = _formatAndSetLorebookPrompt(liveEntries, settings);
+        if (!count) {
+            _stagedSemanticWI = null;
             setLastSearchDebug(debugData);
             return;
         }
 
         const xmlTag = settings.lorebook_xml_tag || 'VectFoxLorebook';
-        const injectionContent = entryTexts.join('\n\n');
-        const injectionText = `<${xmlTag}>\n${injectionContent}\n</${xmlTag}>`;
-
-        setExtensionPrompt(LOREBOOK_PROMPT_TAG, injectionText, settings.position, settings.depth, false);
-        log.verbose(`VectFox: Injected ${entryTexts.length} lorebook entries to <${xmlTag}>`);
+        log.verbose(`VectFox: Injected ${count} lorebook entries to <${xmlTag}>`);
 
         debugData.stages.injected = liveEntries.filter(e => e.content?.trim()).map(e => ({
             hash: e.uid,
@@ -652,7 +682,7 @@ async function handleGenerationStarted(type, options, dryRun) {
             charCount: injectionText.length,
         };
         addTrace(debugData, 'injection', 'Injected into <VectFoxLorebook> prompt', {
-            entries: entryTexts.length,
+            entries: count,
             charCount: injectionText.length,
         });
         setLastSearchDebug(debugData);
@@ -672,15 +702,15 @@ async function handleGenerationStarted(type, options, dryRun) {
 export async function runLorebookWIDryRun({ chat, testMessage, settings }) {
     if (!settings?.enabled_world_info) return { injectionText: null, entryCount: 0, disabled: true };
 
-    const recentMessages = [...chat]
+    const depth = Math.max(1, Number(settings.world_info_query_depth || settings.query) || 3);
+    const recentMessages = chat
         .filter(m => !m.is_system)
-        .reverse()
-        .slice(0, settings.world_info_query_depth || settings.query || 3)
+        .slice(-depth)
         .map(m => substituteParams((m.mes || '').toString()));
 
     if (!recentMessages.length) return { injectionText: null, entryCount: 0 };
 
-    const lorebookCollections = await getEnabledLorebookCollections(settings);
+    const lorebookCollections = await getEnabledLorebookCollections(settings, recentMessages);
     if (!lorebookCollections.length) return { injectionText: null, entryCount: 0, noCollections: true };
 
     let semanticEntries;
@@ -729,5 +759,8 @@ export function initializeWorldInfoIntegration() {
     };
 
     eventSource.on(event_types.GENERATION_STARTED, handleGenerationStarted);
+    if (event_types?.WORLD_INFO_ACTIVATED) {
+        eventSource.on(event_types.WORLD_INFO_ACTIVATED, handleWorldInfoActivated);
+    }
     log.lifecycle('VectFox: World Info integration hooks initialized');
 }

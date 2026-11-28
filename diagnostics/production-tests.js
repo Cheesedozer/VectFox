@@ -980,12 +980,13 @@ export async function testKeywordBoosting(settings) {
         const doc2 = chunks.find(c => c.hash === 'doc2');
         const doc3 = chunks.find(c => c.hash === 'doc3');
 
-        // Verify doc1 was boosted to a perfect score
-        if (!doc1?.keywordMatched || doc1.score !== 1.0) {
+        // Verify doc1 received a bounded additive boost above its original 0.70 score and <= 0.99
+        // (with 2 matched keywords and max weight 2.0, bonus = min(0.20, 0.13 * 1.25) = 0.1625 → 0.8625 > doc2's 0.85)
+        if (!doc1?.keywordMatched || !(doc1.score > 0.85 && doc1.score <= 0.99)) {
             return {
                 name: '[PROD] Keyword Boosting',
                 status: 'fail',
-                message: 'doc1 was not boosted to a perfect score',
+                message: `doc1 was not given a bounded additive boost (got score=${doc1?.score})`,
                 category: 'production'
             };
         }

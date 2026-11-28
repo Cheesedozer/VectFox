@@ -80,6 +80,55 @@ export function encodeSparseVector(text, options = {}) {
 }
 
 /**
+ * Encodes a document into a Qdrant sparse vector with clean field separation:
+ *   - Clean body `text` tokens (weight 1 each)
+ *   - `keywords` tokens (weight 1 each, WITHOUT literal "KEYWORDS:" pollution)
+ *   - `title` (`entryName` / `name`) tokens at 2x weight so title/entity matches
+ *     naturally outrank passing body mentions in Qdrant BM25.
+ *
+ * @param {{ text?: string, title?: string, keywords?: Array<string|{text?: string}> }} doc
+ * @param {object} [options]
+ * @returns {{ indices: number[], values: number[] }}
+ */
+export function encodeSparseDocument({ text = '', title = '', keywords = [] } = {}, options = {}) {
+    const freq = new Map();
+    const addTokens = (rawText, weight) => {
+        if (!rawText || typeof rawText !== 'string') return;
+        const tokens = tokenize(rawText, { ...options, dedupe: false });
+        for (const token of tokens) {
+            const idx = hashToken(token);
+            freq.set(idx, (freq.get(idx) || 0) + weight);
+        }
+    };
+
+    addTokens(text, 1);
+    if (title && typeof title === 'string') {
+        addTokens(title, 2);
+    }
+    if (Array.isArray(keywords) && keywords.length > 0) {
+        const kwText = keywords
+            .map(kw => (typeof kw === 'string' ? kw : (kw?.text || kw?.keyword || '')))
+            .filter(Boolean)
+            .join(' ');
+        if (kwText) addTokens(kwText, 1);
+    }
+
+    if (freq.size === 0) {
+        return { indices: [], values: [] };
+    }
+
+    const indices = new Array(freq.size);
+    const values = new Array(freq.size);
+    let i = 0;
+    for (const [idx, tf] of freq) {
+        indices[i] = idx;
+        values[i] = tf;
+        i++;
+    }
+    return { indices, values };
+}
+
+/**
  * Tokenize a query and return a sparse vector for Qdrant `/query` prefetch.
  *
  * Functionally identical to encodeSparseVector — queries are typically short

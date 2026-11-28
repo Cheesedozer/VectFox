@@ -29,9 +29,11 @@ const _PLANNER_HEADER =
 
 Filterable event fields: event_type, importance (1–10), characters, locations, factions, items, concepts (themes), keywords, DateTime.
 
-Output STRICT JSON with exactly three fields:
+Output STRICT JSON with three fields (plus optional lore_queries when world lore collections are listed):
 
-  queries    1–4 short search strings (5–15 words). LANGUAGE: match the recent
+  queries    0–4 short search strings (5–15 words) targeting past chat events.
+             Return [] if the pre-search candidate events already cover the user's
+             message. LANGUAGE: match the recent
              chat — CHECK the chat's language before writing (English chat →
              English queries; Chinese chat → Chinese queries; Japanese → Japanese;
              etc.). Each query MUST differ on at least one of these axes — not
@@ -751,7 +753,7 @@ export function getEventBaseExtractionPrompt(mode) {
  * @param {object[]} params.candidates - Pre-search event candidates (already trimmed)
  * @returns {string} The user-message text
  */
-export function buildPlannerUserMessage({ recentTurns, userMessage, candidates }) {
+export function buildPlannerUserMessage({ recentTurns, userMessage, candidates, activeChunkCollections = [] } = {}) {
     const parts = [];
 
     parts.push('Recent chat (oldest first):');
@@ -780,6 +782,16 @@ export function buildPlannerUserMessage({ recentTurns, userMessage, candidates }
         candidates.forEach((ev, i) => {
             parts.push(_formatCandidateLine(ev, i + 1));
         });
+    }
+
+    if (Array.isArray(activeChunkCollections) && activeChunkCollections.length > 0) {
+        parts.push('');
+        parts.push('Active world lore / wiki / document collections:');
+        activeChunkCollections.slice(0, 12).forEach((col) => {
+            const label = typeof col === 'string' ? col : (col?.name || col?.collectionId || col?.id || String(col));
+            parts.push(`  - ${label}`);
+        });
+        parts.push('Optional: if the message references world lore, wikis, laws, factions, items, or character sheets, you may also emit "lore_queries" (0–2 short search strings) to search these lore collections.');
     }
 
     parts.push('');

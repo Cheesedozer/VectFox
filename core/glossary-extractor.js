@@ -23,6 +23,8 @@
  * ============================================================================
  */
 
+import { HIDDEN_TRUTH_TAG } from './reformat-schema.js';
+
 const STOPWORDS = new Set(['of', 'the', 'and', 'for', 'a', 'an', 'in', 'on', 'to', '&']);
 
 // Leading word must be capitalized (real definitions don't start mid-phrase
@@ -114,11 +116,23 @@ export function injectGlossary(chunks, glossary) {
 
         if (linesToAdd.length === 0) return chunk;
 
-        // Auto-Reformat entries open with their "Name (type)" heading line;
-        // keep it first so the entry still starts with what it is about.
-        const headingEnd = chunk?.metadata?.entry_type ? text.indexOf('\n') : -1;
-        const newText = headingEnd > 0
-            ? `${text.slice(0, headingEnd)}\n${linesToAdd.join('\n')}${text.slice(headingEnd)}`
+        // Auto-Reformat entries open with their "Name (type)" heading line,
+        // optionally followed by HIDDEN_TRUTH_TAG on line 2; keep both above
+        // the glossary lines so split-entry rejoin still matches the template prefix.
+        let insertPos = -1;
+        if (chunk?.metadata?.entry_type) {
+            const headingEnd = text.indexOf('\n');
+            if (headingEnd > 0) {
+                insertPos = headingEnd;
+                const afterHeading = text.slice(headingEnd + 1);
+                if (afterHeading.startsWith(HIDDEN_TRUTH_TAG)) {
+                    const tagEnd = text.indexOf('\n', headingEnd + 1);
+                    insertPos = tagEnd > 0 ? tagEnd : text.length;
+                }
+            }
+        }
+        const newText = insertPos > 0
+            ? `${text.slice(0, insertPos)}\n${linesToAdd.join('\n')}${text.slice(insertPos)}`
             : `${linesToAdd.join('\n')}\n${text}`;
         return typeof chunk === 'string' ? newText : { ...chunk, text: newText };
     });

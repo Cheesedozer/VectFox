@@ -82,6 +82,7 @@ export async function hybridSearch(collectionId, searchText, topK, settings, opt
         textWeight = settings.hybrid_text_weight ?? 0.5,
         rrfK = settings.hybrid_rrf_k || DEFAULT_RRF_K,
         queryVector = null,
+        minSimilarity = null,
         filters = {},
     } = options;
 
@@ -95,8 +96,13 @@ export async function hybridSearch(collectionId, searchText, topK, settings, opt
                 textWeight,
                 fusionMethod,
                 rrfK,
+                ...(Array.isArray(queryVector) && queryVector.length > 0 ? { queryVector } : {}),
+                ...(typeof minSimilarity === 'number' && minSimilarity > 0 ? { minSimilarity } : {}),
             }, filters);
         } catch (error) {
+            if (error?._alreadyFellBackToVector) {
+                throw error;
+            }
             log.warn(`[HybridSearch] Native hybrid failed, falling back to client-side:`, error.message);
             // Fall through to client-side fusion
         }

@@ -29,6 +29,7 @@ vi.mock('../../../../../script.js', () => ({
 
 vi.mock('../core/core-vector-api.js', () => ({
     queryCollection: vi.fn(),
+    embedQueryOnce: vi.fn(async () => null),
 }));
 
 vi.mock('../core/collection-metadata.js', () => ({
@@ -384,7 +385,8 @@ describe('getSemanticWorldInfoEntries', () => {
             expect.any(String),
             'msg3\nmsg4\nmsg5',
             expect.any(Number),
-            settings
+            settings,
+            expect.objectContaining({ minSimilarity: 0.3 })
         );
     });
 
@@ -406,8 +408,27 @@ describe('getSemanticWorldInfoEntries', () => {
             expect.any(String),
             'msg4\nmsg5',
             expect.any(Number),
-            settings
+            settings,
+            expect.objectContaining({ minSimilarity: 0.3 })
         );
+    });
+
+    it('passes low raw-RRF scores when Qdrant already enforced dense cosineFloorApplied server-side', async () => {
+        const settings = {
+            enabled_world_info: true,
+            vector_backend: 'qdrant',
+            world_info_threshold: 0.58,
+            world_info_top_k: 3,
+            vectfox_collection_registry: ['vf_lorebook_global_test_T0'],
+        };
+        queryCollection.mockResolvedValue({
+            hashes: [77],
+            metadata: [{ entryUid: 77, text: 'Server-filtered lore entry', score: 0.032, cosineFloorApplied: true }],
+        });
+
+        const entries = await getSemanticWorldInfoEntries(['Tell me about the law'], [], settings);
+        expect(entries).toHaveLength(1);
+        expect(entries[0].uid).toBe(77);
     });
 
     it('should include lorebook name and collection info in results', async () => {
@@ -842,4 +863,38 @@ describe('Edge Cases', () => {
         expect(result[0].lorebookName).toBe('Book One');
         expect(result[1].lorebookName).toBe('Book Two');
     });
+
+    it('prefers meta.entryUid over meta.uid/meta.hash for active-entry deduplication and passes recentMessages to activation', async () => {
+        const settings = {
+            enabled_world_info: true,
+            world_info_threshold: 0.3,
+            world_info_top_k: 3,
+            world_info_query_depth: 2,
+            vectfox_collection_registry: ['vf_lorebook_global_book1_T0'],
+        };
+
+        queryCollection.mockResolvedValue({
+            hashes: [999, 1000],
+            metadata: [
+                { entryUid: 42, hash: 999, text: 'Already active via ST keyword', score: 0.9 },
+                { entryUid: 43, hash: 1000, text: 'New semantic lorebook hit', score: 0.8 },
+            ],
+        });
+
+        const recentMessages = ['oldest ignored', 'middle kept', 'newest kept'];
+        const activeEntries = [{ uid: 42, content: 'Different formatting' }];
+        const result = await getSemanticWorldInfoEntries(recentMessages, activeEntries, settings);
+
+        // Verify shouldCollectionActivate received recentMessages
+        expect(shouldCollectionActivate).toHaveBeenCalledWith(
+            'vf_lorebook_global_book1_T0',
+            expect.objectContaining({ recentMessages }),
+        );
+        // Verify newest 2 messages were queried (not oldest)
+        expect(queryCollection.mock.calls[0][1]).toBe('middle kept\nnewest kept');
+        // Verify entryUid 42 was deduplicated against activeEntries uid 42
+        expect(result).toHaveLength(1);
+        expect(result[0].uid).toBe(43);
+    });
 });
+

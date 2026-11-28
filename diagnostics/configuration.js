@@ -20,11 +20,9 @@ const CHAT_NOT_APPLICABLE_MESSAGE = 'Not applicable (EventBase mode — chat is 
  * Checks if there are ANY enabled collections that can be queried during generation.
  */
 export function checkChatEnabled(settings) {
-    const chatEnabled = settings.enabled_chats;
-
     const registry = getCollectionRegistry();
-    let otherEnabledCount = 0;
-    const otherEnabledNames = [];
+    let enabledCount = 0;
+    const enabledNames = [];
 
     for (const registryKey of registry) {
         let collectionId = registryKey;
@@ -33,41 +31,30 @@ export function checkChatEnabled(settings) {
         }
 
         if (isCollectionEnabled(registryKey)) {
-            otherEnabledCount++;
-            if (otherEnabledNames.length < 3) {
-                otherEnabledNames.push(collectionId.substring(0, 20));
+            enabledCount++;
+            if (enabledNames.length < 3) {
+                enabledNames.push(collectionId.substring(0, 20));
             }
         }
     }
 
-    const hasAnyEnabled = chatEnabled || otherEnabledCount > 0;
-
-    if (!hasAnyEnabled) {
+    if (enabledCount === 0) {
         return {
             name: 'RAG Query Status',
             status: 'warning',
-            message: 'No collections enabled for querying. Enable chat vectorization or enable other collections in the Database Browser.',
-            fixable: true,
-            fixAction: 'enable_chats'
+            message: 'No collections enabled for querying. Vectorize a chat or enable a collection in the Database Browser.',
+            fixable: false,
         };
     }
 
-    // Build status message
-    const parts = [];
-    if (chatEnabled) {
-        parts.push('Chat: enabled');
-    }
-    if (otherEnabledCount > 0) {
-        const names = otherEnabledNames.length < otherEnabledCount
-            ? `${otherEnabledNames.join(', ')}... (+${otherEnabledCount - otherEnabledNames.length} more)`
-            : otherEnabledNames.join(', ');
-        parts.push(`Other collections: ${otherEnabledCount} enabled`);
-    }
+    const summary = enabledNames.length < enabledCount
+        ? `${enabledNames.join(', ')}... (+${enabledCount - enabledNames.length} more)`
+        : enabledNames.join(', ');
 
     return {
         name: 'RAG Query Status',
         status: 'pass',
-        message: parts.join(' | ')
+        message: `${enabledCount} collection(s) enabled (${summary})`,
     };
 }
 
@@ -111,34 +98,34 @@ export function checkScoreThreshold(settings) {
 }
 
 /**
- * Check: Insert and query counts
+ * Check: Query depth and retrieval counts
  */
 export function checkInsertQueryCounts(settings) {
-    const insert = settings.insert;
-    const query = settings.query;
+    const topK = settings.top_k ?? 6;
+    const query = settings.query ?? 3;
 
-    if (insert < 1 || query < 1) {
+    if (topK < 1 || query < 1) {
         return {
-            name: 'Insert/Query Counts',
+            name: 'Retrieval / Query Counts',
             status: 'fail',
-            message: `Invalid counts (insert: ${insert}, query: ${query}). Must be >= 1`,
+            message: `Invalid counts (top_k: ${topK}, query: ${query}). Must be >= 1`,
             fixable: true,
             fixAction: 'fix_counts'
         };
     }
 
-    if (insert > 20 || query > 20) {
+    if (topK > 30 || query > 20) {
         return {
-            name: 'Insert/Query Counts',
+            name: 'Retrieval / Query Counts',
             status: 'warning',
-            message: `High counts (insert: ${insert}, query: ${query}). May use too much context`
+            message: `High counts (top_k: ${topK}, query: ${query}). May use too much context`
         };
     }
 
     return {
-        name: 'Insert/Query Counts',
+        name: 'Retrieval / Query Counts',
         status: 'pass',
-        message: `Insert: ${insert}, Query: ${query}`
+        message: `Top-K: ${topK}, Query Depth: ${query}`
     };
 }
 

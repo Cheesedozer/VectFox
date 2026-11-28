@@ -56,6 +56,21 @@ const CHAT_COMPLETIONS_ENDPOINT = '/api/backends/chat-completions/generate';
  *        `reasoning.effort`). Omitted when absent, so the model's default applies.
  * @returns {Promise<{ok: true, status: number, data: any} | {ok: false, status: number, errText: string}>}
  */
+function _parseRetryAfterMs(headerVal) {
+    if (!headerVal) return null;
+    const trimmed = String(headerVal).trim();
+    if (!trimmed) return null;
+    const secs = Number(trimmed);
+    if (Number.isFinite(secs) && secs >= 0) {
+        return Math.round(secs * 1000);
+    }
+    const dateMs = Date.parse(trimmed);
+    if (Number.isFinite(dateMs)) {
+        return Math.max(0, dateMs - Date.now());
+    }
+    return null;
+}
+
 export async function callChatCompletion({
     provider,
     model,
@@ -66,8 +81,13 @@ export async function callChatCompletion({
     vllmUrl,
     responseFormat,
     reasoningEffort,
+    abortSignal,
 }) {
     const isVllm = provider === 'vllm';
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = (abortSignal && typeof AbortSignal?.any === 'function')
+        ? AbortSignal.any([abortSignal, timeoutSignal])
+        : (abortSignal || timeoutSignal);
 
     const response = await fetch(CHAT_COMPLETIONS_ENDPOINT, {
         method: 'POST',
@@ -82,12 +102,13 @@ export async function callChatCompletion({
             ...(responseFormat ? { response_format: responseFormat } : {}),
             ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
     });
 
     if (!response.ok) {
         const errText = await response.text().catch(() => response.statusText);
-        return { ok: false, status: response.status, errText };
+        const retryAfterMs = _parseRetryAfterMs(response.headers?.get?.('Retry-After'));
+        return { ok: false, status: response.status, errText, retryAfterMs };
     }
 
     return { ok: true, status: response.status, data: await response.json() };

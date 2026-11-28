@@ -263,9 +263,9 @@ export class QdrantBackend extends VectorBackend {
         const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
 
         // Compute sparse vectors per item. The browser owns tokenization (CJK pipeline lives
-        // here), so we encode each item's text into Qdrant's {indices, values} format and
-        // ship it as opaque payload to the plugin. Single path for Qdrant.
-        const { encodeSparseVector } = await import('../core/sparse-vector-encoder.js');
+        // here), so we encode each item's clean text + keywords + 2x-boosted title into
+        // Qdrant's {indices, values} sparse format while keeping dense text clean.
+        const { encodeSparseDocument } = await import('../core/sparse-vector-encoder.js');
 
         // Batch items to avoid exceeding Qdrant's 32MB payload limit
         // Qdrant's default limit is 33554432 bytes (32MB)
@@ -292,12 +292,15 @@ export class QdrantBackend extends VectorBackend {
                     backend: BACKEND_TYPE,
                     collectionId: actualCollectionId,
                     items: batch.map(item => {
-                        // Include keywords in the text for embedding/indexing
-                        let textWithKeywords = item.text || '';
-                        if (item.keywords && item.keywords.length > 0) {
-                            const keywordTexts = item.keywords.map(kw => kw.text || kw).join(' ');
-                            textWithKeywords += ` [KEYWORDS: ${keywordTexts}]`;
-                        }
+                        // Keep dense embedding text clean: NEVER append `[KEYWORDS: ...]`
+                        // and strip EventBase's sparse-only `KEYS:` line from dense text.
+                        const rawText = String(item.text || '');
+                        const denseText = rawText.replace(/\nKEYS:[^\n]*/g, '').trimEnd();
+                        const sparseTitle = item.metadata?.entryName || item.metadata?.name || '';
+                        const sparseKeywords = [
+                            ...(Array.isArray(item.keywords) ? item.keywords : []),
+                            ...(Array.isArray(item.metadata?.keywords) && !Array.isArray(item.keywords) ? item.metadata.keywords : []),
+                        ];
 
                         const metadata = {
                             ...item.metadata,
@@ -314,15 +317,17 @@ export class QdrantBackend extends VectorBackend {
                             metadata.content_type = strippedCollectionId;
                         }
 
-                        // Tokenize the same text we use for the dense embed (textWithKeywords)
-                        // so BM25 hits include the [KEYWORDS: ...] suffix terms.
                         return {
                             hash: item.hash,
-                            text: textWithKeywords,
+                            text: denseText,
                             index: item.index,
                             vector: item.vector,
                             metadata,
-                            sparseVector: encodeSparseVector(textWithKeywords),
+                            sparseVector: encodeSparseDocument({
+                                text: denseText,
+                                title: sparseTitle,
+                                keywords: sparseKeywords,
+                            }),
                         };
                     }),
                     nativeSparse: true,
@@ -426,7 +431,7 @@ export class QdrantBackend extends VectorBackend {
             searchText: searchText,
             topK: topK,
             threshold: 0.0,
-            eventbaseDebug: !!settings.eventbase_debug_qdrant_backend,
+            eventbaseDebug: !!(settings.debug_domain?.qdrant || settings.eventbase_debug_qdrant_backend),
             ...getEmbeddingRequestParams(settings),
         };
 
@@ -487,10 +492,10 @@ export class QdrantBackend extends VectorBackend {
         // Format results to match expected output
         const hashes = data.results.map(r => r.hash);
         const metadata = data.results.map(r => ({
+            ...(r.metadata || {}),
             hash: r.hash,
             text: r.text,
             score: r.score,
-            ...r.metadata,
         }));
 
         return { hashes, metadata };
@@ -632,10 +637,11 @@ export class QdrantBackend extends VectorBackend {
      * Get a single chunk by hash
      */
     async getChunk(collectionId, hash, settings) {
-        const actualCollectionId = this._stripRegistryPrefix(collectionId);
+        const strippedCollectionId = this._stripRegistryPrefix(collectionId);
+        const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
         const response = await fetch(`/api/plugins/similharity/chunks/${encodeURIComponent(hash)}?` + new URLSearchParams({
             backend: BACKEND_TYPE,
-            collectionId: actualCollectionId, // Use separate collection per content type
+            collectionId: actualCollectionId,
             source: settings.source || 'transformers',
             model: getModelFromSettings(settings),
         }), {
@@ -656,19 +662,26 @@ export class QdrantBackend extends VectorBackend {
      * List chunks with pagination
      */
     async listChunks(collectionId, settings, options = {}) {
-        const actualCollectionId = this._stripRegistryPrefix(collectionId);
+        const strippedCollectionId = this._stripRegistryPrefix(collectionId);
+        const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
+        const body = {
+            backend: BACKEND_TYPE,
+            collectionId: actualCollectionId,
+            source: settings.source || 'transformers',
+            model: getModelFromSettings(settings),
+            offset: options.offset || 0,
+            limit: options.limit || 100,
+            includeVectors: options.includeVectors || false,
+        };
+        if (settings.qdrant_multitenancy) {
+            body.filter = {
+                must: [{ key: 'content_type', match: { value: strippedCollectionId } }],
+            };
+        }
         const response = await fetch('/api/plugins/similharity/chunks/list', {
             method: 'POST',
             headers: getRequestHeaders(),
-            body: JSON.stringify({
-                backend: BACKEND_TYPE,
-                collectionId: actualCollectionId, // Use separate collection per content type
-                source: settings.source || 'transformers',
-                model: getModelFromSettings(settings),
-                offset: options.offset || 0,
-                limit: options.limit || 100,
-                includeVectors: options.includeVectors || false,
-            }),
+            body: JSON.stringify(body),
         });
 
         if (!response.ok) {
@@ -683,16 +696,24 @@ export class QdrantBackend extends VectorBackend {
      * Update chunk text (triggers re-embedding)
      */
     async updateChunkText(collectionId, hash, newText, settings) {
-        const actualCollectionId = this._stripRegistryPrefix(collectionId);
+        const strippedCollectionId = this._stripRegistryPrefix(collectionId);
+        const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
+        let sparseVector;
+        try {
+            const { encodeSparseVector } = await import('../core/sparse-vector-encoder.js');
+            sparseVector = encodeSparseVector(newText);
+        } catch (err) {
+            log.warn('[Qdrant] Failed to encode sparse vector for updateChunkText:', err?.message || err);
+        }
         const response = await fetch(`/api/plugins/similharity/chunks/${encodeURIComponent(hash)}/text`, {
             method: 'PATCH',
             headers: getRequestHeaders(),
             body: JSON.stringify({
                 backend: BACKEND_TYPE,
-                collectionId: actualCollectionId, // Use separate collection per content type
+                collectionId: actualCollectionId,
                 text: newText,
-                source: settings.source || 'transformers',
-                model: getModelFromSettings(settings),
+                ...(sparseVector ? { sparseVector } : {}),
+                ...getEmbeddingRequestParams(settings),
             }),
         });
 
@@ -708,13 +729,14 @@ export class QdrantBackend extends VectorBackend {
      * Update chunk metadata (no re-embedding)
      */
     async updateChunkMetadata(collectionId, hash, metadata, settings) {
-        const actualCollectionId = this._stripRegistryPrefix(collectionId);
+        const strippedCollectionId = this._stripRegistryPrefix(collectionId);
+        const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
         const response = await fetch(`/api/plugins/similharity/chunks/${encodeURIComponent(hash)}/metadata`, {
             method: 'PATCH',
             headers: getRequestHeaders(),
             body: JSON.stringify({
                 backend: BACKEND_TYPE,
-                collectionId: actualCollectionId, // Use separate collection per content type
+                collectionId: actualCollectionId,
                 metadata: metadata,
                 source: settings.source || 'transformers',
                 model: getModelFromSettings(settings),
@@ -733,16 +755,23 @@ export class QdrantBackend extends VectorBackend {
      * Get collection statistics
      */
     async getStats(collectionId, settings) {
-        const actualCollectionId = this._stripRegistryPrefix(collectionId);
+        const strippedCollectionId = this._stripRegistryPrefix(collectionId);
+        const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
+        const body = {
+            backend: BACKEND_TYPE,
+            collectionId: actualCollectionId,
+            source: settings.source || 'transformers',
+            model: getModelFromSettings(settings),
+        };
+        if (settings.qdrant_multitenancy) {
+            body.filter = {
+                must: [{ key: 'content_type', match: { value: strippedCollectionId } }],
+            };
+        }
         const response = await fetch('/api/plugins/similharity/chunks/stats', {
             method: 'POST',
             headers: getRequestHeaders(),
-            body: JSON.stringify({
-                backend: BACKEND_TYPE,
-                collectionId: actualCollectionId, // Use separate collection per content type
-                source: settings.source || 'transformers',
-                model: getModelFromSettings(settings),
-            }),
+            body: JSON.stringify(body),
         });
 
         if (!response.ok) {
@@ -845,10 +874,12 @@ export class QdrantBackend extends VectorBackend {
                 textWeight,
                 fusionMethod,
                 rrfK,
-                eventbaseDebug: !!settings.eventbase_debug_qdrant_backend,
+                eventbaseDebug: !!(settings.debug_domain?.qdrant || settings.eventbase_debug_qdrant_backend),
                 prefetchLimit: topK * 4,
             },
             sparseQueryVector,
+            ...(Array.isArray(hybridOptions?.queryVector) && hybridOptions.queryVector.length > 0 ? { queryVector: hybridOptions.queryVector } : {}),
+            ...(typeof hybridOptions?.minSimilarity === 'number' && hybridOptions.minSimilarity > 0 ? { minSimilarity: hybridOptions.minSimilarity } : {}),
             ...getEmbeddingRequestParams(settings),
         };
 
@@ -889,6 +920,7 @@ export class QdrantBackend extends VectorBackend {
                 return {
                     hashes: data.results.map(r => r.hash),
                     metadata: data.results.map(r => ({
+                        ...(r.metadata || {}),
                         hash: r.hash,
                         text: r.text,
                         score: r.score,
@@ -897,7 +929,7 @@ export class QdrantBackend extends VectorBackend {
                         fusionMethod: r.fusionMethod || 'rrf',
                         hybridSearch: true,
                         nativeSparse: true,
-                        ...r.metadata,
+                        cosineFloorApplied: Boolean(r.cosineFloorApplied || data.cosineFloorApplied),
                     }))
                 };
             }
@@ -914,7 +946,14 @@ export class QdrantBackend extends VectorBackend {
             log.warn(`[Qdrant timing] hybridQuery FAILED after ${failMs}ms (exception): ${error.message}. ${_embedTimeoutHint(settings)}`);
         }
 
-        return this.queryCollection(collectionId, searchText, topK, settings);
+        try {
+            return await this.queryCollection(collectionId, searchText, topK, settings);
+        } catch (fallbackErr) {
+            if (fallbackErr && typeof fallbackErr === 'object') {
+                fallbackErr._alreadyFellBackToVector = true;
+            }
+            throw fallbackErr;
+        }
     }
 
     /**
@@ -938,7 +977,7 @@ export class QdrantBackend extends VectorBackend {
      * @param {number} topK - Outer formula limit (typically finalTopK × 2 for dedup overfetch)
      * @param {object} settings - VectFox settings
      * @param {object} rerankParams - { weights, chatLength, halfLife, minImportance, visibleThreshold, applyContextDedupFilter, rrfScoreScale? }
-     * @param {object} hybridOptions - { prefetchLimit }
+     * @param {object} hybridOptions - { prefetchLimit, queryVector? }
      * @returns {Promise<{hashes:number[], metadata:object[]}>}
      */
     async hybridQueryWithRerank(collectionId, searchText, topK, settings, rerankParams, hybridOptions = {}, filters = {}) {
@@ -989,11 +1028,12 @@ export class QdrantBackend extends VectorBackend {
             threshold: 0.0,
             hybrid: true,
             hybridOptions: {
-                eventbaseDebug: !!settings.eventbase_debug_qdrant_backend,
+                eventbaseDebug: !!(settings.debug_domain?.qdrant || settings.eventbase_debug_qdrant_backend),
                 prefetchLimit: hybridOptions.prefetchLimit || topK * 4,
             },
             sparseQueryVector,
             rerankParams,
+            ...(Array.isArray(hybridOptions?.queryVector) && hybridOptions.queryVector.length > 0 ? { queryVector: hybridOptions.queryVector } : {}),
             ...getEmbeddingRequestParams(settings),
         };
 
@@ -1026,6 +1066,7 @@ export class QdrantBackend extends VectorBackend {
                 return {
                     hashes: data.results.map(r => r.hash),
                     metadata: data.results.map(r => ({
+                        ...(r.metadata || {}),
                         hash: r.hash,
                         text: r.text,
                         score: r.score,                  // = formula score
@@ -1034,7 +1075,7 @@ export class QdrantBackend extends VectorBackend {
                         hybridSearch: true,
                         nativeSparse: true,
                         rerankApplied: true,
-                        ...r.metadata,
+                        cosineFloorApplied: Boolean(r.cosineFloorApplied || data.cosineFloorApplied),
                     }))
                 };
             }

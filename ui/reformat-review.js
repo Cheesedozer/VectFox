@@ -1,29 +1,40 @@
 /**
  * ============================================================================
- * AUTO-REFORMAT REVIEW MODAL
+ * AUTO-REFORMAT REVIEW MODAL (Hands-Off, Flagged-First, Paginated)
  * ============================================================================
- * Full before/after review for Auto-Reformat output. Runs BEFORE any
- * collection/hash/backend exists for the content being vectorized, so this
- * is its own fixed modal — not injected into content-vectorizer.js's DOM and
- * not wired to a live collection (unlike ui/chunk-visualizer.js, whose state
- * is keyed to an already-inserted collection's hashes).
- *
- * Reuses chunk-visualizer.js's dirty-tracking idiom (capture the original
- * value, flip a visual flag when the user edits a field) applied per-record
- * instead of per-stored-chunk — see _bindDirtyTracking() below.
- *
- * This module only renders and collects user decisions; it does not touch
- * the reformat cache, sourceHash, or vector DB. The caller (content-vectorizer.js)
- * owns that — see openReformatReview()'s onAccept/onDiscard/onRerun callbacks.
+ * Before/after review for Auto-Reformat output. Designed to stay instant even
+ * on 300-page wikis (500+ entries):
+ *   - Summary bar reports clean, merged, skipped duplicates, and warnings/conflicts.
+ *   - Filter pills default to Flagged & Conflicts when any exist, or a compact
+ *     clean-run confirmation banner when 0 flags exist (never rendering 500
+ *     heavy cards eagerly).
+ *   - Paginates rendered cards 50 at a time ("Load 50 more") and syncs edits
+ *     directly into the backing `_records` array so off-page entries are always
+ *     preserved on Accept & Continue.
+ *   - Lazy-loads the Original Source panel only when expanded.
+ *   - Surfaces contradiction badges and a "Retry N failed batch(es)" action.
  * ============================================================================
  */
 
 import StringUtils from '../utils/string-utils.js';
 
+const PAGE_SIZE = 50;
+
 let _onAccept = null;
 let _onDiscard = null;
 let _onRerun = null;
-let _records = []; // working copy: validated reformatted chunks + _accepted/_grounded flags
+let _onRetryFailedBatches = null;
+let _records = []; // working copy: validated reformatted chunks + _id/_accepted/_editedInReview
+let _updates = []; // cross-collection updates from Option D dedup
+let _skippedDuplicates = [];
+let _conflicts = [];
+let _dedupStats = null;
+let _failedBatchIndices = [];
+let _sourceText = '';
+let _sourceRendered = false;
+let _activeFilter = 'flagged'; // 'flagged' | 'merged' | 'all' | 'clean_summary'
+let _searchQuery = '';
+let _pageLimit = PAGE_SIZE;
 
 function _escapeHtml(text) {
     return StringUtils.escapeHtml(String(text ?? ''));
@@ -43,8 +54,6 @@ function _parseCsv(text) {
 /**
  * Renders {target, type}[] relationships as a comma-separated string for the
  * editable text field — "Solaris (is the mentor of), Ironclad Agency".
- * The "(type)" suffix is omitted when type is empty. Tolerates legacy v1
- * plain strings (rendered as-is).
  * @param {Array<{target: string, type: string}|string>} relationships
  * @returns {string}
  */
@@ -64,10 +73,6 @@ function _relationshipsToCsv(relationships) {
 
 /**
  * Re-parses the edited relationships CSV field back into {target, type}[].
- * A trailing "(...)" on an item is read as the type; an item without one
- * gets an empty type. This means a legacy parenthetical-in-name entry loses
- * its parens into `type` on round-trip — acceptable, since that's exactly
- * the structure the parenthetical was expressing.
  * @param {string} text
  * @returns {Array<{target: string, type: string}>}
  */
@@ -81,31 +86,63 @@ function _parseRelationshipsCsv(text) {
     });
 }
 
+function _isRecordFlagged(record) {
+    return record._nameGrounded === false
+        || (record._ungroundedAliases?.length > 0)
+        || Boolean(record._contradictionNote);
+}
+
+function _isRecordMerged(record) {
+    return Boolean(record._dedupMerged);
+}
+
 /**
  * Opens the Auto-Reformat review modal.
- *
- * @param {object} params
- * @param {object[]} params.chunks - Validated reformatted records from reformatDocument()
- *        (each carries entry_type/name/aliases/affiliation/relationships/keywords/hidden/body
- *        plus _nameGrounded/_ungroundedAliases from the hard hallucination guardrail, and
- *        _ungroundedKeywords from the softer, advisory-only keyword grounding check)
- * @param {string[]} params.warnings - Batch-level warnings (truncation, per-batch failures)
- * @param {string} params.sourceText - Full prepared source text, shown read-only for reference
- * @param {string} params.sourceName
- * @param {string} params.contentType
- * @param {(acceptedRecords: object[]) => void} params.onAccept - Called with the
- *        kept (accepted, possibly edited) records, NOT yet expanded for oversized
- *        bodies — caller runs expandOversizedChunk() and freezes the cache.
- * @param {() => void} params.onDiscard - User chose to fall back to manual chunking.
- * @param {() => void} params.onRerun - User wants to discard this draft and re-run the LLM pass.
  */
-export function openReformatReview({ chunks, warnings = [], sourceText = '', sourceName = '', contentType = '', onAccept, onDiscard, onRerun }) {
+export function openReformatReview({
+    chunks,
+    warnings = [],
+    failedBatchIndices = [],
+    dedupStats = null,
+    toUpdateExisting = [],
+    skippedDuplicates = [],
+    conflicts = [],
+    sourceText = '',
+    sourceName = '',
+    contentType = '',
+    onAccept,
+    onDiscard,
+    onRerun,
+    onRetryFailedBatches = null,
+}) {
     _onAccept = onAccept;
     _onDiscard = onDiscard;
     _onRerun = onRerun;
-    _records = (chunks || []).map((c, i) => ({ ...c, _id: i, _accepted: true }));
+    _onRetryFailedBatches = onRetryFailedBatches;
+    _records = (chunks || []).map((c, i) => ({
+        ...c,
+        _id: i,
+        _accepted: true,
+        _editedInReview: false,
+    }));
+    _updates = (toUpdateExisting || []).map((u, i) => ({
+        ...u,
+        _updateId: i,
+        _accepted: true,
+    }));
+    _skippedDuplicates = Array.isArray(skippedDuplicates) ? skippedDuplicates : [];
+    _conflicts = Array.isArray(conflicts) ? conflicts : [];
+    _dedupStats = dedupStats || null;
+    _failedBatchIndices = Array.isArray(failedBatchIndices) ? failedBatchIndices : [];
+    _sourceText = String(sourceText || '');
+    _sourceRendered = false;
+    _searchQuery = '';
+    _pageLimit = PAGE_SIZE;
 
-    _createModal({ warnings, sourceText, sourceName, contentType });
+    const flaggedCount = _countFlagged();
+    _activeFilter = flaggedCount > 0 ? 'flagged' : (_records.length > 20 ? 'clean_summary' : 'all');
+
+    _createModal({ warnings, sourceName, contentType });
     _renderRecords();
     _bindEvents();
 
@@ -116,7 +153,17 @@ export function closeReformatReview() {
     $('#vectfox_rr_modal').fadeOut(200, function () { $(this).remove(); });
 }
 
-function _createModal({ warnings, sourceText, sourceName, contentType }) {
+function _countFlagged() {
+    const recFlagged = _records.filter(_isRecordFlagged).length;
+    const updFlagged = _updates.filter(u => Boolean(u.contradictionNote)).length;
+    return recFlagged + updFlagged;
+}
+
+function _countMerged() {
+    return _records.filter(_isRecordMerged).length + _updates.length;
+}
+
+function _createModal({ warnings, sourceName, contentType }) {
     $('#vectfox_rr_modal').remove();
 
     const warningsHtml = warnings.length
@@ -124,6 +171,28 @@ function _createModal({ warnings, sourceText, sourceName, contentType }) {
              <i class="fa-solid fa-triangle-exclamation"></i>
              <div>${warnings.map(w => `<div>${_escapeHtml(w)}</div>`).join('')}</div>
            </div>`
+        : '';
+
+    const flaggedCount = _countFlagged();
+    const mergedCount = _countMerged();
+    const skippedCount = _skippedDuplicates.length;
+    const cleanCount = Math.max(0, _records.length - _records.filter(_isRecordFlagged).length);
+    const totalWarningsAndConflicts = warnings.length + _conflicts.length + _records.filter(r => r._nameGrounded === false || r._ungroundedAliases?.length > 0).length;
+
+    const summaryStatsHtml = `
+        <div class="vectfox-rr-stats-bar">
+            <span class="vectfox-rr-stat-chip vectfox-rr-stat-clean"><i class="fa-solid fa-circle-check"></i> <strong>${cleanCount}</strong> clean</span>
+            ${mergedCount > 0 ? `<span class="vectfox-rr-stat-chip vectfox-rr-stat-merged"><i class="fa-solid fa-code-merge"></i> <strong>${mergedCount}</strong> merged/updated</span>` : ''}
+            ${skippedCount > 0 ? `<span class="vectfox-rr-stat-chip vectfox-rr-stat-skipped"><i class="fa-solid fa-filter"></i> <strong>${skippedCount}</strong> skipped duplicates</span>` : ''}
+            ${totalWarningsAndConflicts > 0 ? `<span class="vectfox-rr-stat-chip vectfox-rr-stat-warn"><i class="fa-solid fa-triangle-exclamation"></i> <strong>${totalWarningsAndConflicts}</strong> warnings/conflicts</span>` : `<span class="vectfox-rr-stat-chip vectfox-rr-stat-clean">0 warnings/conflicts</span>`}
+            ${_dedupStats?.vectorsReused ? `<span class="vectfox-rr-stat-chip" title="Embeddings computed for dedup are reused on save"><i class="fa-solid fa-bolt"></i> ${_dedupStats.vectorsReused} vectors cached</span>` : ''}
+        </div>
+    `;
+
+    const retryBtnHtml = (_failedBatchIndices.length > 0 && _onRetryFailedBatches)
+        ? `<button class="vectfox-btn vectfox-btn-secondary vectfox-rr-retry-failed" id="vectfox_rr_retry_failed">
+               <i class="fa-solid fa-rotate-right"></i> Retry ${_failedBatchIndices.length} failed batch${_failedBatchIndices.length === 1 ? '' : 'es'}
+           </button>`
         : '';
 
     const html = `
@@ -137,21 +206,37 @@ function _createModal({ warnings, sourceText, sourceName, contentType }) {
                 <div class="vectfox-rr-body">
                     ${warningsHtml}
                     <div class="vectfox-rr-summary">
-                        <span><strong id="vectfox_rr_count">0</strong> entries extracted from <strong>${_escapeHtml(sourceName)}</strong> (${_escapeHtml(contentType)})</span>
-                        <span class="vectfox-rr-hint">Review each entry below. Uncheck to drop one, edit any field to correct it, then Accept &amp; Continue.</span>
+                        <span><strong id="vectfox_rr_count">${_records.length}</strong> entries ready from <strong>${_escapeHtml(sourceName)}</strong> (${_escapeHtml(contentType)})</span>
+                        <button type="button" class="vectfox-btn vectfox-btn-secondary vectfox-rr-source-toggle" id="vectfox_rr_toggle_source">
+                            <i class="fa-solid fa-file-lines"></i> View Original Source (${Math.round(_sourceText.length / 1024)} KB)
+                        </button>
                     </div>
-                    <div class="vectfox-rr-columns">
-                        <div class="vectfox-rr-source-panel">
-                            <div class="vectfox-rr-panel-title">Original source</div>
-                            <pre class="vectfox-rr-source-text">${_escapeHtml(sourceText)}</pre>
+                    ${summaryStatsHtml}
+                    <div class="vectfox-rr-toolbar">
+                        <div class="vectfox-rr-pills">
+                            <button type="button" class="vectfox-rr-pill ${_activeFilter === 'flagged' || _activeFilter === 'clean_summary' ? 'active' : ''}" data-filter="flagged">
+                                Flagged &amp; Conflicts (${flaggedCount})
+                            </button>
+                            <button type="button" class="vectfox-rr-pill ${_activeFilter === 'merged' ? 'active' : ''}" data-filter="merged">
+                                Merged &amp; Updates (${mergedCount})
+                            </button>
+                            <button type="button" class="vectfox-rr-pill ${_activeFilter === 'all' ? 'active' : ''}" data-filter="all">
+                                All Entries (${_records.length})
+                            </button>
                         </div>
-                        <div class="vectfox-rr-records-panel" id="vectfox_rr_records"></div>
+                        <input type="search" id="vectfox_rr_search" class="vectfox-rr-search" placeholder="Search entries by name, alias, keyword, or body..." />
                     </div>
+                    <div class="vectfox-rr-source-drawer" id="vectfox_rr_source_drawer" style="display:none;">
+                        <div class="vectfox-rr-panel-title">Original source (read-only)</div>
+                        <pre class="vectfox-rr-source-text" id="vectfox_rr_source_pre"></pre>
+                    </div>
+                    <div class="vectfox-rr-records-panel" id="vectfox_rr_records"></div>
                 </div>
                 <div class="vectfox-rr-footer">
                     <button class="vectfox-btn vectfox-btn-secondary" id="vectfox_rr_discard">
                         <i class="fa-solid fa-rotate-left"></i> Discard &amp; Chunk Manually
                     </button>
+                    ${retryBtnHtml}
                     <button class="vectfox-btn vectfox-btn-secondary" id="vectfox_rr_rerun">
                         <i class="fa-solid fa-arrows-rotate"></i> Re-run Auto-Reformat
                     </button>
@@ -168,28 +253,40 @@ function _createModal({ warnings, sourceText, sourceName, contentType }) {
 }
 
 function _recordCardHtml(record) {
-    const ungrounded = !record._nameGrounded || (record._ungroundedAliases?.length > 0);
+    const ungrounded = record._nameGrounded === false || (record._ungroundedAliases?.length > 0);
+    const hasConflict = Boolean(record._contradictionNote);
+    const isMerged = Boolean(record._dedupMerged);
+
+    const conflictHtml = hasConflict
+        ? `<div class="vectfox-rr-conflict-badge">
+             <i class="fa-solid fa-scale-unbalanced"></i>
+             <div><strong>Source Conflict:</strong> ${_escapeHtml(record._contradictionNote)}</div>
+           </div>`
+        : '';
+
+    const mergedHtml = isMerged
+        ? `<div class="vectfox-rr-merged-badge">
+             <i class="fa-solid fa-code-merge"></i> Merged overlapping facts automatically during deduplication.
+           </div>`
+        : '';
+
     const warningHtml = ungrounded
         ? `<div class="vectfox-rr-hallucination-warning">
              <i class="fa-solid fa-triangle-exclamation"></i>
-             ${!record._nameGrounded ? `"${_escapeHtml(record.name)}" wasn't found in the source text — verify this wasn't invented.` : ''}
+             ${record._nameGrounded === false ? `"${_escapeHtml(record.name)}" wasn't found in the source text — verify this wasn't invented.` : ''}
              ${record._ungroundedAliases?.length ? `Alias(es) not found in source: ${_escapeHtml(record._ungroundedAliases.join(', '))}.` : ''}
            </div>`
         : '';
 
-    // Advisory-only, deliberately softer than warningHtml above: keywords are
-    // allowed to be inferred/thematic (unlike name/aliases), so a fuzzy-match
-    // miss here is common and often fine — not a hallucination signal on its
-    // own. Never contributes to the card-flagged styling below.
     const keywordAdvisoryHtml = record._ungroundedKeywords?.length
         ? `<div class="vectfox-rr-keyword-advisory">
              <i class="fa-solid fa-circle-info"></i>
-             Keyword(s) not closely matched in the source text (normal for inferred/thematic terms — just check they weren't fabricated): ${_escapeHtml(record._ungroundedKeywords.join(', '))}.
+             Keyword(s) not closely matched in the source text (normal for inferred/thematic terms): ${_escapeHtml(record._ungroundedKeywords.join(', '))}.
            </div>`
         : '';
 
     return `
-        <div class="vectfox-rr-card ${ungrounded ? 'vectfox-rr-card-flagged' : ''}" data-id="${record._id}">
+        <div class="vectfox-rr-card ${ungrounded || hasConflict ? 'vectfox-rr-card-flagged' : ''} ${record._editedInReview ? 'vectfox-rr-card-dirty' : ''}" data-id="${record._id}">
             <div class="vectfox-rr-card-header">
                 <label class="checkbox_label">
                     <input type="checkbox" class="vectfox-rr-accept-toggle" ${record._accepted ? 'checked' : ''} />
@@ -200,6 +297,8 @@ function _recordCardHtml(record) {
                         `<option value="${t}" ${t === record.entry_type ? 'selected' : ''}>${t}</option>`).join('')}
                 </select>
             </div>
+            ${conflictHtml}
+            ${mergedHtml}
             ${warningHtml}
             ${keywordAdvisoryHtml}
             <div class="vectfox-rr-field-row">
@@ -236,52 +335,173 @@ function _recordCardHtml(record) {
     `;
 }
 
+function _existingUpdateCardHtml(upd) {
+    const hasConflict = Boolean(upd.contradictionNote);
+    return `
+        <div class="vectfox-rr-card vectfox-rr-card-update ${hasConflict ? 'vectfox-rr-card-flagged' : ''}" data-update-id="${upd._updateId}">
+            <div class="vectfox-rr-card-header">
+                <label class="checkbox_label">
+                    <input type="checkbox" class="vectfox-rr-update-toggle" ${upd._accepted ? 'checked' : ''} />
+                    <span>Apply update to existing collection (${_escapeHtml(upd.collectionId)})</span>
+                </label>
+                <span class="vectfox-rr-entry-type">${_escapeHtml(upd.action === 'update_existing' ? 'supersede' : 'merge')}</span>
+            </div>
+            ${hasConflict ? `<div class="vectfox-rr-conflict-badge"><i class="fa-solid fa-scale-unbalanced"></i> <div><strong>Source Conflict:</strong> ${_escapeHtml(upd.contradictionNote)}</div></div>` : ''}
+            <div class="vectfox-rr-merged-badge">
+                <i class="fa-solid fa-database"></i> Existing entry <strong>${_escapeHtml(upd.existingName)}</strong> ← new entry <strong>${_escapeHtml(upd.sourceEntryName || '')}</strong> (similarity ${(Number(upd.score || 0) * 100).toFixed(0)}%)
+            </div>
+            <div class="vectfox-rr-field-row vectfox-rr-field-row-body">
+                <label>Updated Body</label>
+                <textarea class="vectfox-rr-field vectfox-rr-update-body" rows="4">${_escapeHtml(upd.updatedEntry?.body || '')}</textarea>
+            </div>
+        </div>
+    `;
+}
+
+function _matchesSearch(record, q) {
+    if (!q) return true;
+    const hay = [
+        record.name,
+        record.entry_type,
+        record.affiliation,
+        ...(Array.isArray(record.aliases) ? record.aliases : []),
+        ...(Array.isArray(record.keywords) ? record.keywords : []),
+        record.body,
+        record._contradictionNote,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+}
+
 function _renderRecords() {
     const container = $('#vectfox_rr_records');
-    container.html(_records.map(_recordCardHtml).join(''));
-    $('#vectfox_rr_count').text(_records.length);
-    _bindDirtyTracking();
+    const q = _searchQuery.trim().toLowerCase();
+    const acceptedCount = _records.filter(r => r._accepted).length;
+    $('#vectfox_rr_count').text(`${acceptedCount}/${_records.length}`);
+
+    // Clean-run banner when 0 flags exist and user hasn't typed a search or clicked All/Merged
+    if (_activeFilter === 'clean_summary' && !q) {
+        container.html(`
+            <div class="vectfox-rr-clean-banner">
+                <i class="fa-solid fa-circle-check"></i>
+                <div>
+                    <h4>All ${_records.length} entries look clean!</h4>
+                    <p>Zero hallucination warnings, zero contradictions, and zero failed batches${_skippedDuplicates.length ? ` (${_skippedDuplicates.length} duplicate(s) automatically skipped)` : ''}.</p>
+                    <p>Click <strong>Accept &amp; Continue</strong> below to finish immediately, or click <strong>All Entries (${_records.length})</strong> above to browse or edit individual cards.</p>
+                </div>
+            </div>
+        `);
+        return;
+    }
+
+    let filteredRecords = _records;
+    let filteredUpdates = [];
+
+    if (_activeFilter === 'flagged') {
+        filteredRecords = _records.filter(_isRecordFlagged);
+        filteredUpdates = _updates.filter(u => Boolean(u.contradictionNote));
+    } else if (_activeFilter === 'merged') {
+        filteredRecords = _records.filter(_isRecordMerged);
+        filteredUpdates = _updates;
+    }
+
+    if (q) {
+        filteredRecords = filteredRecords.filter(r => _matchesSearch(r, q));
+        filteredUpdates = filteredUpdates.filter(u =>
+            String(u.existingName || '').toLowerCase().includes(q)
+            || String(u.updatedEntry?.body || '').toLowerCase().includes(q)
+            || String(u.contradictionNote || '').toLowerCase().includes(q)
+        );
+    }
+
+    if (filteredRecords.length === 0 && filteredUpdates.length === 0) {
+        container.html(`
+            <div class="vectfox-rr-empty">
+                No entries match this filter${q ? ` for "${_escapeHtml(_searchQuery)}"` : ''}.
+            </div>
+        `);
+        return;
+    }
+
+    const visibleRecords = filteredRecords.slice(0, _pageLimit);
+    const remaining = filteredRecords.length - visibleRecords.length;
+
+    const htmlParts = [];
+    if (filteredUpdates.length > 0) {
+        htmlParts.push(...filteredUpdates.map(_existingUpdateCardHtml));
+    }
+    htmlParts.push(...visibleRecords.map(_recordCardHtml));
+
+    if (remaining > 0) {
+        const nextBatch = Math.min(PAGE_SIZE, remaining);
+        htmlParts.push(`
+            <button type="button" class="vectfox-btn vectfox-btn-secondary vectfox-rr-load-more" id="vectfox_rr_load_more">
+                Load ${nextBatch} more (${remaining} remaining)
+            </button>
+        `);
+    }
+
+    container.html(htmlParts.join(''));
+    _bindCardHandlers();
 }
 
 /**
- * Flags a card as edited (visual only) the moment any field differs from its
- * value at render time — mirrors chunk-visualizer.js's originalText/
- * hasUnsavedChanges pattern, applied per-record instead of per-stored-chunk.
- * Accept & Continue always serializes current field values regardless of
- * this flag; it's a review aid, not a save gate.
+ * Syncs live edits from visible cards directly back into `_records` and `_updates`
+ * so off-page cards (when paginated or filtered) are always preserved faithfully.
  */
-function _bindDirtyTracking() {
-    $('.vectfox-rr-card').each(function () {
+function _bindCardHandlers() {
+    $('#vectfox_rr_records .vectfox-rr-card[data-id]').each(function () {
         const card = $(this);
-        const originals = new Map();
-        card.find('.vectfox-rr-field').each(function () {
-            originals.set(this, $(this).val());
+        const id = Number(card.data('id'));
+        const rec = _records.find(r => r._id === id);
+        if (!rec) return;
+
+        card.find('.vectfox-rr-accept-toggle').on('change', function () {
+            rec._accepted = $(this).prop('checked');
+            const acceptedCount = _records.filter(r => r._accepted).length;
+            $('#vectfox_rr_count').text(`${acceptedCount}/${_records.length}`);
         });
+
+        card.find('.vectfox-rr-hidden-toggle').on('change', function () {
+            rec.hidden = $(this).prop('checked');
+            rec._editedInReview = true;
+            card.addClass('vectfox-rr-card-dirty');
+        });
+
         card.find('.vectfox-rr-field').on('input change', function () {
-            const isDirty = $(this).val() !== originals.get(this);
-            card.toggleClass('vectfox-rr-card-dirty', isDirty || card.find('.vectfox-rr-field').toArray().some(el => $(el).val() !== originals.get(el)));
+            const field = $(this).data('field');
+            const val = $(this).val();
+            if (field === 'entry_type') rec.entry_type = val;
+            else if (field === 'name') rec.name = String(val || '').trim();
+            else if (field === 'aliases') rec.aliases = _parseCsv(val);
+            else if (field === 'affiliation') rec.affiliation = String(val || '').trim();
+            else if (field === 'relationships') rec.relationships = _parseRelationshipsCsv(val);
+            else if (field === 'keywords') rec.keywords = _parseCsv(val);
+            else if (field === 'body') rec.body = String(val || '').trim();
+
+            rec._editedInReview = true;
+            card.addClass('vectfox-rr-card-dirty');
         });
     });
-}
 
-function _collectRecordFromCard(cardEl) {
-    const card = $(cardEl);
-    const id = Number(card.data('id'));
-    const original = _records.find(r => r._id === id) || {};
-    const get = (field) => card.find(`[data-field="${field}"]`).val();
+    $('#vectfox_rr_records .vectfox-rr-card-update[data-update-id]').each(function () {
+        const card = $(this);
+        const uid = Number(card.data('update-id'));
+        const upd = _updates.find(u => u._updateId === uid);
+        if (!upd) return;
 
-    return {
-        ...original,
-        entry_type: get('entry_type'),
-        name: String(get('name') || '').trim(),
-        aliases: _parseCsv(get('aliases')),
-        affiliation: String(get('affiliation') || '').trim(),
-        relationships: _parseRelationshipsCsv(get('relationships')),
-        keywords: _parseCsv(get('keywords')),
-        hidden: card.find('.vectfox-rr-hidden-toggle').prop('checked'),
-        body: String(get('body') || '').trim(),
-        _accepted: card.find('.vectfox-rr-accept-toggle').prop('checked'),
-    };
+        card.find('.vectfox-rr-update-toggle').on('change', function () {
+            upd._accepted = $(this).prop('checked');
+        });
+        card.find('.vectfox-rr-update-body').on('input change', function () {
+            if (upd.updatedEntry) upd.updatedEntry.body = String($(this).val() || '').trim();
+            card.addClass('vectfox-rr-card-dirty');
+        });
+    });
+
+    $('#vectfox_rr_load_more').off('click').on('click', () => {
+        _pageLimit += PAGE_SIZE;
+        _renderRecords();
+    });
 }
 
 function _bindEvents() {
@@ -295,17 +515,51 @@ function _bindEvents() {
         _onRerun?.();
     });
 
-    $('#vectfox_rr_accept').off('click').on('click', () => {
-        const accepted = $('.vectfox-rr-card').toArray()
-            .map(_collectRecordFromCard)
-            .filter(r => r._accepted && r.name && r.body);
+    $('#vectfox_rr_retry_failed').off('click').on('click', () => {
+        closeReformatReview();
+        _onRetryFailedBatches?.();
+    });
 
-        if (accepted.length === 0) {
-            toastr.warning('No entries were kept — nothing to accept. Uncheck none, or use Discard.', 'VectFox');
+    $('#vectfox_rr_toggle_source').off('click').on('click', () => {
+        const drawer = $('#vectfox_rr_source_drawer');
+        const opening = !drawer.is(':visible');
+        if (opening && !_sourceRendered) {
+            $('#vectfox_rr_source_pre').text(_sourceText);
+            _sourceRendered = true;
+        }
+        drawer.slideToggle(150);
+    });
+
+    $('.vectfox-rr-pill').off('click').on('click', function () {
+        const filter = $(this).data('filter');
+        $('.vectfox-rr-pill').removeClass('active');
+        $(this).addClass('active');
+        _activeFilter = filter === 'flagged' && _countFlagged() === 0 && _records.length > 20 ? 'clean_summary' : filter;
+        _pageLimit = PAGE_SIZE;
+        _renderRecords();
+    });
+
+    $('#vectfox_rr_search').off('input').on('input', function () {
+        _searchQuery = String($(this).val() || '');
+        if (_searchQuery.trim() && _activeFilter === 'clean_summary') {
+            _activeFilter = 'all';
+            $('.vectfox-rr-pill').removeClass('active');
+            $('.vectfox-rr-pill[data-filter="all"]').addClass('active');
+        }
+        _pageLimit = PAGE_SIZE;
+        _renderRecords();
+    });
+
+    $('#vectfox_rr_accept').off('click').on('click', () => {
+        const accepted = _records.filter(r => r._accepted && r.name && r.body);
+        const acceptedUpdates = _updates.filter(u => u._accepted && u.updatedEntry?.body);
+
+        if (accepted.length === 0 && acceptedUpdates.length === 0) {
+            toastr.warning('No entries were kept — nothing to accept. Check at least one entry, or use Discard.', 'VectFox');
             return;
         }
 
         closeReformatReview();
-        _onAccept?.(accepted);
+        _onAccept?.(accepted, acceptedUpdates);
     });
 }

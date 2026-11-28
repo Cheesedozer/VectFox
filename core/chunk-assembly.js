@@ -53,6 +53,8 @@ const BODY_MARK = '\u0000BODY\u0000';
  *        with the same subChunkIndex are used once
  * @returns {string}
  */
+const GLOSSARY_LINE_RE = /^\[Glossary: [^\]]+\]$/;
+
 export function joinStoredParts(parts) {
     const byIndex = new Map();
     for (const part of Array.isArray(parts) ? parts : []) {
@@ -62,8 +64,27 @@ export function joinStoredParts(parts) {
     const ordered = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, part]) => part);
     if (ordered.length === 0) return '';
 
+    const glossaryLines = [];
+    const seenGlossary = new Set();
+
     const bodies = ordered.map(part => {
-        const text = stripKeywordTail(part.text).trim();
+        const rawText = stripKeywordTail(part.text).trim();
+        // Pull out any [Glossary: ...] lines regardless of whether they were
+        // inserted before or after HIDDEN_TRUTH_TAG so prefix matching succeeds
+        // even on older stored collections, and deduplicate them across parts.
+        const keptLines = [];
+        for (const line of rawText.split('\n')) {
+            const trimmed = line.trim();
+            if (GLOSSARY_LINE_RE.test(trimmed)) {
+                if (!seenGlossary.has(trimmed)) {
+                    seenGlossary.add(trimmed);
+                    glossaryLines.push(trimmed);
+                }
+            } else {
+                keptLines.push(line);
+            }
+        }
+        const text = keptLines.join('\n').trim();
         const meta = part.metadata || {};
         const template = buildStoredText({ ...meta, body: BODY_MARK }, {
             part: Number(meta.subChunkIndex) || 0,
@@ -74,7 +95,11 @@ export function joinStoredParts(parts) {
         return fits ? text.slice(prefix.length, text.length - suffix.length).trim() : text;
     }).filter(Boolean);
 
-    return buildStoredText({ ...ordered[0].metadata, body: bodies.join('\n\n') });
+    const joinedBody = glossaryLines.length > 0
+        ? `${glossaryLines.join('\n')}\n${bodies.join('\n\n')}`
+        : bodies.join('\n\n');
+
+    return buildStoredText({ ...ordered[0].metadata, body: joinedBody });
 }
 
 /**

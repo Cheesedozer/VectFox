@@ -322,4 +322,20 @@ describe('buildPlannerUserMessage', () => {
         const out = buildPlannerUserMessage({ candidates: [{ text: 't', importance: 0 }] });
         expect(out).toContain('importance: 0');
     });
+
+    it('includes lore_queries guidance only when activeChunkCollections is non-empty', () => {
+        const withoutLore = buildPlannerUserMessage({ userMessage: 'hello', candidates: [] });
+        expect(withoutLore).not.toContain('lore_queries');
+
+        const withLore = buildPlannerUserMessage({
+            userMessage: 'What is the penalty under Imperial Law?',
+            candidates: [],
+            activeChunkCollections: ['qdrant:vf_wiki_laws', { name: 'Factions Guide' }],
+        });
+        expect(withLore).toContain('Active world lore / wiki / document collections:');
+        expect(withLore).toContain('qdrant:vf_wiki_laws');
+        expect(withLore).toContain('Factions Guide');
+        expect(withLore).toContain('lore_queries');
+    });
 });
+

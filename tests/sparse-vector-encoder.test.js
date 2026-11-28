@@ -14,6 +14,7 @@ vi.mock('../../../../extensions.js', () => ({
 
 import {
     encodeSparseVector,
+    encodeSparseDocument,
     encodeSparseQuery,
     hashToken,
 } from '../core/sparse-vector-encoder.js';
@@ -133,5 +134,29 @@ describe('hash collision rate', () => {
         const collisions = tokens.length - uniqueHashes.size;
         const rate = collisions / tokens.length;
         expect(rate).toBeLessThan(0.005);
+    });
+});
+
+describe('encodeSparseDocument', () => {
+    it('applies 2x weight to title tokens, includes keywords cleanly, and never adds literal "keyword" token pollution', () => {
+        const sv = encodeSparseDocument({
+            text: 'Aragorn defended the northern bridge.',
+            title: 'Bulwark',
+            keywords: [{ text: 'fortress', weight: 1.5 }, 'ironclad'],
+        });
+        const bulwarkIdx = hashToken('bulwark');
+        const aragornIdx = hashToken('aragorn');
+        const fortressIdx = hashToken('fortress');
+        const keywordLabelIdx = hashToken('keyword');
+
+        const weightOf = (idx) => {
+            const pos = sv.indices.indexOf(idx);
+            return pos >= 0 ? sv.values[pos] : 0;
+        };
+
+        expect(weightOf(bulwarkIdx)).toBe(2);
+        expect(weightOf(aragornIdx)).toBe(1);
+        expect(weightOf(fortressIdx)).toBe(1);
+        expect(weightOf(keywordLabelIdx)).toBe(0);
     });
 });

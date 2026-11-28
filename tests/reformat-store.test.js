@@ -15,6 +15,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import 'fake-indexeddb/auto';
 
 const mockSettings = vi.hoisted(() => ({ vectfox: {} }));
 vi.mock('../../../../extensions.js', () => ({
@@ -28,12 +29,19 @@ vi.mock('../../../../../script.js', () => ({
 }));
 
 import {
+    initReformatStore,
     getReformatCache,
+    getReformatCacheAsync,
     saveReformatCache,
     deleteReformatCache,
     recordReformatVectorization,
     invalidateReformatCacheForCollections,
     invalidateAllVectorizedReformatCaches,
+    saveReformatCheckpoint,
+    getReformatCheckpoint,
+    getReformatCheckpointAsync,
+    clearReformatCheckpoint,
+    _resetReformatStoreForTests,
 } from '../core/reformat-store.js';
 
 const HASH_A = 'hashA';
@@ -55,8 +63,9 @@ function seed(hash, { chunks = [{ text: 'x' }], ...rest } = {}) {
     });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
     mockSettings.vectfox = {};
+    await _resetReformatStoreForTests();
 });
 
 describe('saveReformatCache', () => {
@@ -198,5 +207,58 @@ describe('deleteReformatCache', () => {
         deleteReformatCache(HASH_A);
         expect(getReformatCache(HASH_A)).toBeNull();
         expect(() => deleteReformatCache(HASH_A)).not.toThrow();
+    });
+});
+
+describe('IndexedDB persistence & legacy migration', () => {
+    it('does NOT write large reformat caches into extension_settings.vectfox.reformat_cache', () => {
+        seed(HASH_A);
+        expect(mockSettings.vectfox.reformat_cache).toBeUndefined();
+    });
+
+    it('migrates legacy extension_settings.vectfox.reformat_cache entries into IndexedDB and clears settings.json', async () => {
+        mockSettings.vectfox.reformat_cache = {
+            [HASH_A]: {
+                chunks: [{ text: 'legacy chunk' }],
+                originalText: 'legacy orig',
+                contentType: 'document',
+                sourceName: 'legacy.txt',
+                acceptedAt: 1700000000000,
+                providerModel: 'openrouter:haiku',
+                schemaVersion: 1,
+                runId: `${HASH_A}_1700000000000`,
+                vectorizedInto: [COLL_QDR],
+            },
+        };
+
+        const summary = await initReformatStore();
+        expect(summary.migrated).toBe(1);
+        expect(mockSettings.vectfox.reformat_cache).toEqual({});
+        const migrated = await getReformatCacheAsync(HASH_A);
+        expect(migrated).not.toBeNull();
+        expect(migrated.sourceName).toBe('legacy.txt');
+        expect(migrated.vectorizedInto).toEqual([COLL_QDR]);
+    });
+
+    it('round-trips per-batch checkpoints through IndexedDB and clears cleanly', async () => {
+        const saved = await saveReformatCheckpoint(HASH_A, {
+            sourceName: 'huge-wiki.txt',
+            contentType: 'wiki',
+            totalBatches: 12,
+            nextBatchIndex: 4,
+            ledger: [{ name: 'Bulwark', entry_type: 'character', body: 'Hero' }],
+            failedBatchIndices: [2],
+            warnings: ['Batch 3 failed'],
+        });
+        expect(saved.nextBatchIndex).toBe(4);
+        expect(getReformatCheckpoint(HASH_A).totalBatches).toBe(12);
+
+        const loaded = await getReformatCheckpointAsync(HASH_A);
+        expect(loaded.ledger).toHaveLength(1);
+        expect(loaded.failedBatchIndices).toEqual([2]);
+
+        await clearReformatCheckpoint(HASH_A);
+        expect(getReformatCheckpoint(HASH_A)).toBeNull();
+        expect(await getReformatCheckpointAsync(HASH_A)).toBeNull();
     });
 });

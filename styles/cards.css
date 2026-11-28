@@ -124,3 +124,136 @@
     cursor: not-allowed;
 }
 
+/* ============================================================================
+ * SIMPLE VIEW, PRESETS & ADVANCED DISCLOSURE (Step 4.2)
+ * ============================================================================ */
+
+.vectfox-simple-card {
+    margin-bottom: 14px;
+}
+
+.vectfox-simple-actions {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.vectfox-simple-section {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 60%, transparent);
+}
+
+.vectfox-simple-section:first-child {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: none;
+}
+
+.vectfox-simple-section-label {
+    font-size: 0.85em;
+    font-weight: 600;
+    opacity: 0.85;
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.vectfox-pill-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.vectfox-pill-btn {
+    flex: 1 1 auto;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 75%, transparent);
+    color: var(--SmartThemeBodyColor);
+    font-size: 0.86em;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.15s ease;
+}
+
+.vectfox-pill-btn:hover {
+    border-color: var(--vectfox-primary);
+}
+
+.vectfox-pill-btn.active {
+    background: color-mix(in srgb, var(--vectfox-primary) 24%, var(--SmartThemeBlurTintColor));
+    border-color: var(--vectfox-primary);
+    color: var(--vectfox-primary-bright, var(--SmartThemeBodyColor));
+    font-weight: 600;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--vectfox-primary) 35%, transparent);
+}
+
+.vectfox-pill-badge {
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px dashed var(--SmartThemeBorderColor);
+    font-size: 0.82em;
+    opacity: 0.85;
+    align-self: center;
+}
+
+.vectfox-simple-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 10px;
+}
+
+@media (max-width: 520px) {
+    .vectfox-simple-grid {
+        grid-template-columns: 1fr;
+    }
+    .vectfox-simple-actions {
+        grid-template-columns: 1fr;
+    }
+}
+
+.vectfox-advanced-toggle-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    margin: 4px 0 12px 0;
+    border-radius: 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
+    color: var(--SmartThemeBodyColor);
+    font-weight: 600;
+    font-size: 0.92em;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.vectfox-advanced-toggle-btn:hover {
+    border-color: var(--vectfox-primary);
+}
+
+.vectfox-standard-basic-banner {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--vectfox-primary) 10%, var(--SmartThemeBlurTintColor));
+    border-left: 3px solid var(--vectfox-primary);
+    font-size: 0.86em;
+    margin-bottom: 10px;
+}
+
+.vectfox-standard-tuning-drawer > summary {
+    cursor: pointer;
+    font-size: 0.86em;
+    font-weight: 600;
+    opacity: 0.85;
+    padding: 6px 2px;
+    user-select: none;
+}
+
+

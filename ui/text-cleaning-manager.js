@@ -11,6 +11,7 @@
  */
 
 import { saveSettingsDebounced } from '../../../../../script.js';
+import { promptDialog } from './popup-dialogs.js';
 import {
     BUILTIN_PATTERNS,
     CLEANING_PRESETS,
@@ -375,8 +376,8 @@ function bindEvents() {
     });
 
     // Save as template (prompts for name, saves full config)
-    $('#VectFox_tcm_save_template').on('click', () => {
-        const templateName = prompt('Enter a name for this template:', 'My Cleaning Template');
+    $('#VectFox_tcm_save_template').on('click', async () => {
+        const templateName = await promptDialog('Enter a name for this template:', 'My Cleaning Template');
         if (!templateName) return;
 
         const settings = getCleaningSettings();

@@ -507,3 +507,44 @@ describe('fatal vs skippable errors', () => {
         await expect(run()).rejects.toThrow('Failed to fetch');
     });
 });
+
+describe('Step 1.3 hardening: truncation, brackets in strings, $ replacement & multiline summaries', () => {
+    it('rejects truncated JSON (finish_reason=length) instead of salvaging an inner "factions": []', async () => {
+        const truncated = '[{"event_type":"combat","importance":8,"summary":"Ambush at the dock","factions": [],"characters": ["Aria"';
+        globalThis.fetch.mockResolvedValue({
+            ok: true,
+            status: 200,
+            json: async () => ({ choices: [{ finish_reason: 'length', message: { content: truncated } }] }),
+        });
+        await expect(run()).rejects.toMatchObject({ name: 'EventBaseExtractionError' });
+    });
+
+    it('rejects malformed non-truncated JSON that only contains inner empty arrays like "factions": []', async () => {
+        const broken = '[{"event_type":"combat","importance":8,"summary":"Unfinished","factions": []';
+        globalThis.fetch.mockResolvedValue(reply(broken));
+        await expect(run()).rejects.toMatchObject({ name: 'EventBaseExtractionError' });
+    });
+
+    it('parses prose-wrapped arrays containing square brackets inside string values', async () => {
+        const ev = validEvent({ summary: 'Aria met [Agent X] near [Sector 7] and handed over the key.' });
+        globalThis.fetch.mockResolvedValue(reply(`Events found:\n${JSON.stringify([ev])}\nDone.`));
+        const out = await run();
+        expect(out).toHaveLength(1);
+        expect(out[0].summary).toBe('Aria met [Agent X] near [Sector 7] and handed over the key.');
+    });
+
+    it('preserves $& and $$ literally in chat excerpts without corrupting the prompt', async () => {
+        globalThis.fetch.mockResolvedValue(reply('[]'));
+        await run({ messages: [{ name: 'Aria', mes: 'The bounty is $$500 and $& stays literal.' }] });
+        expect(lastPrompt()).toContain('Aria: The bounty is $$500 and $& stays literal.');
+    });
+
+    it('collapses embedded newlines in event.summary into a single line', async () => {
+        const ev = validEvent({ summary: 'Line one of summary.\nLine two of summary.\r\nLine three.' });
+        globalThis.fetch.mockResolvedValue(reply(JSON.stringify([ev])));
+        const out = await run();
+        expect(out).toHaveLength(1);
+        expect(out[0].summary).toBe('Line one of summary. Line two of summary. Line three.');
+    });
+});
+

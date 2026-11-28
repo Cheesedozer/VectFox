@@ -291,6 +291,33 @@ function createModal() {
                                 </div>
                             </div>
 
+                            <!-- EventBase backfill window settings - chat / archive_chat only -->
+                            <div class="vectfox-cv-slider-row" id="vectfox_cv_window_size_row" style="display:none;">
+                                <label>
+                                    Window Size (Backfill)
+                                    <span class="vectfox-cv-value" id="vectfox_cv_window_size_val">4</span>
+                                </label>
+                                <input type="range" id="vectfox_cv_window_size"
+                                       min="2" max="20" step="1" value="4">
+                                <div class="vectfox-cv-slider-hints">
+                                    <span>2 msgs</span>
+                                    <span>20 msgs</span>
+                                </div>
+                            </div>
+
+                            <div class="vectfox-cv-slider-row" id="vectfox_cv_window_overlap_row" style="display:none;">
+                                <label>
+                                    Window Overlap (Backfill)
+                                    <span class="vectfox-cv-value" id="vectfox_cv_window_overlap_val">0</span>
+                                </label>
+                                <input type="range" id="vectfox_cv_window_overlap"
+                                       min="0" max="5" step="1" value="0">
+                                <div class="vectfox-cv-slider-hints">
+                                    <span>0 (no overlap)</span>
+                                    <span>5 msgs</span>
+                                </div>
+                            </div>
+
                             <!-- Parallel Windows - EventBase/chat only -->
                             <div class="vectfox-cv-slider-row" id="vectfox_cv_parallel_row" style="display:none;">
                                 <label>
@@ -671,6 +698,13 @@ function renderInputSource(type) {
                     <input type="file" id="vectfox_cv_doc_file_input"
                            accept="${methods.find(m => m.id === 'upload')?.formats?.join(',') || '.txt,.md'}" hidden>
                 </div>
+                <div class="vectfox-cv-upload-info" id="vectfox_cv_doc_upload_info" style="display: none;">
+                    <i class="fa-solid fa-file"></i>
+                    <span id="vectfox_cv_doc_upload_filename"></span>
+                    <button class="vectfox-cv-upload-clear" id="vectfox_cv_doc_upload_clear">
+                        <i class="fa-solid fa-times"></i>
+                    </button>
+                </div>
             </div>
 
             <!-- URL Fetch Panel -->
@@ -683,6 +717,15 @@ function renderInputSource(type) {
                     </button>
                 </div>
                 <div class="vectfox-cv-url-status" id="vectfox_cv_url_status"></div>
+                <div class="vectfox-cv-url-preview" id="vectfox_cv_url_preview" style="display: none;">
+                    <div class="vectfox-cv-url-title">
+                        <i class="fa-solid fa-globe"></i>
+                        <span id="vectfox_cv_url_title">Page loaded</span>
+                    </div>
+                    <div class="vectfox-cv-url-stats">
+                        <span><strong id="vectfox_cv_url_chars">0</strong> characters</span>
+                    </div>
+                </div>
             </div>
 
             <!-- Document Name -->
@@ -935,15 +978,77 @@ function renderReformatSection() {
         return;
     }
 
+    const globalSettings = extension_settings.vectfox || {};
+    const dedupEnabled = currentSettings.reformatDedupEnabled ?? (globalSettings.reformat_dedup_enabled !== false);
+    const autoAcceptClean = currentSettings.reformatAutoAcceptClean ?? Boolean(globalSettings.reformat_auto_accept_clean);
+    const selectedDedupCols = new Set(Array.isArray(currentSettings.reformatDedupCollections) ? currentSettings.reformatDedupCollections : []);
+
     container.html(`
         <div class="vectfox-cv-reformat-intro">
-            <span>Optional: have an LLM read this content, split it into clean per-entity/per-topic entries, and use those as the final chunks — instead of the mechanical strategy below. You'll review every entry before anything is stored.</span>
+            <span>Optional: have an LLM read this content, split it into clean per-entity/per-topic entries, and deduplicate overlapping facts before storing.</span>
+        </div>
+        <div class="vectfox-cv-reformat-options" style="margin: 8px 0; display: flex; flex-direction: column; gap: 6px;">
+            <label class="checkbox_label" style="font-size: 0.9em;">
+                <input type="checkbox" id="vectfox_cv_reformat_dedup_enabled" ${dedupEnabled ? 'checked' : ''} />
+                <span>Deduplicate &amp; merge overlapping entries (vector-gated LLM check)</span>
+            </label>
+            <div id="vectfox_cv_reformat_dedup_scope_wrap" style="margin-left: 20px; ${dedupEnabled ? '' : 'display:none;'}">
+                <label for="vectfox_cv_reformat_dedup_collections" style="display:block; font-size:0.85em; opacity:0.85; margin-bottom:3px;">
+                    Also deduplicate against existing collection(s) (optional, Ctrl/Cmd-click for multiple):
+                </label>
+                <select id="vectfox_cv_reformat_dedup_collections" multiple size="3" class="vectfox-select" style="width:100%; min-height: 62px;">
+                    <option value="" disabled>Loading collections...</option>
+                </select>
+            </div>
+            <label class="checkbox_label" style="font-size: 0.9em;">
+                <input type="checkbox" id="vectfox_cv_reformat_auto_accept" ${autoAcceptClean ? 'checked' : ''} />
+                <span>Auto-accept immediately when 0 warnings/conflicts</span>
+            </label>
         </div>
         <button class="vectfox-btn-secondary" id="vectfox_cv_reformat_run">
             <i class="fa-solid fa-wand-magic-sparkles"></i> Run Auto-Reformat
         </button>
     `);
-    $('#vectfox_cv_reformat_run').on('click', runAutoReformat);
+
+    $('#vectfox_cv_reformat_dedup_enabled').on('change', function() {
+        const checked = $(this).is(':checked');
+        currentSettings.reformatDedupEnabled = checked;
+        $('#vectfox_cv_reformat_dedup_scope_wrap').toggle(checked);
+    });
+    $('#vectfox_cv_reformat_auto_accept').on('change', function() {
+        currentSettings.reformatAutoAcceptClean = $(this).is(':checked');
+    });
+    $('#vectfox_cv_reformat_dedup_collections').on('change', function() {
+        const vals = $(this).val();
+        currentSettings.reformatDedupCollections = Array.isArray(vals) ? vals.filter(Boolean) : [];
+    });
+    $('#vectfox_cv_reformat_run').on('click', () => runAutoReformat());
+
+    // Populate existing non-chat collections asynchronously for cross-source dedup
+    (async () => {
+        try {
+            const { getCollectionListing } = await import('../core/collection-loader.js');
+            const merged = resolveEffectiveSettings(currentSettings);
+            const listing = (getCollectionListing(merged) || []).filter(item =>
+                item?.collectionId && item.meta?.contentType !== 'chat'
+            );
+            const sel = $('#vectfox_cv_reformat_dedup_collections');
+            if (!sel.length) return;
+            sel.empty();
+            if (listing.length === 0) {
+                sel.append('<option value="" disabled>(No existing document/wiki/lorebook collections)</option>');
+                return;
+            }
+            for (const item of listing) {
+                const label = `${item.meta?.sourceName || item.collectionId} [${item.meta?.contentType || 'collection'}]`;
+                const opt = $('<option>').val(item.collectionId).text(label);
+                if (selectedDedupCols.has(item.collectionId)) opt.prop('selected', true);
+                sel.append(opt);
+            }
+        } catch (err) {
+            console.warn('VectFox: Could not populate dedup collection selector:', err);
+        }
+    })();
 }
 
 /**
@@ -1010,10 +1115,44 @@ async function _promptReuseOrRerun(existing) {
 }
 
 /**
- * Runs the Auto-Reformat LLM pass and opens the review modal. Reused for
- * both the initial "Run Auto-Reformat" click and "Re-run Auto-Reformat".
+ * Prompts the user when an interrupted Auto-Reformat checkpoint exists for
+ * this exact sourceHash: resume from batch X/Y or start fresh.
+ * @param {object} cp
+ * @returns {Promise<'resume'|'fresh'|'cancel'>}
  */
-async function runAutoReformat() {
+async function _promptResumeCheckpoint(cp) {
+    const done = Number(cp?.nextBatchIndex) || 0;
+    const total = Number(cp?.totalBatches) || 0;
+    const entries = Array.isArray(cp?.ledger) ? cp.ledger.length : 0;
+    const updated = cp?.updatedAt ? new Date(cp.updatedAt).toLocaleString() : 'recently';
+    const html = `
+        <h3>Resume Interrupted Auto-Reformat?</h3>
+        <p>A saved progress checkpoint was found for <strong>${StringUtils.escapeHtml(cp.sourceName || 'this source')}</strong>:</p>
+        <ul style="text-align:left;">
+            <li>Progress: <strong>batch ${done} of ${total}</strong> (${entries} entries extracted so far)</li>
+            <li>Last saved: ${StringUtils.escapeHtml(updated)}</li>
+        </ul>
+        <p><strong>Resume</strong> picks up at batch ${done + 1} without re-paying for completed batches. <strong>Start Fresh</strong> discards the checkpoint and begins at batch 1.</p>
+    `;
+    const choice = await callGenericPopup(html, POPUP_TYPE.TEXT, '', {
+        okButton: `Resume from batch ${done + 1}/${total}`,
+        cancelButton: 'Cancel',
+        customButtons: ['Start fresh'],
+        wide: false,
+    });
+    if (choice === true || choice === 1) return 'resume';
+    if (choice === 2) return 'fresh';
+    return 'cancel';
+}
+
+/**
+ * Runs the Auto-Reformat LLM pass and opens the review modal. Reused for
+ * initial run, re-run, resume from checkpoint, and retrying failed batches.
+ * @param {object} [opts]
+ * @param {number[]|null} [opts.onlyBatchIndices] - When set, retries only these failed batch indices against the saved checkpoint ledger
+ * @param {object|null} [opts.retryCheckpoint] - Existing ledger/checkpoint to merge retried batches into
+ */
+async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null } = {}) {
     const source = getSourceData();
     if (!source) {
         toastr.warning('Please select or enter content first');
@@ -1022,6 +1161,8 @@ async function runAutoReformat() {
 
     const container = $('#vectfox_cv_reformat_content');
     container.html('<div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Preparing content...</div>');
+
+    const abortController = new AbortController();
 
     try {
         const text = await _resolveReformatSourceText(source);
@@ -1033,47 +1174,102 @@ async function runAutoReformat() {
         const { getStringHash } = await import('../../../../utils.js');
         const sourceHash = getStringHash(text);
         const mergedSettings = resolveEffectiveSettings(currentSettings);
+        const sourceName = source.name || source.filename || source.title || currentContentType;
 
-        const { getReformatCache } = await import('../core/reformat-store.js');
-        const existing = getReformatCache(sourceHash);
-        if (existing?.chunks?.length) {
-            const choice = await _promptReuseOrRerun(existing);
-            if (choice === 'reuse') {
-                currentSettings.reformat = { accepted: true, sourceHash };
-                renderReformatSection();
-                updateChunkingSection(getContentType(currentContentType));
-                toastr.info(`Reusing the saved Auto-Reformat result (${existing.chunks.length} chunks).`, 'VectFox');
-                return;
+        const {
+            getReformatCacheAsync,
+            getReformatCheckpointAsync,
+            saveReformatCheckpoint,
+            clearReformatCheckpoint,
+        } = await import('../core/reformat-store.js');
+
+        // Only prompt reuse/resume on normal runs (not when explicitly retrying failed batches)
+        let resumeCheckpoint = retryCheckpoint || null;
+        if (!onlyBatchIndices) {
+            const existing = await getReformatCacheAsync(sourceHash);
+            if (existing?.chunks?.length) {
+                const choice = await _promptReuseOrRerun(existing);
+                if (choice === 'reuse') {
+                    currentSettings.reformat = { accepted: true, sourceHash };
+                    renderReformatSection();
+                    updateChunkingSection(getContentType(currentContentType));
+                    toastr.info(`Reusing the saved Auto-Reformat result (${existing.chunks.length} chunks).`, 'VectFox');
+                    return;
+                }
+                if (choice === 'cancel') {
+                    renderReformatSection();
+                    return;
+                }
             }
-            if (choice === 'cancel') {
-                renderReformatSection();
-                return;
+
+            const savedCp = await getReformatCheckpointAsync(sourceHash);
+            if (savedCp && savedCp.nextBatchIndex > 0 && savedCp.nextBatchIndex < savedCp.totalBatches) {
+                const cpChoice = await _promptResumeCheckpoint(savedCp);
+                if (cpChoice === 'cancel') {
+                    renderReformatSection();
+                    return;
+                }
+                if (cpChoice === 'resume') {
+                    resumeCheckpoint = savedCp;
+                } else {
+                    await clearReformatCheckpoint(sourceHash);
+                }
             }
-            // 'rerun' — fall through to a fresh LLM pass. The old entry is left
-            // in place: _finalizeReformatAccept overwrites it on accept, and a
-            // discarded re-run leaves the old freeze usable.
         }
 
-        container.html('<div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Running Auto-Reformat...</div>');
+        // Render live progress + Stop & Keep button
+        container.html(`
+            <div class="vectfox-cv-reformat-running">
+                <div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Running Auto-Reformat...</div>
+                <button class="vectfox-btn-secondary vectfox-cv-reformat-stop" id="vectfox_cv_reformat_stop" style="margin-top:8px;">
+                    <i class="fa-solid fa-stop"></i> Stop &amp; Keep Completed Batches
+                </button>
+            </div>
+        `);
+        $('#vectfox_cv_reformat_stop').on('click', () => {
+            $('#vectfox_cv_reformat_stop').prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Stopping...');
+            abortController.abort();
+        });
 
         const { reformatDocument } = await import('../core/reformat-extractor.js');
-        const sourceName = source.name || source.filename || source.title || currentContentType;
+        let lastCheckpoint = resumeCheckpoint;
+        const onProgress = (done, total, phase) => {
+            const label = phase === 'whole'
+                ? `Running Auto-Reformat — whole document in one response (attempt ${done}/${total})...`
+                : phase === 'link'
+                    ? `Running Auto-Reformat — linking pass (${done}/${total})...`
+                    : phase === 'dedup_embed'
+                        ? `Running Auto-Reformat — embedding entries for deduplication (${done}/${total})...`
+                        : phase === 'dedup_scan'
+                            ? `Running Auto-Reformat — scanning similarity (${done}/${total})...`
+                            : phase === 'dedup'
+                                ? `Running Auto-Reformat — checking for duplicates & merging (${done}/${total})...`
+                                : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
+            container.find('.vectfox-cv-loading').html(
+                `<i class="fa-solid fa-spinner fa-spin"></i> ${label}`
+            );
+        };
+
         const result = await reformatDocument({
             text,
             contentType: currentContentType,
             settings: mergedSettings,
             sourceName,
-            onProgress: (done, total, phase) => {
-                const label = phase === 'whole'
-                    ? `Running Auto-Reformat — whole document in one response (attempt ${done}/${total})...`
-                    : phase === 'link'
-                        ? `Running Auto-Reformat — linking pass (${done}/${total})...`
-                        : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
-                container.find('.vectfox-cv-loading').html(
-                    `<i class="fa-solid fa-spinner fa-spin"></i> ${label}`
-                );
+            abortSignal: abortController.signal,
+            resumeCheckpoint,
+            onlyBatchIndices,
+            keepPartialOnAbort: true,
+            onBatchCheckpoint: async (cp) => {
+                lastCheckpoint = { ...cp, sourceHash, sourceName, contentType: currentContentType };
+                await saveReformatCheckpoint(sourceHash, lastCheckpoint);
             },
+            onProgress,
         });
+
+        // Clear checkpoint only when run finished completely with zero failed batches
+        if (!result.aborted && (!result.failedBatchIndices || result.failedBatchIndices.length === 0)) {
+            await clearReformatCheckpoint(sourceHash);
+        }
 
         if (result.chunks.length === 0) {
             const extra = result.warnings.length ? ` ${result.warnings.join(' ')}` : '';
@@ -1081,25 +1277,110 @@ async function runAutoReformat() {
             return;
         }
 
+        // Option D: Vector-gated LLM deduplication (intra-run + optional existing collections)
+        let finalChunks = result.chunks;
+        let combinedWarnings = [...(result.warnings || [])];
+        let dedupResult = null;
+        const dedupEnabled = currentSettings.reformatDedupEnabled ?? (mergedSettings.reformat_dedup_enabled !== false);
+        const existingCollectionIds = Array.isArray(currentSettings.reformatDedupCollections)
+            ? currentSettings.reformatDedupCollections
+            : [];
+
+        if (dedupEnabled && !result.aborted && finalChunks.length > 0) {
+            try {
+                const { deduplicateReformatEntries } = await import('../core/reformat-dedup.js');
+                dedupResult = await deduplicateReformatEntries(finalChunks, mergedSettings, {
+                    existingCollectionIds,
+                    abortSignal: abortController.signal,
+                    onProgress,
+                });
+                finalChunks = dedupResult.toInsert;
+                if (dedupResult.warnings?.length) {
+                    combinedWarnings.push(...dedupResult.warnings);
+                }
+            } catch (dedupErr) {
+                if (dedupErr?.name === 'AbortError') {
+                    combinedWarnings.push('Deduplication pass was stopped by user — keeping extracted entries as-is.');
+                } else {
+                    console.warn('VectFox: Auto-Reformat deduplication failed (non-fatal):', dedupErr);
+                    combinedWarnings.push(`Deduplication check skipped due to error: ${dedupErr?.message || dedupErr}`);
+                }
+            }
+        }
+
         renderReformatSection();
+
+        const failedBatchIndices = result.failedBatchIndices || [];
+        const toUpdateExisting = dedupResult?.toUpdateExisting || [];
+        const skippedDuplicates = dedupResult?.skippedDuplicates || [];
+        const conflicts = dedupResult?.conflicts || [];
+        const dedupStats = dedupResult?.stats || null;
+
+        // Opt-in hands-off Auto-Accept when 0 warnings, 0 conflicts, 0 failed batches, and 0 ungrounded flags
+        const autoAcceptClean = currentSettings.reformatAutoAcceptClean ?? Boolean(mergedSettings.reformat_auto_accept_clean);
+        const hasFlaggedChunks = finalChunks.some(c =>
+            c._nameGrounded === false || (c._ungroundedAliases?.length > 0) || Boolean(c._contradictionNote)
+        );
+        const isCompletelyClean = combinedWarnings.length === 0
+            && failedBatchIndices.length === 0
+            && conflicts.length === 0
+            && !hasFlaggedChunks;
+
+        if (autoAcceptClean && isCompletelyClean && !result.aborted) {
+            await _finalizeReformatAccept({
+                acceptedRecords: finalChunks,
+                toUpdateExisting,
+                sourceHash,
+                text,
+                sourceName,
+                mergedSettings,
+                selectionDescriptor: source.selectionDescriptor,
+            });
+            toastr.success(`Auto-Reformat auto-accepted cleanly (${finalChunks.length} entries, 0 warnings/conflicts).`, 'VectFox');
+            return;
+        }
 
         const { openReformatReview } = await import('./reformat-review.js');
         openReformatReview({
-            chunks: result.chunks,
-            warnings: result.warnings,
+            chunks: finalChunks,
+            warnings: combinedWarnings,
+            failedBatchIndices,
+            dedupStats,
+            toUpdateExisting,
+            skippedDuplicates,
+            conflicts,
             sourceText: text,
             sourceName,
             contentType: currentContentType,
-            onAccept: (acceptedRecords) => _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sourceName, mergedSettings, selectionDescriptor: source.selectionDescriptor }),
+            onAccept: (acceptedRecords, acceptedUpdates = toUpdateExisting) => _finalizeReformatAccept({
+                acceptedRecords,
+                toUpdateExisting: acceptedUpdates,
+                sourceHash,
+                text,
+                sourceName,
+                mergedSettings,
+                selectionDescriptor: source.selectionDescriptor,
+            }),
             onDiscard: () => {
                 currentSettings.reformat = null;
                 renderReformatSection();
             },
             onRerun: () => runAutoReformat(),
+            onRetryFailedBatches: (failedBatchIndices.length > 0 && lastCheckpoint)
+                ? () => runAutoReformat({
+                    onlyBatchIndices: failedBatchIndices,
+                    retryCheckpoint: lastCheckpoint,
+                })
+                : null,
         });
     } catch (e) {
+        if (e?.name === 'AbortError') {
+            toastr.info('Auto-Reformat stopped. Any completed batches were saved — click Run Auto-Reformat to resume.', 'VectFox');
+            renderReformatSection();
+            return;
+        }
         console.error('VectFox: Auto-Reformat failed:', e);
-        container.html(`<div class="vectfox-cv-error">Auto-Reformat failed: ${e.message}</div>`);
+        container.html(`<div class="vectfox-cv-error">Auto-Reformat failed: ${StringUtils.escapeHtml(e.message)}</div>`);
     }
 }
 
@@ -1108,9 +1389,9 @@ async function runAutoReformat() {
  * via the existing adaptive splitter, shapes every physical chunk into the
  * same {text, metadata} form chunkText() itself produces (so nothing
  * downstream needs special-casing), freezes it in reformat-store.js keyed by
- * sourceHash, and flips currentSettings.reformat to accepted.
+ * sourceHash, applies any cross-collection updates, and flips currentSettings.reformat to accepted.
  */
-async function _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sourceName, mergedSettings, selectionDescriptor }) {
+async function _finalizeReformatAccept({ acceptedRecords, toUpdateExisting = [], sourceHash, text, sourceName, mergedSettings, selectionDescriptor }) {
     try {
         const { expandOversizedChunk } = await import('../core/reformat-extractor.js');
         const { saveReformatCache, getReformatCache } = await import('../core/reformat-store.js');
@@ -1122,12 +1403,17 @@ async function _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sour
         const shapedChunks = [];
         for (const record of acceptedRecords) {
             const expanded = await expandOversizedChunk(record, maxBodyChars);
+            const canReuseVector = expanded.length === 1
+                && !record._editedInReview
+                && Array.isArray(record._vector)
+                && record._vector.length > 0;
             for (const piece of expanded) {
                 shapedChunks.push({
                     // The stored text carries the name, the hidden-truth tag and the
                     // relationships as sentences, because only `text` reaches embedding,
                     // search and the injected context. See buildStoredText.
                     text: buildStoredText(piece, { part: piece.subChunkIndex ?? 0, total: piece.subChunkTotal ?? 1 }),
+                    ...(canReuseVector ? { vector: record._vector } : {}),
                     metadata: {
                         chunkIndex: shapedChunks.length,
                         totalChunks: 0, // patched below once the final count is known
@@ -1141,11 +1427,47 @@ async function _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sour
                         hidden: Boolean(piece.hidden),
                         subChunkIndex: piece.subChunkIndex,
                         subChunkTotal: piece.subChunkTotal,
+                        ...(piece._contradictionNote ? { contradictionNote: piece._contradictionNote } : {}),
                     },
                 });
             }
         }
         shapedChunks.forEach(c => { c.metadata.totalChunks = shapedChunks.length; });
+
+        // Apply cross-collection dedup updates (merge_into_existing / update_existing)
+        // directly onto their existing vector points so duplicates are not created.
+        if (Array.isArray(toUpdateExisting) && toUpdateExisting.length > 0) {
+            try {
+                const { updateChunkText, updateChunkMetadata } = await import('../core/core-vector-api.js');
+                let updatedOk = 0;
+                let updatedFailed = 0;
+                for (const upd of toUpdateExisting) {
+                    if (!upd?.collectionId || upd.hash == null || !upd.updatedEntry) continue;
+                    try {
+                        const nextText = buildStoredText(upd.updatedEntry);
+                        await updateChunkText(upd.collectionId, upd.hash, nextText, mergedSettings);
+                        await updateChunkMetadata(upd.collectionId, upd.hash, {
+                            ...(upd.updatedEntry.metadata || {}),
+                            name: upd.updatedEntry.name,
+                            entryName: upd.updatedEntry.name,
+                            aliases: upd.updatedEntry.aliases,
+                            keywords: upd.updatedEntry.keywords,
+                            relationships: upd.updatedEntry.relationships,
+                            ...(upd.contradictionNote ? { contradictionNote: upd.contradictionNote } : {}),
+                        }, mergedSettings);
+                        updatedOk++;
+                    } catch (updErr) {
+                        updatedFailed++;
+                        console.warn(`[Auto-Reformat Dedup] Failed updating existing point ${upd.collectionId}#${upd.hash}:`, updErr);
+                    }
+                }
+                if (updatedOk > 0) {
+                    toastr.success(`Updated ${updatedOk} existing entry/entries across prior collection(s)${updatedFailed ? ` (${updatedFailed} failed)` : ''}.`, 'VectFox');
+                }
+            } catch (err) {
+                console.warn('[Auto-Reformat Dedup] Could not apply existing-collection updates:', err);
+            }
+        }
 
         const providerModel = `${mergedSettings.reformat_provider || mergedSettings.summarize_provider || 'openrouter'}:${mergedSettings.reformat_model || mergedSettings.summarize_model || ''}`;
 
@@ -1159,14 +1481,6 @@ async function _finalizeReformatAccept({ acceptedRecords, sourceHash, text, sour
             // Surface that plainly rather than guessing at which collection to touch.
             toastr.info(
                 'This replaces the saved Auto-Reformat draft. If you already vectorized the previous version into a collection, that collection is untouched — delete it via Database Browser if you don\'t want both.',
-                'VectFox',
-                { timeOut: 10000 },
-            );
-        }
-
-        if (text.length > 200000) {
-            toastr.warning(
-                `Auto-Reformat retains the original source text for audit (~${Math.round(text.length / 1024)} KB), adding to your settings storage size. Use "Clear Auto-Reformat originals" in Database Browser if this grows large.`,
                 'VectFox',
                 { timeOut: 10000 },
             );
@@ -1257,16 +1571,25 @@ function updateChunkingSection(type) {
         $('#vectfox_cv_strategy_desc').text('Chunking handled by Auto-Reformat — see the section above.');
         $('#vectfox_cv_size_controls').hide();
         $('.vectfox-cv-chunking-section').show();
-        $('#vectfox_cv_parallel_row').hide();
+        $('#vectfox_cv_window_size_row, #vectfox_cv_window_overlap_row, #vectfox_cv_parallel_row').hide();
         return;
     }
     if (isChatType) {
         $('#vectfox_cv_strategy_desc').text('');
         $('#vectfox_cv_size_controls').hide();
         $('.vectfox-cv-chunking-section').show();
-        $('#vectfox_cv_parallel_row').show();
+        const vfSettings = extension_settings?.vectfox || {};
+        const winSize = Math.max(2, Math.min(20, Number(vfSettings.eventbase_window_size) || 4));
+        const winOverlap = Math.max(0, Math.min(5, Number(vfSettings.eventbase_window_overlap) || 0));
+        $('#vectfox_cv_window_size').val(winSize);
+        $('#vectfox_cv_window_size_val').text(winSize);
+        $('#vectfox_cv_window_overlap').val(winOverlap);
+        $('#vectfox_cv_window_overlap_val').text(winOverlap);
+        $('#vectfox_cv_window_size_row, #vectfox_cv_window_overlap_row, #vectfox_cv_parallel_row').show();
         return;
     }
+
+    $('#vectfox_cv_window_size_row, #vectfox_cv_window_overlap_row, #vectfox_cv_parallel_row').hide();
 
     // Show/hide size controls based on strategy type
     updateSizeControlsVisibility();
@@ -1553,8 +1876,11 @@ function bindEvents() {
         updateUIForContentType();
     });
 
+    // Clear any previously bound namespaced document handlers before rebinding
+    $(document).off('.vectfoxCv');
+
     // Start From Message input
-    $(document).on('change input', '#vectfox_cv_startfrom', function() {
+    $(document).on('change.vectfoxCv input.vectfoxCv', '#vectfox_cv_startfrom', function() {
         const v = parseInt($(this).val(), 10);
         startFromMessage = Number.isFinite(v) && v >= 1 ? v : 1;
         $(this).val(startFromMessage);
@@ -1595,32 +1921,67 @@ function bindEvents() {
         currentSettings.batchSize = val;
     });
 
+    $('#vectfox_cv_window_size').on('input', function() {
+        const val = Math.max(2, Math.min(20, parseInt($(this).val(), 10) || 4));
+        $('#vectfox_cv_window_size_val').text(val);
+        if (extension_settings?.vectfox) {
+            extension_settings.vectfox.eventbase_window_size = val;
+            saveSettingsDebounced();
+        }
+    });
+
+    $('#vectfox_cv_window_overlap').on('input', function() {
+        const val = Math.max(0, Math.min(5, parseInt($(this).val(), 10) || 0));
+        $('#vectfox_cv_window_overlap_val').text(val);
+        if (extension_settings?.vectfox) {
+            extension_settings.vectfox.eventbase_window_overlap = val;
+            saveSettingsDebounced();
+        }
+    });
+
     $('#vectfox_cv_parallel_windows').on('input', function() {
         const val = parseInt($(this).val());
         $('#vectfox_cv_parallel_val').text(val);
     });
 
     // Scope selection
-    $(document).on('change', 'input[name="vectfox_cv_scope"]', function() {
+    $(document).on('change.vectfoxCv', 'input[name="vectfox_cv_scope"]', function() {
         currentSettings.scope = $(this).val();
         $('.vectfox-cv-scope-option').removeClass('selected');
         $(this).closest('.vectfox-cv-scope-option').addClass('selected');
     });
 
+    // Lorebook: Include Disabled Entries toggle
+    $(document).on('change.vectfoxCv', '#vectfox_cv_include_disabled', function() {
+        currentSettings.includeDisabled = $(this).is(':checked');
+    });
+
+    // Character card: Fields to Vectorize checkboxes
+    $(document).on('change.vectfoxCv', 'input[name="vectfox_cv_field"]', function() {
+        const fields = {};
+        $('input[name="vectfox_cv_field"]').each(function() {
+            fields[$(this).val()] = $(this).is(':checked');
+        });
+        currentSettings.fields = fields;
+    });
+
+    // Document upload clear button
+    $(document).on('click.vectfoxCv', '#vectfox_cv_doc_upload_clear', clearUpload);
+
     // Keyword level dropdown
-    $(document).on('change', '#vectfox_cv_keyword_level', function() {
+    $(document).on('change.vectfoxCv', '#vectfox_cv_keyword_level', function() {
         currentSettings.keywordLevel = $(this).val();
     });
 
     // Keyword base weight
-    $(document).on('change', '#vectfox_cv_keyword_weight', function() {
+    $(document).on('change.vectfoxCv', '#vectfox_cv_keyword_weight', function() {
         const value = parseFloat($(this).val());
         currentSettings.keywordBaseWeight = isNaN(value) ? 1.5 : Math.min(3.0, Math.max(0.01, value));
         $(this).val(currentSettings.keywordBaseWeight);
     });
 
     // Cleaning preset dropdown
-    $(document).on('change', '#vectfox_cv_cleaning_preset', function() {
+    $(document).on('change.vectfoxCv', '#vectfox_cv_cleaning_preset', function() {
         const presetId = $(this).val();
         currentSettings.cleaningPreset = presetId;
 
@@ -1865,13 +2226,14 @@ async function populateSourceSelect(type) {
 
                 if (worldNames && worldNames.length > 0) {
                     worldNames.forEach(name => {
+                        const escaped = StringUtils.escapeHtml(name);
                         // Books owned by Fatbody's Lore Router hold its stat/world-state
                         // tracking and must not be vectorized — VectFox would fight Fatbody's
                         // controlled activation. Show them disabled so the user understands why.
                         if (isFatbodyOwnedBook(name)) {
-                            select.append(`<option value="${name}" disabled>${name} (managed by Fatbody DnD)</option>`);
+                            select.append(`<option value="${escaped}" disabled>${escaped} (managed by Fatbody DnD)</option>`);
                         } else {
-                            select.append(`<option value="${name}">${name}</option>`);
+                            select.append(`<option value="${escaped}">${escaped}</option>`);
                         }
                     });
                 } else {
@@ -1995,16 +2357,16 @@ function handleFileUpload(e) {
                 return;
             }
         } else {
-            // Generic file upload
+            // Generic / Document file upload
             sourceData = {
                 type: 'file',
                 filename: file.name,
                 content: content,
             };
 
-            $('#vectfox_cv_upload_zone').hide();
-            $('#vectfox_cv_upload_info').show();
-            $('#vectfox_cv_upload_filename').text(file.name);
+            $('#vectfox_cv_upload_zone, #vectfox_cv_doc_upload_zone').hide();
+            $('#vectfox_cv_upload_info, #vectfox_cv_doc_upload_info').show();
+            $('#vectfox_cv_upload_filename, #vectfox_cv_doc_upload_filename').text(file.name);
 
             // Auto-fill document name
             if (currentContentType === 'document') {
@@ -2139,8 +2501,8 @@ function extractCharaFromPng(bytes) {
  */
 function clearUpload() {
     sourceData = null;
-    $('#vectfox_cv_upload_zone').show();
-    $('#vectfox_cv_upload_info').hide();
+    $('#vectfox_cv_upload_zone, #vectfox_cv_doc_upload_zone').show();
+    $('#vectfox_cv_upload_info, #vectfox_cv_doc_upload_info').hide();
     $('#vectfox_cv_file_input, #vectfox_cv_doc_file_input').val('');
 }
 
@@ -3497,10 +3859,10 @@ function getSourceData() {
         }
 
         case 'wiki': {
-            // Wiki type should have sourceData set by scrapeWiki()
+            // Wiki type should have sourceData set by scraping/selecting pages
             const wikiUrl = $('#vectfox_cv_wiki_url').val()?.trim();
             if (wikiUrl) {
-                toastr.warning('Please click "Scrape Wiki" to load the content first');
+                toastr.warning('Please browse and add wiki pages to the basket before vectorizing');
             }
             break;
         }
@@ -3534,40 +3896,24 @@ async function startContinueVectorization() {
         return;
     }
 
-    // currentSettings only carries content-type defaults — merge global VECTFOX settings
-    // so the user's summarize_model / API key (set in Core → LLM Summarization) is visible.
+    // Only chat (EventBase) requires an LLM during vectorization; non-chat
+    // sources only need an LLM if the user explicitly clicks "Run Auto-Reformat".
     const mergedSettings = resolveEffectiveSettings(currentSettings);
-    console.log('[VectFox] LLM config check (vectorize-content):', {
-        provider: mergedSettings.summarize_provider,
-        model: mergedSettings.summarize_model,
-        hasOpenRouterKey: !!getOpenRouterApiKey(),
-        hasVllmUrl: !!mergedSettings.summarize_vllm_url,
-    });
-    const llmCheck = validateLLMConfig(mergedSettings);
-    if (!llmCheck.ok) {
-        toastr.error(
-            `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
-            'Configuration required',
-            { timeOut: 8000 }
-        );
-        return;
+    if (currentContentType === 'chat') {
+        const llmCheck = validateLLMConfig(mergedSettings);
+        if (!llmCheck.ok) {
+            toastr.error(
+                `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
+                'Configuration required',
+                { timeOut: 8000 }
+            );
+            return;
+        }
     }
 
     // If no vectors exist yet, just run the normal vectorization
     if (currentContentType === 'chat' && (source.type === 'current' || source.type === 'file')) {
         return _runEventBaseBackfill();
-    }
-    // (dead code guard — left in place so chunk path below still compiles)
-    if (false) {
-        try {
-            const { doesChatHaveVectors } = await import('../core/collection-loader.js');
-            const existing = await doesChatHaveVectors(currentSettings);
-            if (!existing.hasVectors || existing.chunkCount === 0) {
-                return startVectorization();
-            }
-        } catch (e) {
-            // If check fails, fall through to backfill path
-        }
     }
 
     isVectorizing = true;
@@ -3578,10 +3924,22 @@ async function startContinueVectorization() {
 
     try {
         const { vectorizeContent } = await import('../core/content-vectorization.js');
-        // Merge global VECTFOX settings (vector_backend, source, model, etc.) into currentSettings,
-        // which by itself is only the content-type defaults. Without this, the collection-ID builder
-        // sees `settings.vector_backend` as undefined and drops the backend segment from the name.
+        const { getCollectionListing } = await import('../core/collection-loader.js');
         const mergedSettings = resolveEffectiveSettings(currentSettings);
+
+        // Locate the most recent existing collection for this contentType + sourceName
+        // so continueMode resumes into the partial collection instead of minting a
+        // brand-new timestamped collection ID.
+        const sourceName = source.name || source.filename || source.id || currentContentType;
+        const listing = getCollectionListing(mergedSettings) || [];
+        const existingMatches = listing
+            .filter(entry =>
+                entry.meta?.contentType === currentContentType
+                && entry.meta?.sourceName === sourceName
+            )
+            .sort((a, b) => new Date(b.meta?.createdAt || 0).getTime() - new Date(a.meta?.createdAt || 0).getTime());
+        const collectionIdOverride = existingMatches[0]?.collectionId || null;
+
         const result = await vectorizeContent({
             contentType: currentContentType,
             source: source,
@@ -3589,6 +3947,7 @@ async function startContinueVectorization() {
             abortSignal: activeVectorizeAbortController.signal,
             continueMode: true,
             startFromMessage,
+            collectionIdOverride,
         });
         if (result.chunkCount === 0) {
             // Already up to date — message shown by vectorizeContent
@@ -3729,61 +4088,32 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
             chatUUID = getChatUUID();
             await maybeResetCaches(chatUUID);
 
-            // Window-size-change warning. The window fingerprint dedup cache is
-            // window-size-dependent (see eventbase-store.js#windowFingerprint), so
-            // changing window size silently invalidates every cached fingerprint
-            // and triggers full re-extraction with duplicate-coverage events.
-            // Warn the user before they unknowingly pay that cost.
-            //
-            // The two checks below (`checkWindowSizeChanged` and `prepareForFreshExtraction`)
-            // are the single source of truth for "did size change?" and "prep for fresh
-            // re-extraction" — DO NOT inline these. Two bugs on 2026-05-30 came from
-            // popups inlining incompatible versions of this logic.
-            const { checkWindowSizeChanged, prepareForFreshExtraction } = await import('../core/eventbase-store.js');
-            const sizeCheck = checkWindowSizeChanged(chatUUID, Math.max(2, settings.eventbase_window_size || 6));
-            let freshExtractionOpts = null;
-            if (sizeCheck.changed) {
-                const estimatedWindows = Math.max(0, Math.floor(
-                    context.chat.filter(m => m.mes && m.mes.trim().length > 0).length / sizeCheck.newSize
-                ));
-                const proceed = await callGenericPopup(
-                    `<div style="text-align: left;">
-                        <p><strong>Window size changed</strong> since the last extraction on this chat (was <strong>${sizeCheck.oldSize}</strong>, now <strong>${sizeCheck.newSize}</strong>).</p>
-                        <p>The dedup cache is window-size-dependent, so Continue will re-extract from message ${startFromMessage || 1} at the new window size.</p>
-                        <p style="margin-top: 10px;">Estimated cost: <strong>~${estimatedWindows} LLM calls</strong>. Existing events will not be deleted, so the collection will contain overlapping-coverage events at both sizes.</p>
-                        <p style="margin-top: 10px;">Proceed anyway?</p>
-                    </div>`,
-                    POPUP_TYPE.CONFIRM,
-                    '',
-                    {
-                        okButton: `Proceed (re-extract at window=${sizeCheck.newSize})`,
-                        cancelButton: 'Cancel',
-                    },
-                );
-                if (!proceed) {
-                    progressTracker.complete(false, 'Cancelled — window size mismatch');
-                    toastr.info('Continue cancelled', 'VectFox');
-                    return;
+            // Coverage-marker continuation (C4): instead of warning/blocking when
+            // backfill window size differs from prior runs or Auto-Sync runs,
+            // stamp the coverage marker from existing events so Continue only
+            // extracts uncovered messages past the highest existing event.
+            let respectCoverageMarker = false;
+            if (!resetCaches && chatUUID) {
+                try {
+                    const { findEventBaseCollectionIdsForChat, stampAutoSyncMarker } = await import('../core/eventbase-store.js');
+                    const { getRegistryBackend } = await import('../core/collection-ids.js');
+                    const { getSavedHashes } = await import('../core/core-vector-api.js');
+                    const backend = getRegistryBackend(settings.vector_backend);
+                    const candidates = findEventBaseCollectionIdsForChat(chatUUID, backend);
+                    if (candidates.length > 0) {
+                        const targetId = candidates[0].registryKey || candidates[0].collectionId;
+                        const saved = await getSavedHashes(targetId, settings, false);
+                        const hasHashes = Array.isArray(saved)
+                            ? saved.length > 0
+                            : (Array.isArray(saved?.hashes) && saved.hashes.length > 0);
+                        if (hasHashes) {
+                            await stampAutoSyncMarker(chatUUID, settings);
+                            respectCoverageMarker = true;
+                        }
+                    }
+                } catch (err) {
+                    console.warn('[EventBase] Coverage marker probe failed on Continue — proceeding with standard dedup:', err?.message || err);
                 }
-                // Stamp the new window size NOW, not at run-end. The workflow's
-                // own setLastUsedWindowSize at the end of runEventBaseIngestion
-                // only fires when the run completes AND windowsProcessed > 0 —
-                // if the run dies partway (plugin error, abort, network failure)
-                // the stamp never lands and this popup fires again on every
-                // subsequent Continue, even though the user already explicitly
-                // acknowledged the cost. Stamping at the Proceed click ties the
-                // mark to user intent, not to run success. The workflow's
-                // end-of-run stamp is still useful for non-popup paths (no-op
-                // here since it'd just write the same value).
-                // See 2026-05-30 bug report — user clicked Proceed multiple
-                // times because intermediate runs failed without updating the
-                // stamp.
-                const { setLastUsedWindowSize } = await import('../core/eventbase-store.js');
-                setLastUsedWindowSize(chatUUID, sizeCheck.newSize);
-                console.log(`[EventBase] Window-size-change Proceed: stamped lastUsedWindowSize=${sizeCheck.newSize} for ${chatUUID} (user intent locked in regardless of run outcome)`);
-                // Single shared entry point for "user said yes to fresh re-extraction".
-                // Clears local caches + returns { skipTipFallback: true } to propagate.
-                freshExtractionOpts = await prepareForFreshExtraction(chatUUID);
             }
 
             const legacyStrategy = currentSettings.strategy || 'per_message';
@@ -3799,20 +4129,13 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
             await vectorizeAll(settings, activeVectorizeAbortController.signal, {
                 startFromMessage,
                 parallelWindows,
+                respectCoverageMarker,
                 progressPlan: {
                     strategy: legacyStrategy,
                     batchSize: legacyBatchSize,
                     totalChunks: legacyTotalChunks,
                 },
-                // Bypass the tip-based fallback inside runEventBaseIngestion when EITHER:
-                // (a) the caller cleared the caches via Reset & Vectorize popup
-                //     (resetCaches=true → maybeResetCaches at top of function already ran), OR
-                // (b) the user proceeded through the window-size-change popup above
-                //     (prepareForFreshExtraction returned { skipTipFallback: true }).
-                // In both cases the user explicitly asked for re-extraction and the
-                // Qdrant-side tip would silently fast-forward past everything. See
-                // 2026-05-30 bug reports.
-                skipTipFallback: resetCaches || !!freshExtractionOpts?.skipTipFallback,
+                skipTipFallback: resetCaches,
             });
 
             if (!activeVectorizeAbortController?.signal?.aborted) {
@@ -3906,25 +4229,19 @@ async function startVectorization() {
         return;
     }
 
-    // All vectorization paths (EventBase for chat, chunk pipeline for non-chat) eventually
-    // make LLM calls that share the summarize_* settings. Fail fast with a clear message
-    // rather than letting it blow up mid-ingest. Merge global settings so the user's
-    // summarize_model / API key set in Core → LLM Summarization is visible here.
+    // Only chat (EventBase) calls an LLM during vectorization; non-chat
+    // sources only need an LLM if the user clicks "Run Auto-Reformat".
     const mergedSettings = resolveEffectiveSettings(currentSettings);
-    console.log('[VectFox] LLM config check (start-vectorization):', {
-        provider: mergedSettings.summarize_provider,
-        model: mergedSettings.summarize_model,
-        hasOpenRouterKey: !!getOpenRouterApiKey(),
-        hasVllmUrl: !!mergedSettings.summarize_vllm_url,
-    });
-    const llmCheck = validateLLMConfig(mergedSettings);
-    if (!llmCheck.ok) {
-        toastr.error(
-            `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
-            'Configuration required',
-            { timeOut: 8000 }
-        );
-        return;
+    if (currentContentType === 'chat') {
+        const llmCheck = validateLLMConfig(mergedSettings);
+        if (!llmCheck.ok) {
+            toastr.error(
+                `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
+                'Configuration required',
+                { timeOut: 8000 }
+            );
+            return;
+        }
     }
 
     // An accepted Auto-Reformat is frozen to a hash of the prepared source

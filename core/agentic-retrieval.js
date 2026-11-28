@@ -20,17 +20,43 @@
  */
 
 import { getContext } from '../../../../extensions.js';
-import { retrieveEvents } from './eventbase-retrieval.js';
-import { queryCollection } from './core-vector-api.js';
+import { retrieveEvents, _runOneLiveQuery, buildEventRerankParams } from './eventbase-retrieval.js';
+import { queryCollection, embedQueryOnce } from './core-vector-api.js';
 import { buildPlannerUserMessage, getAgenticPlannerPrompt } from './prompts-i18n.js';
 import { getOpenRouterApiKey, getCustomApiKey } from './api-keys.js';
 import { getModelConfigErrorMessage } from './model-http-errors.js';
 import { callChatCompletion, errorBodyText } from './llm-transport.js';
+import { cleanText } from './text-cleaning.js';
 import { log } from './log.js';
 
 // Same two-liner bm25-scorer.js and corpus-stats.js already use locally.
 const _now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const _ms = (start) => Math.round(_now() - start);
+
+const _RECALL_CUE_REGEX = /[?？]|(\b(remember|recall|forgot|why|who|what|when|where|how|last\s+time|before|earlier|previously|back\s+when|used\s+to|happened|promised|told|said)\b)|(記得|记得|以前|之前|上次|當時|当时|為什麼|为什么|怎麼|怎么|誰|谁|哪裡|哪里|覚えて|なぜ|どうして|いつ|どこ|誰|기억|왜|언제|어디|누가)/i;
+
+/**
+ * Decides whether to invoke the Agent Mode planner LLM on this turn.
+ * Skips the LLM call (0 ms delay, $0 cost) when the user's message is a short
+ * reaction/emote (< 25 chars), contains no question or recall cue, and
+ * pre-search already surfaced >= 3 candidates.
+ *
+ * @param {{ keywordQuery?: string, preSearchEvents?: object[], settings?: object }} input
+ * @returns {{ invoke: boolean, reason: string }}
+ */
+export function shouldInvokePlanner({ keywordQuery = '', preSearchEvents = [], settings = {} } = {}) {
+    if (settings?.agentic_gate_enabled === false) {
+        return { invoke: true, reason: 'gate_disabled' };
+    }
+    const trimmed = String(keywordQuery || '').trim();
+    const hasRecallCue = _RECALL_CUE_REGEX.test(trimmed);
+    const strongPreSearchCount = Array.isArray(preSearchEvents) ? preSearchEvents.length : 0;
+
+    if (trimmed.length < 25 && !hasRecallCue && strongPreSearchCount >= 3) {
+        return { invoke: false, reason: 'short_turn_strong_presearch' };
+    }
+    return { invoke: true, reason: hasRecallCue ? 'recall_cue' : 'passed_gate' };
+}
 
 // ============================================================================
 // Public API
@@ -47,7 +73,7 @@ const _ms = (start) => Math.round(_now() - start);
  *
  * @param {object} params - Same shape as retrieveEvents params; this function
  *        runs the pre-search itself before the planner sees the candidates.
- * @returns {Promise<{events: object[], debug: object}>}
+ * @returns {Promise<{events: object[], extraChunks?: object[], debug: object}>}
  */
 export async function retrieveEventsWithAgent(params) {
     const { settings } = params;
@@ -69,7 +95,7 @@ export async function retrieveEventsWithAgent(params) {
     }
 
     // STAGE 3 — gather context for planner and call LLM.
-    const { liveCollectionIds, keywordQuery, searchText, additionalCandidates } = params;
+    const { liveCollectionIds, archiveCollectionIds = [], activeChunkCollections = [], keywordQuery, searchText, additionalCandidates } = params;
     const llmCfg = _resolveAgenticLLMConfig(settings);
     if (!llmCfg.ok) {
         if (agenticDebug) {
@@ -78,13 +104,35 @@ export async function retrieveEventsWithAgent(params) {
         return preSearch;
     }
 
+    // Confidence / turn gate — skip planner on short trivial turns when pre-search already has strong hits.
+    const gate = shouldInvokePlanner({
+        keywordQuery,
+        preSearchEvents: preSearch.events,
+        settings,
+    });
+    if (!gate.invoke) {
+        if (agenticDebug) {
+            log.domain('agent', `[VectFox-Agentic] mode=GATED_SKIP reason=${gate.reason} len=${String(keywordQuery || '').trim().length} preSearch=${preSearch.events?.length || 0}`);
+        }
+        return {
+            ...preSearch,
+            extraChunks: [],
+            debug: {
+                ...(preSearch.debug || {}),
+                agenticMode: false,
+                agenticGateSkipped: true,
+                agenticGateReason: gate.reason,
+            },
+        };
+    }
+
     if (agenticDebug) {
         const topScore = preSearch.events?.[0]?._finalScore ?? preSearch.events?.[0]?.score ?? 0;
         log.domain('agent', `[VectFox-Agentic] mode=ON  trigger=user_message_len=${(keywordQuery || '').length}`);
         log.domain('agent', `[VectFox-Agentic] Pre-search returned ${preSearch.events?.length || 0} candidates (top score=${typeof topScore === 'number' ? topScore.toFixed(3) : '—'})`);
     }
 
-    const recentTurns = _getRecentChatForPlanner(settings);
+    const recentTurns = _getRecentChatForPlanner(settings, keywordQuery);
     if (agenticDebug) {
         log.domain('agent', `[VectFox-Agentic] Past chat turns sent to planner: ${recentTurns.length}`);
         log.domain('agent', '[VectFox-Agentic] Narrative context preview (one ~50-word snippet per turn):');
@@ -102,13 +150,10 @@ export async function retrieveEventsWithAgent(params) {
         recentTurns,
         userMessage: keywordQuery || '',
         candidates,
+        activeChunkCollections,
     });
 
     if (agenticDebug) {
-        // Prompt size only — the full prompt is intentionally NOT dumped to keep
-        // the log readable. The narrative-context preview above already shows
-        // what the planner sees per turn; the static system prompt lives in
-        // core/agentic-prompt.js for inspection.
         const systemPromptText = getAgenticPlannerPrompt(settings?.cjk_tokenizer_mode);
         const approxTokens = Math.round((systemPromptText.length + userMessage.length) / 4);
         log.domain('agent', `[VectFox-Agentic] LLM prompt size: system+user approx ${approxTokens} tokens (${systemPromptText.length}+${userMessage.length} chars)`);
@@ -126,16 +171,10 @@ export async function retrieveEventsWithAgent(params) {
         });
     } catch (err) {
         const tLlmMs = _ms(tLlmStart);
-        // A retired/unknown Agent Mode model would otherwise silently degrade to
-        // pre-search forever. Warn the user (once) so they know to fix it; we still
-        // fall back to pre-search below so retrieval keeps working in the meantime.
         const { isInvalidModelConfigError, notifyInvalidModel } = await import('./model-config-notifier.js');
         if (isInvalidModelConfigError(err)) {
             notifyInvalidModel(err.message);
         }
-        // AbortSignal.timeout() throws either a TimeoutError or a generic
-        // "user aborted a request" message depending on the runtime. Detect both
-        // and surface a clearer log line so timeout vs. real error is obvious.
         const isTimeout =
             err?.name === 'TimeoutError' ||
             err?.name === 'AbortError' ||
@@ -150,9 +189,6 @@ export async function retrieveEventsWithAgent(params) {
     const tLlmMs = _ms(tLlmStart);
 
     if (agenticDebug) {
-        // Surface real token usage from the API response (when the provider
-        // returns it — OpenRouter/OpenAI-compatible APIs do). The chars/4
-        // estimate above is a rough guess; this is the truth from the provider.
         const usage = plan && plan.__usage;
         if (usage && usage.prompt_tokens != null) {
             const tokPerSec = usage.completion_tokens != null && tLlmMs > 0
@@ -166,20 +202,33 @@ export async function retrieveEventsWithAgent(params) {
         log.domain('agent', JSON.stringify(plan, null, 2));
     }
 
-    // Validate planner output.
+    // Validate planner output: EventBase queries (0–4) + optional cross-pipeline lore_queries (0–2).
     const maxQueries = Math.max(1, Math.min(4, settings.agentic_retrieval_max_queries || 4));
     const validatedQueries = _validateAndTrimQueries(plan?.queries, maxQueries);
-    if (validatedQueries.length === 0) {
+    const loreCollectionIds = Array.isArray(activeChunkCollections)
+        ? activeChunkCollections
+            .map(c => (typeof c === 'string' ? c : (c?.registryKey || c?.collectionId || c?.id || '')))
+            .filter(Boolean)
+        : [];
+    const validatedLoreQueries = loreCollectionIds.length > 0
+        ? _validateAndTrimQueries(plan?.lore_queries, 2)
+        : [];
+
+    if (validatedQueries.length === 0 && validatedLoreQueries.length === 0) {
         if (agenticDebug) {
-            log.domain('agent', '[VectFox-Agentic] Planner returned 0 valid queries — falling back to pre-search only');
+            log.domain('agent', '[VectFox-Agentic] Planner returned 0 valid queries and 0 lore_queries — falling back to pre-search only');
         }
         return preSearch;
     }
 
-    // STAGE 4 — run planner queries in parallel against all live collections.
-    if (!liveCollectionIds?.length) {
+    // STAGE 4 — run EventBase queries AND cross-pipeline ChunkBase lore_queries in parallel.
+    const fanoutTargets = [
+        ...(liveCollectionIds || []).map(colId => ({ colId, isArchive: false })),
+        ...(archiveCollectionIds || []).map(colId => ({ colId, isArchive: true })),
+    ];
+    if (fanoutTargets.length === 0 && validatedLoreQueries.length === 0) {
         if (agenticDebug) {
-            log.domain('agent', '[VectFox-Agentic] No live collections to query — falling back to pre-search only');
+            log.domain('agent', '[VectFox-Agentic] No live, archive, or lore collections to query — falling back to pre-search only');
         }
         return preSearch;
     }
@@ -189,6 +238,19 @@ export async function retrieveEventsWithAgent(params) {
         keyword_scoring_method: settings.eventbase_keyword_scoring_method || 'bm25',
     };
     const topK = (settings.eventbase_retrieval_top_k || 8) * 2;
+    const useNativeRerank = (
+        settings.vector_backend === 'qdrant'
+        && settings.hybrid_native_prefer !== false
+        && settings.eventbase_native_rerank === true
+        && typeof _runOneLiveQuery === 'function'
+        && typeof buildEventRerankParams === 'function'
+    );
+    const liveRerankParams = useNativeRerank
+        ? buildEventRerankParams({ settings, chatLength: params.chatLength || 0, skipContextDedup: !!params.skipContextDedup })
+        : null;
+    const archiveRerankParams = useNativeRerank
+        ? buildEventRerankParams({ settings, chatLength: params.chatLength || 0, skipContextDedup: true })
+        : null;
 
     const plannerFilters = _validatePlannerFilters(plan?.filters, settings);
     if (agenticDebug) {
@@ -201,30 +263,113 @@ export async function retrieveEventsWithAgent(params) {
 
     const tFanoutStart = _now();
     const fanoutPromises = [];
-    for (const colId of liveCollectionIds) {
+    for (const { colId, isArchive } of fanoutTargets) {
         for (const queryText of validatedQueries) {
-            fanoutPromises.push(
-                queryCollection(colId, queryText, topK, ebSettings, plannerFilters)
+            const p = useNativeRerank
+                ? _runOneLiveQuery({
+                    colId,
+                    queryText,
+                    topK,
+                    ebSettings,
+                    settings,
+                    useNativeRerank: true,
+                    rerankParams: isArchive ? archiveRerankParams : liveRerankParams,
+                    filters: plannerFilters,
+                }).then(hits => ({
+                    queryText,
+                    hits: isArchive ? hits.map(h => ({ ...h, _isArchive: true })) : hits,
+                }))
+                : queryCollection(colId, queryText, topK, ebSettings, plannerFilters)
                     .then(({ hashes, metadata }) => {
                         if (!hashes?.length) return { queryText, hits: [] };
-                        const hits = metadata.map((meta, i) => ({ ...meta, _hash: hashes[i] }));
+                        const hits = metadata.map((meta, i) => ({
+                            ...meta,
+                            _hash: hashes[i],
+                            ...(isArchive ? { _isArchive: true } : {}),
+                        }));
                         return { queryText, hits };
-                    })
-                    .catch(err => {
-                        log.warn(`[VectFox-Agentic] Query failed (${colId}, "${queryText}"): ${err?.message || err}`);
-                        return { queryText, hits: [] };
-                    })
+                    });
+            fanoutPromises.push(
+                p.catch(err => {
+                    log.warn(`[VectFox-Agentic] Query failed (${colId}, "${queryText}"): ${err?.message || err}`);
+                    return { queryText, hits: [] };
+                })
             );
         }
     }
-    const fanoutResults = await Promise.all(fanoutPromises);
+
+    // Cross-pipeline ChunkBase fan-out (Step 5.2): embed each lore_query once, query activeChunkCollections in parallel.
+    const loreTopK = Math.max(1, Math.min(6, Number(settings.top_k) || 4));
+    const loreMinSim = Number(settings.score_threshold) > 0 ? Number(settings.score_threshold) : 0;
+    const loreFanoutPromise = (validatedLoreQueries.length > 0 && loreCollectionIds.length > 0)
+        ? Promise.all(
+            validatedLoreQueries.map(async (loreQuery) => {
+                const loreVector = typeof embedQueryOnce === 'function'
+                    ? await embedQueryOnce(loreQuery, settings).catch(() => null)
+                    : null;
+                const queryOpts = {
+                    ...(loreVector ? { queryVector: loreVector } : {}),
+                    ...(loreMinSim > 0 ? { minSimilarity: loreMinSim } : {}),
+                };
+                const perCol = await Promise.all(
+                    loreCollectionIds.map(async (colId) => {
+                        try {
+                            const res = await queryCollection(colId, loreQuery, loreTopK, settings, queryOpts);
+                            const items = Array.isArray(res?.items)
+                                ? res.items
+                                : (res?.hashes || []).map((h, i) => ({
+                                    hash: h,
+                                    text: res.metadata?.[i]?.text || '',
+                                    score: res.metadata?.[i]?.score ?? 0,
+                                    metadata: res.metadata?.[i] || {},
+                                }));
+                            return items.map((item) => ({
+                                hash: item.hash,
+                                text: item.text || item.metadata?.text || '',
+                                score: typeof item.score === 'number' ? item.score : (item.metadata?.score ?? 0),
+                                vectorScore: item.vectorScore ?? item.metadata?.vectorScore,
+                                textScore: item.textScore ?? item.metadata?.textScore,
+                                hybridSearch: item.hybridSearch ?? item.metadata?.hybridSearch,
+                                nativeHybrid: item.nativeHybrid ?? item.metadata?.nativeHybrid,
+                                cosineFloorApplied: item.cosineFloorApplied ?? item.metadata?.cosineFloorApplied,
+                                collectionId: colId,
+                                metadata: item.metadata || {},
+                                _fromAgentLore: true,
+                            }));
+                        } catch (err) {
+                            log.warn(`[VectFox-Agentic] Lore query failed (${colId}, "${loreQuery}"): ${err?.message || err}`);
+                            return [];
+                        }
+                    }),
+                );
+                return perCol.flat();
+            }),
+        ).then((nested) => nested.flat())
+        : Promise.resolve([]);
+
+    const [fanoutResults, rawLoreChunks] = await Promise.all([
+        Promise.all(fanoutPromises),
+        loreFanoutPromise,
+    ]);
     const tFanoutMs = _ms(tFanoutStart);
+
+    // Deduplicate cross-pipeline lore chunks by collectionId:hash keeping highest score
+    const loreDedupMap = new Map();
+    for (const chunk of rawLoreChunks) {
+        if (!chunk || chunk.hash == null) continue;
+        const key = `${chunk.collectionId}:${chunk.hash}`;
+        const prev = loreDedupMap.get(key);
+        if (!prev || (chunk.score || 0) > (prev.score || 0)) {
+            loreDedupMap.set(key, chunk);
+        }
+    }
+    const extraChunks = [...loreDedupMap.values()].sort((a, b) => (b.score || 0) - (a.score || 0));
 
     const agenticHits = fanoutResults.flatMap(r => r.hits);
 
     if (agenticDebug) {
-        log.domain('agent', `[VectFox-Agentic] Qdrant fanout: ${validatedQueries.length} queries × ${liveCollectionIds.length} collection(s) = ${fanoutPromises.length} parallel calls`);
-        log.domain('agent', `[VectFox-Agentic] Qdrant fanout complete: ${tFanoutMs}ms`);
+        log.domain('agent', `[VectFox-Agentic] Qdrant fanout: ${validatedQueries.length} event queries × ${fanoutTargets.length} collection(s) + ${validatedLoreQueries.length} lore queries × ${loreCollectionIds.length} chunk collection(s)`);
+        log.domain('agent', `[VectFox-Agentic] Qdrant fanout complete: ${tFanoutMs}ms (eventHits=${agenticHits.length}, loreChunks=${extraChunks.length})`);
         log.domain('agent', '[VectFox-Agentic] Per-query hits:');
         fanoutResults.forEach((r, i) => {
             const topScore = r.hits[0]?.score ?? r.hits[0]?.vectorScore ?? 0;
@@ -235,15 +380,55 @@ export async function retrieveEventsWithAgent(params) {
         log.domain('agent', `[VectFox-Agentic] Agentic-only hits (not already in pre-search): ${newHits.length}`);
     }
 
-    // STAGE 5 — re-feed merged candidates through retrieveEvents for canonical rerank.
-    // Pre-search events are passed as their original meta shape; retrieveEvents will
-    // re-score using its 4-weight formula. We also pass through the original
-    // additionalCandidates so archive events still factor in.
-    const mergedAdditional = [
+    // If planner only issued lore_queries (0 EventBase queries), return preSearch events + extraChunks directly
+    if (validatedQueries.length === 0 || fanoutTargets.length === 0) {
+        const tTotalMs = _ms(tAgentStart);
+        return {
+            events: preSearch.events,
+            extraChunks,
+            debug: {
+                ...(preSearch.debug || {}),
+                agenticMode: true,
+                agenticQueries: validatedQueries,
+                agenticLoreQueries: validatedLoreQueries,
+                agenticLoreHitCount: extraChunks.length,
+                agenticRationale: typeof plan?.rationale === 'string' ? plan.rationale : null,
+                agenticLLMMs: tLlmMs,
+                agenticFanoutMs: tFanoutMs,
+                agenticTotalMs: tTotalMs,
+                agenticHitCount: 0,
+            },
+        };
+    }
+
+    // STAGE 5 — deduplicate merged candidates by event_id ?? _hash (keeping max
+    // score) before re-feeding through retrieveEvents so identical hits from
+    // pre-search and fan-out never collide or duplicate when characters[] is empty.
+    const rawMerged = [
         ...(additionalCandidates || []),
         ...(preSearch.events || []),
         ...agenticHits,
     ];
+    const dedupMap = new Map();
+    const unkeyed = [];
+    const candidateScore = (ev) => {
+        if (typeof ev?.score === 'number') return ev.score;
+        if (typeof ev?._finalScore === 'number') return ev._finalScore;
+        if (typeof ev?.vectorScore === 'number') return ev.vectorScore;
+        return 0;
+    };
+    for (const ev of rawMerged) {
+        const key = ev?.event_id ?? ev?._hash;
+        if (key == null) {
+            unkeyed.push(ev);
+            continue;
+        }
+        const prev = dedupMap.get(key);
+        if (!prev || candidateScore(ev) > candidateScore(prev)) {
+            dedupMap.set(key, ev);
+        }
+    }
+    const mergedAdditional = [...dedupMap.values(), ...unkeyed];
 
     const final = await retrieveEvents({
         ...params,
@@ -261,10 +446,13 @@ export async function retrieveEventsWithAgent(params) {
     // Annotate debug so callers can detect agentic mode in diagnostics.
     return {
         events: final.events,
+        extraChunks,
         debug: {
             ...(final.debug || {}),
             agenticMode: true,
             agenticQueries: validatedQueries,
+            agenticLoreQueries: validatedLoreQueries,
+            agenticLoreHitCount: extraChunks.length,
             agenticRationale: typeof plan?.rationale === 'string' ? plan.rationale : null,
             agenticLLMMs: tLlmMs,
             agenticFanoutMs: tFanoutMs,
@@ -428,15 +616,30 @@ async function _callPlanner({ systemPrompt, userMessage, llmCfg, timeoutMs }) {
  * has been happening" context for the planner, independent from the embedding-
  * search's searchText parameter.
  */
-function _getRecentChatForPlanner(settings) {
-    const chat = getContext().chat || [];
+function _getRecentChatForPlanner(settings, keywordQuery = '') {
+    const ctx = getContext() || {};
+    const chat = ctx.chat || [];
     const depth = Math.max(1, Math.min(50, settings.agentic_retrieval_chat_depth || 3));
-    return chat
-        .filter(m => !m.is_system)
+    const userName = (ctx.name1 && String(ctx.name1).trim()) || 'User';
+    const charFallback = (ctx.name2 && String(ctx.name2).trim()) || 'Character';
+    const nonSystem = chat.filter(m => !m.is_system);
+
+    // Exclude the trailing user message if it is identical to keywordQuery
+    // (the planner prompt already includes `userMessage` separately).
+    const trimmedQuery = String(keywordQuery || '').trim();
+    let trimmedHistory = nonSystem;
+    if (trimmedQuery && nonSystem.length > 0) {
+        const last = nonSystem[nonSystem.length - 1];
+        if (last?.is_user && String(last.mes || '').trim() === trimmedQuery) {
+            trimmedHistory = nonSystem.slice(0, -1);
+        }
+    }
+
+    return trimmedHistory
         .slice(-depth)
         .map(m => ({
-            speaker: m.is_user ? '{{user}}' : (m.name || '{{character}}'),
-            text: (m.mes || '').toString(),
+            speaker: m.is_user ? (m.name || userName) : (m.name || charFallback),
+            text: cleanText((m.mes || '').toString()),
         }));
 }
 
