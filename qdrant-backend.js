@@ -928,6 +928,10 @@ class QdrantBackend {
         const prefetchLimit = options.prefetchLimit || topK * 4;
         const filter = this._buildHybridFilter(filters);
         const debug = !!options.eventbaseDebug;
+        const rawMinSim = options.minSimilarity;
+        const similarityFloor = typeof rawMinSim === 'number' && rawMinSim > 0 && rawMinSim <= 1
+            ? rawMinSim
+            : 0;
 
         if (debug) {
             const top5sparse = sparseVector.indices
@@ -936,7 +940,7 @@ class QdrantBackend {
                 .slice(0, 5)
                 .map(t => `${t.idx}:${t.val.toFixed(3)}`)
                 .join(', ');
-            console.log(`[Qdrant-debug] hybridQueryNative: collection=${collectionName}, topK=${topK}, fusion=${fusion}, prefetchLimit=${prefetchLimit}`);
+            console.log(`[Qdrant-debug] hybridQueryNative: collection=${collectionName}, topK=${topK}, fusion=${fusion}, prefetchLimit=${prefetchLimit}, minSimilarity=${similarityFloor || '(off)'}`);
             if (options.debugQuery) {
                 console.log(`[Qdrant-debug] Query text: "${String(options.debugQuery).slice(0, 200)}"`);
             }
@@ -948,6 +952,18 @@ class QdrantBackend {
         const densePrefetch  = { query: denseVector,  limit: prefetchLimit };
         const sparsePrefetch = { query: sparseVector, using: 'text_sparse', limit: prefetchLimit };
         if (filter) { densePrefetch.filter = filter; sparsePrefetch.filter = filter; }
+        if (similarityFloor > 0) {
+            // Apply the dense cosine similarity floor to BOTH prefetch legs so
+            // low-cosine keyword matches cannot bypass the floor via RRF.
+            densePrefetch.score_threshold = similarityFloor;
+            const floorPrefetch = {
+                query: denseVector,
+                limit: Math.max(prefetchLimit * 4, 256),
+                score_threshold: similarityFloor,
+            };
+            if (filter) floorPrefetch.filter = filter;
+            sparsePrefetch.prefetch = floorPrefetch;
+        }
 
         const body = {
             prefetch: [densePrefetch, sparsePrefetch],
@@ -988,6 +1004,7 @@ class QdrantBackend {
             metadata: p.payload,
             fusionMethod: fusion,
             nativeSparse: true,
+            cosineFloorApplied: similarityFloor > 0,
         }));
     }
 
@@ -1194,6 +1211,7 @@ class QdrantBackend {
             fusionMethod: 'rrf',
             nativeSparse: true,
             rerankApplied: true,
+            cosineFloorApplied: similarityFloor > 0,
         }));
     }
 
@@ -1540,10 +1558,10 @@ class QdrantBackend {
     }
 
     /**
-     * Update an item (delete and re-insert with new data)
+     * Update an item (upsert updated point and remove old hash if changed)
      * @param {string} collectionName - Collection name
      * @param {number} hash - Item hash to update
-     * @param {object} updates - Updated fields {text?, hash?, vector?, ...metadata}
+     * @param {object} updates - Updated fields {text?, hash?, vector?, sparseVector?, ...metadata}
      * @param {object} filters - Multitenancy filters {type, sourceId}
      * @returns {Promise<void>}
      */
@@ -1556,22 +1574,66 @@ class QdrantBackend {
             throw new Error(`Item with hash ${hash} not found`);
         }
 
-        // Delete old item
-        await this.deleteVectors(collectionName, [hash]);
+        // Separate vector fields from payload metadata so raw vectors never leak into payload.
+        const { vector: updatedVector, sparseVector: updatedSparseVector, ...metadataUpdates } = updates || {};
+        const existingDense = Array.isArray(existing.vector)
+            ? existing.vector
+            : (existing.vector && Array.isArray(existing.vector['']) ? existing.vector[''] : null);
+        const denseVector = Array.isArray(updatedVector) ? updatedVector : existingDense;
+        const hasValidSparse = Boolean(
+            updatedSparseVector
+            && Array.isArray(updatedSparseVector.indices)
+            && Array.isArray(updatedSparseVector.values)
+        );
 
-        // Merge updates with existing data
-        const newHash = updates.hash || hash;
-        const newItem = {
-            hash: newHash,
-            text: updates.text || existing.text,
-            vector: updates.vector || existing.vector,
-            metadata: { ...existing.metadata, ...updates },
+        // Only ship named `{ '': dense, text_sparse: sparse }` if this collection actually
+        // declares `text_sparse` in its schema (avoids HTTP 400 on legacy plain collections).
+        let collectionSupportsSparse = false;
+        if (hasValidSparse) {
+            try {
+                const parsedName = this._parseCollectionName(collectionName);
+                const info = await this._request('GET', `/collections/${parsedName}`);
+                collectionSupportsSparse = Boolean(info?.result?.config?.params?.sparse_vectors?.text_sparse);
+            } catch {
+                collectionSupportsSparse = Boolean(existing.vector && !Array.isArray(existing.vector) && typeof existing.vector === 'object');
+            }
+        }
+
+        const numericOldHash = typeof hash === 'string' ? parseInt(hash, 10) : hash;
+        const rawNewHash = metadataUpdates.hash !== undefined ? metadataUpdates.hash : numericOldHash;
+        const numericNewHash = typeof rawNewHash === 'string' ? parseInt(rawNewHash, 10) : rawNewHash;
+
+        // Preserve existing tenant/tracking fields when filters doesn't specify them.
+        const tenantMetadata = {
+            type: existing.metadata?.type,
+            sourceId: existing.metadata?.sourceId,
+            embeddingSource: existing.metadata?.embeddingSource,
+            embeddingModel: existing.metadata?.embeddingModel,
+            ...filters,
         };
 
-        // Insert updated item
-        await this.insertVectors(collectionName, [newItem], filters);
+        const newItem = {
+            hash: numericNewHash,
+            text: metadataUpdates.text ?? existing.text,
+            vector: denseVector,
+            ...(collectionSupportsSparse && hasValidSparse ? { sparseVector: updatedSparseVector } : {}),
+            metadata: { ...existing.metadata, ...metadataUpdates },
+        };
 
-        console.log(`[Qdrant] Updated item ${hash} -> ${newHash}`);
+        // Upsert new item first so a failed write never loses the old point.
+        await this.insertVectors(
+            collectionName,
+            [newItem],
+            tenantMetadata,
+            { nativeSparse: collectionSupportsSparse && hasValidSparse },
+        );
+
+        // Remove the old point ID only when the hash actually changed.
+        if (numericNewHash !== numericOldHash) {
+            await this.deleteVectors(collectionName, [numericOldHash]);
+        }
+
+        console.log(`[Qdrant] Updated item ${numericOldHash} -> ${numericNewHash}${collectionSupportsSparse && hasValidSparse ? ' (+text_sparse)' : ''}`);
     }
 
     /**
