@@ -26,6 +26,7 @@ import { getStringHash } from '../../../../utils.js';
 import { getRequestHeaders } from '../../../../../script.js';
 import StringUtils from '../utils/string-utils.js';
 import { log } from '../core/log.js';
+import { confirmDialog, promptDialog } from './popup-dialogs.js';
 
 // ============================================================================
 // STATE
@@ -366,9 +367,9 @@ async function _loadAndRenderCollectionMetaFooter(collectionId, settings) {
         .show();
 }
 
-export function closeVisualizer() {
+export async function closeVisualizer() {
     if (hasUnsavedChanges) {
-        if (!confirm('You have unsaved text changes. Are you sure you want to close?')) {
+        if (!await confirmDialog('You have unsaved text changes. Are you sure you want to close?')) {
             return;
         }
     }
@@ -528,7 +529,7 @@ function createModal() {
                 </div>
 
                 <!-- Read-only collection metadata footer (sentinel point). Populated async after modal opens. -->
-                <div class="vectfox-visualizer-meta-footer" id="VectFox_collection_meta_footer" style="display:none; padding: 8px 16px; border-top: 1px solid var(--grey30); font-size: 0.78em; color: var(--SmartThemeBodyColor); opacity: 0.7; font-family: monospace;"></div>
+                <div class="vectfox-visualizer-meta-footer" id="VectFox_collection_meta_footer" style="display:none; padding: 8px 16px; border-top: 1px solid var(--grey30, #555); font-size: 0.78em; color: var(--SmartThemeBodyColor); opacity: 0.7; font-family: monospace;"></div>
             </div>
         </div>
     `;
@@ -1014,7 +1015,7 @@ function bindEvents() {
     });
 
     // Chunk selection - bind to container, not document (because modal stops propagation)
-    $('#VectFox_visualizer_modal').on('click', '.vectfox-chunk-item', function(e) {
+    $('#VectFox_visualizer_modal').on('click', '.vectfox-chunk-item', async function(e) {
         // Let the checkbox handle its own click/change — e.preventDefault() below would cancel the toggle
         if ($(e.target).hasClass('vectfox-bulk-checkbox')) return;
         e.preventDefault();
@@ -1027,7 +1028,7 @@ function bindEvents() {
         }
         // Warn if switching chunks with unsaved changes
         if (hasUnsavedChanges && uid !== selectedChunkId) {
-            if (!confirm('You have unsaved text changes. Switch chunks anyway?')) {
+            if (!await confirmDialog('You have unsaved text changes. Switch chunks anyway?')) {
                 return;
             }
             hasUnsavedChanges = false;
@@ -1307,8 +1308,8 @@ function bindDetailEvents() {
         renderDetailPanel();
     });
 
-    $('#VectFox_add_summary').on('click', function() {
-        const summary = prompt('Enter summary text:');
+    $('#VectFox_add_summary').on('click', async function() {
+        const summary = await promptDialog('Enter summary text:');
         if (summary && summary.trim()) {
             const summaryText = summary.trim();
 
@@ -1607,7 +1608,7 @@ function openLinkEditor(chunk) {
 // ============================================================================
 
 async function deleteChunk(chunk) {
-    if (!confirm(`Delete chunk #${chunk.index}?`)) return;
+    if (!await confirmDialog(`Delete chunk #${chunk.index}?`)) return;
 
     try {
         await deleteVectorItems(currentCollectionId, [chunk.hash], currentSettings);
@@ -1640,7 +1641,7 @@ async function bulkDelete() {
         toastr.warning('No chunks selected', 'VectFox');
         return;
     }
-    if (!confirm(`Delete ${targets.length} selected chunk${targets.length !== 1 ? 's' : ''}? This cannot be undone.`)) return;
+    if (!await confirmDialog(`Delete ${targets.length} selected chunk${targets.length !== 1 ? 's' : ''}? This cannot be undone.`)) return;
 
     try {
         const hashes = targets.map(c => c.hash);

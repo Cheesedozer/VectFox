@@ -43,6 +43,7 @@ import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, e
 // VectFox modules - Cotton-Tales Integration
 import './core/emotion-classifier.js'; // Exposes window.VectFoxEmotionClassifier
 import { log } from './core/log.js';
+import { confirmDialog } from './ui/popup-dialogs.js';
 
 // SillyTavern display label — NOT the settings key. For settings, use 'vectfox' (lowercase).
 const MODULE_NAME = 'VectFox';
@@ -379,7 +380,7 @@ async function onVectorizeAllClick() {
  * Action: Full purge - wipes ALL vector data and settings
  */
 async function onPurgeClick() {
-    const confirmed = confirm(
+    const confirmed = await confirmDialog(
         'WARNING: This will delete ALL vector data and reset VectFox settings.\n\n' +
         'This cannot be undone. Continue?'
     );
@@ -423,7 +424,7 @@ async function onPurgeClick() {
  * Action: Cleanup corrupted/ST-native collections from disk
  */
 async function onCleanupCorruptedClick() {
-    const confirmed = confirm(
+    const confirmed = await confirmDialog(
         'This deletes corrupted prefix-stacked collections and ST-native file_* attachments\n' +
         'from disk. Useful when reply latency is dominated by ghost collections.\n\n' +
         'Cannot be undone. Continue?'

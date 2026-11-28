@@ -34,6 +34,7 @@ import { getModelField, getEmbeddingRequestParams } from '../core/providers.js';
 import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, ensureJiebaTwLoaded } from '../core/bm25-scorer.js';
 import { LANGUAGE_MODES } from '../core/language-modes.js';
 import { log } from '../core/log.js';
+import { confirmDialog } from './popup-dialogs.js';
 
 /**
  * Renders the VectFox settings UI
@@ -196,7 +197,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             <!-- ═══════════════════════════════════════════════════════ -->
                             <!-- GROUP 2: Embedding                                     -->
                             <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30);">
+                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
                                 <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
                                     <h3 class="vectfox-card-title" style="font-size: 0.95em;">
                                         <span class="vectfox-icon"><i class="fa-solid fa-microchip"></i></span>
@@ -278,7 +279,7 @@ export function renderSettings(containerId, settings, callbacks) {
                                 </div>
 
                                 <!-- API Rate Limiting -->
-                                <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--grey30);">
+                                <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--grey30, #555);">
                                     <label>
                                         <small>API Rate Limiting (0 to disable)</small>
                                     </label>
@@ -319,7 +320,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             <!-- ═══════════════════════════════════════════════════════ -->
                             <!-- GROUP 3: LLM / EventBase Extraction                   -->
                             <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30);">
+                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
                                 <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
                                     <h3 class="vectfox-card-title" style="font-size: 0.95em;">
                                         <span class="vectfox-icon">
@@ -383,7 +384,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             <!-- ═══════════════════════════════════════════════════════ -->
                             <!-- GROUP 4: Retrieval                                     -->
                             <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30);">
+                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
                                 <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
                                     <h3 class="vectfox-card-title" style="font-size: 0.95em;">
                                         <span class="vectfox-icon"><i class="fa-solid fa-magnifying-glass"></i></span>
@@ -445,7 +446,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             <!-- ═══════════════════════════════════════════════════════ -->
                             <!-- GROUP 5: Injection                                     -->
                             <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30);">
+                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
                                 <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
                                     <h3 class="vectfox-card-title" style="font-size: 0.95em;">
                                         <span class="vectfox-icon"><i class="fa-solid fa-arrow-right-to-bracket"></i></span>
@@ -476,7 +477,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             <!-- ═══════════════════════════════════════════════════════ -->
                             <!-- GROUP 6: Hybrid Search & BM25                          -->
                             <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30);">
+                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
                                 <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
                                     <h3 class="vectfox-card-title" style="font-size: 0.95em;">
                                         <span class="vectfox-icon"><i class="fa-solid fa-bolt"></i></span>
@@ -522,7 +523,7 @@ export function renderSettings(containerId, settings, callbacks) {
                                     </label>
                                     <small class="VectFox_hint">
                                         <strong>What it does:</strong> Makes BM25 use rarity statistics (IDF weights) computed over <em>every</em> chunk in the collection, so rare keywords keep their discriminative power. Builds once per session per collection and caches in memory. <br><br>
-                                        <strong>What it does NOT do:</strong> It does <em>not</em> search the full corpus. BM25 still only scores the candidates the vector layer surfaced — this just gives those candidates better <em>scoring weights</em>, not more candidates. For true full-corpus retrieval, switch to the Qdrant backend (A3 path). Disable if comptuer slow down.<br><br>
+                                        <strong>What it does NOT do:</strong> It does <em>not</em> search the full corpus. BM25 still only scores the candidates the vector layer surfaced — this just gives those candidates better <em>scoring weights</em>, not more candidates. For true full-corpus retrieval, switch to the Qdrant backend (A3 path). Disable if your computer slows down.<br><br>
                                     </small>
                                 </div>
 
@@ -565,7 +566,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             <!-- ═══════════════════════════════════════════════════════ -->
                             <!-- GROUP 7: Keyword Extraction                            -->
                             <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30);">
+                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
                                 <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
                                     <h3 class="vectfox-card-title" style="font-size: 0.95em;">
                                         <span class="vectfox-icon"><i class="fa-solid fa-tags"></i></span>
@@ -853,18 +854,6 @@ export function renderSettings(containerId, settings, callbacks) {
                                             <button id="VectFox_wi_test_btn" class="vectfox-btn-secondary">Test Semantic WI</button>
                                             <button id="VectFox_wi_dump_registry" class="vectfox-btn-secondary">Dump Registry</button>
                                             <button id="VectFox_wi_apply_first" class="vectfox-btn-primary">Apply First Semantic Hit</button>
-                                        </div>
-                                    </div>
-
-                                    <div style="margin-top:10px; display:flex; gap:12px; align-items:center;">
-                                        <label class="checkbox_label" for="VectFox_enabled_for_all">
-                                            <input id="VectFox_enabled_for_all" type="checkbox" />
-                                            <span>Enabled for all entries</span>
-                                        </label>
-                                        <div style="flex:1"></div>
-                                        <div style="width:160px;">
-                                            <label for="VectFox_max_entries"><small>Max Entries</small></label>
-                                            <input id="VectFox_max_entries" type="number" class="vectfox-input" min="1" max="9999" />
                                         </div>
                                     </div>
 
@@ -1372,69 +1361,14 @@ export function renderSettings(containerId, settings, callbacks) {
             </div>
         </div>
 
-        <!-- Chunk Visualizer Modal -->
-        <div id="VectFox_visualizer_modal" class="vectfox-modal" style="display: none;">
-            <div class="vectfox-modal-overlay"></div>
-            <div class="vectfox-modal-content vectfox-visualizer-content">
-                <div class="vectfox-modal-header">
-                    <h3>
-                        <i class="fa-solid fa-cubes"></i>
-                        Chunk Visualizer
-                    </h3>
-                    <button class="vectfox-modal-close" id="VectFox_visualizer_close">
-                        <i class="fa-solid fa-times"></i>
-                    </button>
-                </div>
-                <div class="vectfox-visualizer-toolbar">
-                    <input type="text" id="VectFox_visualizer_search"
-                           class="vectfox-visualizer-search"
-                           placeholder="Search chunks by text, keywords, or name...">
-                    <div class="vectfox-visualizer-stats">
-                        <span id="VectFox_visualizer_count">0 chunks</span>
-                        <span id="VectFox_visualizer_tiers"></span>
-                    </div>
-                </div>
-                <div class="vectfox-modal-body">
-                    <div id="VectFox_visualizer_content"></div>
-                </div>
-                <div class="vectfox-modal-footer">
-                    <button class="vectfox-btn-secondary" id="VectFox_visualizer_done">Done</button>
-                </div>
-            </div>
-        </div>
-
         ${getHealthModalHtml()}
     `;
 
-    // Sanity debug: confirm the generated HTML contains the lock button marker
-    try {
-        log.trace(`VectFox: renderSettings built HTML contains lock marker:`, String(html).indexOf('VectFox_lock_collection') >= 0);
-        const target = document.getElementById(containerId);
-        log.trace(`VectFox: renderSettings target container exists:`, !!target, 'containerId=', containerId);
-    } catch (e) {
-        log.warn('VectFox: renderSettings pre-append debug failed', e);
-    }
-
     $(`#${containerId}`).append(html);
 
-    // Debug: log presence of lock button after rendering and observe for later appearance
-    try {
-        log.trace(`VectFox: renderSettings appended to ${containerId}. lock button present:`, !!document.getElementById('VectFox_lock_collection'));
-        if (!document.getElementById('VectFox_lock_collection')) {
-            const containerEl = document.getElementById(containerId);
-            if (containerEl && window.MutationObserver) {
-                const mo = new MutationObserver((mutations, obs) => {
-                    if (document.getElementById('VectFox_lock_collection')) {
-                        log.trace('VectFox: lock button appeared in DOM');
-                        obs.disconnect();
-                    }
-                });
-                mo.observe(containerEl, { childList: true, subtree: true });
-            }
-        }
-    } catch (e) {
-        log.warn('VectFox: debug check failed', e);
-    }
+    // Mount Diagnostics modal directly on document.body so drawer overflow/stacking
+    // contexts (SillyTavern & SillyBunny) never clip or trap it.
+    $('#VectFox_diagnostics_modal').appendTo('body');
 
     // Bind all events
     bindSettingsEvents(settings, callbacks);
@@ -1977,7 +1911,7 @@ async function showAutoSyncConfirmModal(allMatches, settings) {
             const index = parseInt($(this).data('index'));
             const ghost = allMatches[index];
 
-            if (!confirm(`Delete ghost collection?\n\n${ghost.collectionId}\n\nThis will remove it from disk.`)) return;
+            if (!await confirmDialog(`Delete ghost collection?\n\n${ghost.collectionId}\n\nThis will remove it from disk.`)) return;
 
             try {
                 // Use unified delete function - handles vectors, registry, AND metadata
@@ -2690,16 +2624,6 @@ function bindSettingsEvents(settings, callbacks) {
             saveSettingsDebounced();
         });
 
-    // Chunk size (for adaptive strategy)
-    $('#VectFox_chunk_size')
-        .val(settings.chunk_size || 500)
-        .on('input', function() {
-            const value = Number($(this).val());
-            settings.chunk_size = value;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
-
     // Helper: update visibility of native-hybrid-dependent UI elements
     function updateNativeHybridUI() {
         const backend       = settings.vector_backend || 'standard';
@@ -2751,6 +2675,16 @@ function bindSettingsEvents(settings, callbacks) {
         saveSettingsDebounced();
     }
 
+    const _syncQdrantModeVisibility = (useCloud) => {
+        if (useCloud) {
+            $('#VectFox_qdrant_local_settings').hide();
+            $('#VectFox_qdrant_cloud_settings').show();
+        } else {
+            $('#VectFox_qdrant_local_settings').show();
+            $('#VectFox_qdrant_cloud_settings').hide();
+        }
+    };
+
     // Vector backend selection
     $('#VectFox_vector_backend')
         .val(settings.vector_backend || 'qdrant')
@@ -2798,7 +2732,7 @@ function bindSettingsEvents(settings, callbacks) {
             _refreshCosineWeightAvailability?.();
         });
 
-    // Qdrant cloud toggle
+    // Qdrant cloud toggle (startup visibility is pure DOM — no async re-init or toast spam on page load)
     $('#VectFox_qdrant_use_cloud')
         .prop('checked', settings.qdrant_use_cloud || false)
         .on('change', async function() {
@@ -2806,14 +2740,7 @@ function bindSettingsEvents(settings, callbacks) {
             Object.assign(extension_settings.vectfox, settings);
             saveSettingsDebounced();
 
-            // Toggle between local and cloud settings
-            if (settings.qdrant_use_cloud) {
-                $('#VectFox_qdrant_local_settings').hide();
-                $('#VectFox_qdrant_cloud_settings').show();
-            } else {
-                $('#VectFox_qdrant_local_settings').show();
-                $('#VectFox_qdrant_cloud_settings').hide();
-            }
+            _syncQdrantModeVisibility(settings.qdrant_use_cloud);
 
             // Reset backend health to force re-initialization with new config
             log.lifecycle('VectFox: Qdrant mode changed, forcing re-initialization...');
@@ -2833,8 +2760,8 @@ function bindSettingsEvents(settings, callbacks) {
                     toastr.warning('Failed to reinitialize Qdrant: ' + e.message, 'VectFox');
                 }
             }
-        })
-        .trigger('change');
+        });
+    _syncQdrantModeVisibility(settings.qdrant_use_cloud || false);
 
     // Qdrant settings
     $('#VectFox_qdrant_host')
@@ -3412,7 +3339,7 @@ function bindSettingsEvents(settings, callbacks) {
             const raw = $('#VectFox_wi_test_input').val() || '';
             const recentMessages = raw.split('\n').map(s => s.trim()).filter(Boolean);
             const activeEntries = [];
-            const cfg = window.extension_settings?.vectfox || settings;
+            const cfg = extension_settings?.vectfox || settings;
 
             log.trace('VectFox: Running semantic WI test with messages:', recentMessages);
 
@@ -3516,7 +3443,7 @@ function bindSettingsEvents(settings, callbacks) {
         try {
             const raw = $('#VectFox_wi_test_input').val() || '';
             const recentMessages = raw.split('\n').map(s => s.trim()).filter(Boolean);
-            const cfg = window.extension_settings?.vectfox || settings;
+            const cfg = extension_settings?.vectfox || settings;
 
             if (!window.VectFox_WorldInfo || !window.VectFox_WorldInfo.getSemanticEntries) {
                 toastr.error('VectFox: WorldInfo hooks not initialized');
@@ -4298,7 +4225,7 @@ function renderDiagnosticsContent(results, filter = 'all') {
         'pass': '<i class="fa-solid fa-circle-check" style="color: var(--vectfox-success);"></i>',
         'warning': '<i class="fa-solid fa-triangle-exclamation" style="color: var(--vectfox-warning);"></i>',
         'fail': '<i class="fa-solid fa-circle-xmark" style="color: var(--vectfox-danger);"></i>',
-        'skipped': '<i class="fa-solid fa-circle-minus" style="color: var(--grey70);"></i>'
+        'skipped': '<i class="fa-solid fa-circle-minus" style="color: var(--grey70, #aaa);"></i>'
     };
 
     const categoryTitles = {
@@ -4345,7 +4272,7 @@ function renderDiagnosticsContent(results, filter = 'all') {
 
     const html = `
         <!-- Version Info -->
-        <div class="vectfox-diagnostics-version" style="padding: 10px 15px; background: var(--black30alpha); border-radius: 8px; margin-bottom: 15px; font-size: 0.9em; color: var(--grey70);">
+        <div class="vectfox-diagnostics-version" style="padding: 10px 15px; background: var(--black30alpha, rgba(0, 0, 0, 0.3)); border-radius: 8px; margin-bottom: 15px; font-size: 0.9em; color: var(--grey70, #aaa);">
             <i class="fa-solid fa-info-circle"></i>
             <strong>Extension:</strong> v${results.version?.extension || 'Unknown'}
             <span style="margin: 0 10px;">•</span>
@@ -4546,9 +4473,11 @@ function copyDiagnosticsReport(results) {
     const source = settings.source || 'none';
     const modelField = getModelField(source);
     const model = modelField ? (settings[modelField] || 'not set') : 'n/a (provider handles it)';
-    const qdrantMode = settings.qdrant_mode || 'local';
+    const qdrantMode = settings.qdrant_use_cloud ? 'cloud' : 'local';
     const qdrantUrl = backend === 'qdrant'
-        ? (qdrantMode === 'cloud' ? settings.qdrant_cloud_url : settings.qdrant_url)
+        ? (settings.qdrant_use_cloud
+            ? (settings.qdrant_url || 'not set')
+            : `http://${settings.qdrant_host || 'localhost'}:${settings.qdrant_port || 6333}`)
         : null;
 
     // Build provider URL info
@@ -4573,10 +4502,10 @@ ${isFiltered ? `🔍 Filter: ${filterNames[filter]} (${filteredCount} of ${total
   Backend:           ${backend}${backend === 'qdrant' ? ` (${qdrantMode})` : ''}
   Embedding Source:  ${source}
   Model:             ${model}${providerUrl !== 'n/a' ? `\n  Provider URL:      ${providerUrl}` : ''}${qdrantUrl ? `\n  Qdrant URL:        ${qdrantUrl}` : ''}
-  Chunk Size:        ${settings.chunk_size || 500} chars (adaptive only)
-  Score Threshold:   ${settings.score_threshold || 0.5}
-  Query Depth:       ${settings.query || 3}
-  Chat Auto-Sync:    ${settings.enabled_chats ? 'enabled' : 'disabled'}
+  ChunkBase Top-K:   ${settings.top_k ?? 6} (max injected: ${settings.max_injected_chunks ?? 12})
+  EventBase Top-K:   ${settings.eventbase_retrieval_top_k ?? 8} (min sim: ${settings.eventbase_min_similarity ?? 0})
+  Score Threshold:   ${settings.score_threshold ?? 0.25}
+  Query Depth:       ${settings.query ?? 3}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
                          SUMMARY
@@ -4714,7 +4643,7 @@ async function handleDiagnosticFix(action, silent = false) {
 
     switch (action) {
         case 'enable_chats':
-            $('#VectFox_autosync_enabled').prop('checked', true).trigger('change');
+            $('#VectFox_autosync_enabled').prop('checked', true).trigger('input');
             if (!silent) toastr.success('Chat auto-sync enabled');
             break;
 
@@ -4739,19 +4668,23 @@ async function handleDiagnosticFix(action, silent = false) {
             break;
 
         case 'fix_threshold':
-            $('#VectFox_score_threshold').val(0.25).trigger('change');
+            settings.score_threshold = 0.25;
+            $('#VectFox_score_threshold').val(0.25).trigger('input');
+            saveSettingsDebounced();
             if (!silent) toastr.success('Score threshold reset to 0.25');
             break;
 
         case 'fix_counts':
-            // insert/query have no inputs of their own; write the settings directly.
-            if (!(settings.insert >= 1)) settings.insert = 3;
-            if (!(settings.query >= 1)) settings.query = 2;
-            if (settings.top_k !== undefined && !(settings.top_k >= 1)) {
-                $('#VectFox_topk').val(3).trigger('change');
+            if (!(settings.top_k >= 1)) {
+                settings.top_k = 6;
+                $('#VectFox_topk').val(6).trigger('input');
+            }
+            if (!(settings.query >= 1)) {
+                settings.query = 3;
+                $('#VectFox_query').val(3).trigger('input');
             }
             saveSettingsDebounced();
-            if (!silent) toastr.success('Insert/Query counts fixed');
+            if (!silent) toastr.success('Retrieval / Query counts fixed');
             break;
 
         case 'configure_qdrant':
@@ -4909,11 +4842,4 @@ async function showQdrantDimensionFixDialog() {
     $('#VectFox_dim_fix_cancel').off('click').on('click', () => {
         $('.popup-button-close').click();
     });
-}
-
-/**
- * Hides diagnostics output
- */
-export function hideDiagnosticsResults() {
-    $('#VectFox_diagnostics_output').hide();
 }

@@ -24,6 +24,7 @@ import {
   queryMultipleCollections,
 } from "../core/core-vector-api.js";
 import { log } from "../core/log.js";
+import { confirmDialog, promptDialog } from "./popup-dialogs.js";
 import { getRequestHeaders, getCurrentChatId, eventSource, event_types } from "../../../../../script.js";
 import {
   cleanupOrphanedMeta,
@@ -623,7 +624,7 @@ function bindBrowserEvents() {
     e.stopPropagation();
     e.preventDefault();
 
-    const confirmed = confirm(
+    const confirmed = await confirmDialog(
       "This will clear the collection registry and rescan from disk.\n\n" +
         "Any ghost entries (collections that no longer exist on disk) will be removed.\n\n" +
         "Continue?",
@@ -751,7 +752,7 @@ function bindBrowserEvents() {
         return;
       }
 
-      const confirmed = confirm(message);
+      const confirmed = await confirmDialog(message);
       if (!confirmed) return;
 
       // Perform import
@@ -1526,7 +1527,7 @@ function bindCollectionCardEvents() {
       // Foreign collections are only reachable via "Show all"/superadmin —
       // guard state changes on them behind an explicit confirm.
       const foreignWarning = _foreignOwnershipWarning(collectionKey);
-      if (foreignWarning && !confirm(`${foreignWarning}\n\n${newEnabled ? "Enable" : "Pause"} it anyway?`)) {
+      if (foreignWarning && !await confirmDialog(`${foreignWarning}\n\n${newEnabled ? "Enable" : "Pause"} it anyway?`)) {
         return;
       }
 
@@ -1557,7 +1558,7 @@ function bindCollectionCardEvents() {
       if (!collection) return;
 
       const foreignWarning = _foreignOwnershipWarning(collectionKey);
-      const confirmed = confirm(
+      const confirmed = await confirmDialog(
         (foreignWarning ? `${foreignWarning}\n\n` : "") +
           `Delete collection "${collection.name}"?\n\n` +
           `This will remove ${collection.chunkCount} chunks from the vector index.\n` +
@@ -1620,7 +1621,7 @@ function bindCollectionCardEvents() {
       const settings = browserState.settings;
       const target = `${settings.source || "transformers"}${getModelFromSettings(settings) ? ` / ${getModelFromSettings(settings)}` : ""}`;
       const foreignWarning = _foreignOwnershipWarning(collectionKey);
-      const confirmed = confirm(
+      const confirmed = await confirmDialog(
         (foreignWarning ? `${foreignWarning}\n\n` : "") +
           `Re-vectorize "${collection.name}"?\n\n` +
           `All ${collection.chunkCount} chunks will be re-embedded with your current embedding settings (${target}). ` +
@@ -1742,7 +1743,7 @@ function bindCollectionCardEvents() {
       };
 
       // Ask if they want to use a custom image
-      const useCustomImage = confirm(
+      const useCustomImage = await confirmDialog(
         "Export as PNG\n\n" +
           "Would you like to use a custom image?\n\n" +
           "• Click OK to choose an image file\n" +
@@ -3718,7 +3719,7 @@ function bindBulkEvents() {
     .on("click", async function () {
       if (browserState.bulkSelected.size === 0) return;
 
-      const confirmed = confirm(
+      const confirmed = await confirmDialog(
         `Export ${browserState.bulkSelected.size} collection(s)?\n\nEach collection will be downloaded as a separate file.`,
       );
       if (!confirmed) return;
@@ -3769,7 +3770,7 @@ function bindBulkEvents() {
         ? `⚠ ${foreignCount} of these were created by OTHER personas, not you.\n\n`
         : "";
 
-      const confirmed = confirm(
+      const confirmed = await confirmDialog(
         `⚠️ DELETE ${browserState.bulkSelected.size} COLLECTION(S)?\n\n` +
           foreignLine +
           `This will permanently delete all vectors in these collections.\n` +
@@ -3779,7 +3780,7 @@ function bindBulkEvents() {
 
       if (!confirmed) return;
 
-      const confirmText = prompt("Type DELETE to confirm:");
+      const confirmText = await promptDialog("Type DELETE to confirm:");
       if (confirmText !== "DELETE") {
         toastr.info("Deletion cancelled", "VectFox");
         return;

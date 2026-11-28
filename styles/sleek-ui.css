@@ -66,7 +66,7 @@
     top: 0;
     bottom: 0;
     width: 4px;
-    background: var(--grey70); /* Default */
+    background: var(--grey70, #aaa); /* Default */
     z-index: 5;
 }
 
@@ -127,7 +127,7 @@
 }
 
 .rag-meta-badge {
-    background: var(--black20a);
+    background: var(--black20a, rgba(0, 0, 0, 0.2));
     padding: 2px 6px;
     border-radius: 4px;
     display: flex;
@@ -157,7 +157,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    background-color: var(--grey70);
+    background-color: var(--grey70, #aaa);
     transition: .4s;
     border-radius: 34px;
 }
@@ -200,7 +200,7 @@ input:checked + .rag-slider:before {
 /* --- Expanded Body --- */
 .rag-sleek-body {
     padding: 16px;
-    background: var(--black10a);
+    background: var(--black10a, rgba(0, 0, 0, 0.1));
     border-top: 1px solid var(--SmartThemeBorderColor);
     display: none;
     animation: slideDown 0.2s ease-out;
@@ -264,7 +264,7 @@ input:checked + .rag-slider:before {
 /* --- Input Styles --- */
 .rag-sleek-input, .rag-sleek-textarea {
     width: 100%;
-    background: var(--black20a);
+    background: var(--black20a, rgba(0, 0, 0, 0.2));
     border: 1px solid var(--SmartThemeBorderColor);
     border-radius: 8px;
     padding: 10px;
@@ -276,7 +276,7 @@ input:checked + .rag-slider:before {
 .rag-sleek-input:focus, .rag-sleek-textarea:focus {
     border-color: var(--ragbooks-primary, #6366f1);
     outline: none;
-    background: var(--black10a);
+    background: var(--black10a, rgba(0, 0, 0, 0.1));
 }
 
 /* --- Nested Drawers (Preserved) --- */
@@ -289,7 +289,7 @@ input:checked + .rag-slider:before {
 
 .rag-sleek-drawer-header {
     padding: 10px 12px;
-    background: var(--black20a);
+    background: var(--black20a, rgba(0, 0, 0, 0.2));
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -300,11 +300,11 @@ input:checked + .rag-slider:before {
 }
 
 .rag-sleek-drawer-header:hover {
-    background: var(--black30a);
+    background: var(--black30a, rgba(0, 0, 0, 0.3));
 }
 
 .rag-sleek-drawer-content {
     padding: 12px;
-    background: var(--black10a);
+    background: var(--black10a, rgba(0, 0, 0, 0.1));
     border-top: 1px solid var(--SmartThemeBorderColor);
 }

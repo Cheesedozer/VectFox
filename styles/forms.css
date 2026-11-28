@@ -11,7 +11,7 @@
  * FORM ELEMENTS WITH POLISH
  * ============================================================================ */
 
-#vectfox_settings label:not(.checkbox_label) {
+#VectFox_settings label:not(.checkbox_label) {
     display: block;
     margin-top: 18px;
     margin-bottom: 8px;
@@ -20,33 +20,33 @@
     font-size: 0.95em;
 }
 
-#vectfox_settings label:not(.checkbox_label):first-child {
+#VectFox_settings label:not(.checkbox_label):first-child {
     margin-top: 0;
 }
 
-#vectfox_settings .text_pole,
-#vectfox_settings input[type="number"],
-#vectfox_settings select {
+#VectFox_settings .text_pole,
+#VectFox_settings input[type="number"],
+#VectFox_settings select {
     transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
     border-radius: 8px;
 }
 
-#vectfox_settings .text_pole:hover,
-#vectfox_settings input[type="number"]:hover,
-#vectfox_settings select:hover {
+#VectFox_settings .text_pole:hover,
+#VectFox_settings input[type="number"]:hover,
+#VectFox_settings select:hover {
     border-color: color-mix(in srgb, var(--vectfox-primary) 50%, var(--SmartThemeBorderColor));
 }
 
-#vectfox_settings .text_pole:focus,
-#vectfox_settings input[type="number"]:focus,
-#vectfox_settings select:focus {
+#VectFox_settings .text_pole:focus,
+#VectFox_settings input[type="number"]:focus,
+#VectFox_settings select:focus {
     border-color: var(--vectfox-primary);
     box-shadow:
         0 0 0 3px color-mix(in srgb, var(--vectfox-primary) 15%, transparent),
         0 2px 8px color-mix(in srgb, var(--vectfox-primary) 10%, transparent);
 }
 
-#vectfox_settings .checkbox_label {
+#VectFox_settings .checkbox_label {
     margin: 14px 0;
     padding: 14px 16px;
     background: linear-gradient(135deg,
@@ -63,7 +63,7 @@
     overflow: hidden;
 }
 
-#vectfox_settings .checkbox_label::before {
+#VectFox_settings .checkbox_label::before {
     content: '';
     position: absolute;
     top: 0;
@@ -75,7 +75,7 @@
     transition: transform 0.2s ease;
 }
 
-#vectfox_settings .checkbox_label:hover {
+#VectFox_settings .checkbox_label:hover {
     background: linear-gradient(135deg,
         color-mix(in srgb, var(--SmartThemeBlurTintColor) 80%, transparent) 0%,
         color-mix(in srgb, var(--SmartThemeBlurTintColor) 60%, transparent) 100%);
@@ -83,11 +83,11 @@
     transform: translateX(2px);
 }
 
-#vectfox_settings .checkbox_label:hover::before {
+#VectFox_settings .checkbox_label:hover::before {
     transform: scaleY(1);
 }
 
-#vectfox_settings input[type="checkbox"]:checked + span {
+#VectFox_settings input[type="checkbox"]:checked + span {
     color: var(--vectfox-primary-bright);
     font-weight: 600;
 }
@@ -96,12 +96,12 @@
  * PROVIDER SETTINGS WITH DEPTH
  * ============================================================================ */
 
-#vectfox_provider_settings {
+#VectFox_provider_settings {
     margin-top: 0;
     padding-top: 4px;
 }
 
-.vectfox_provider_setting {
+.VectFox_provider_setting {
     margin-top: 16px;
     padding: 16px 18px;
     background: linear-gradient(135deg,
@@ -118,7 +118,7 @@
 
 /* Decorative glow removed for compatibility */
 
-.vectfox_provider_setting:hover {
+.VectFox_provider_setting:hover {
     background: linear-gradient(135deg,
         color-mix(in srgb, var(--vectfox-primary) 12%, var(--SmartThemeBlurTintColor)) 0%,
         color-mix(in srgb, var(--vectfox-primary) 6%, var(--SmartThemeBlurTintColor)) 100%);
@@ -127,7 +127,7 @@
     box-shadow: 0 4px 12px color-mix(in srgb, var(--vectfox-primary) 15%, transparent);
 }
 
-.vectfox_hint {
+.VectFox_hint {
     display: block;
     margin-top: 8px;
     padding: 8px 12px;
