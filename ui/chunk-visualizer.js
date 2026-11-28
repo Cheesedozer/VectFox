@@ -49,9 +49,9 @@ let filterBy = 'all'; // 'all', 'enabled', 'disabled', 'conditions', 'blind'
 let searchQuery = '';
 let bulkSelectMode = false;
 let selectedChunksSet = new Set(); // uniqueIds checked in bulk mode
-let selectedHashes = new Set();
+let lastOpenedCollectionId = null;
 let hasUnsavedChanges = false;
-let pendingChanges = new Map(); // hash -> {keywords, enabled, conditions, etc.}
+let pendingChanges = new Map(); // hash -> {keywords, enabled, conditions, text, etc.}
 let plaintextKeywordMode = false; // Toggle for plaintext keyword editing
 
 // ============================================================================
@@ -182,9 +182,16 @@ async function saveAllChanges() {
     try {
         for (const [hash, updates] of pendingChanges) {
             // Check what kind of update is needed
-            if (updates.text) {
-                // Text changed - requires re-embedding
+            if (typeof updates.text === 'string' && updates.text.trim().length > 0) {
+                // Text changed - re-embed dense + sparse vector via updateChunkText
                 await updateChunkText(currentCollectionId, hash, updates.text, currentSettings);
+                allChunks.forEach(c => {
+                    if (c.hash === hash) {
+                        c.text = updates.text;
+                        c.data.text = updates.text;
+                        c.metadata = { ...(c.metadata || {}), text: updates.text };
+                    }
+                });
             }
 
             // Handle new summaries - vectorize them
@@ -255,6 +262,9 @@ async function saveAllChanges() {
 
         pendingChanges.clear();
         hasUnsavedChanges = false;
+        $('#VectFox_save_text').addClass('vectfox-hidden');
+        renderChunkList();
+        renderDetailPanel();
         toastr.success(`Saved changes to ${count} chunk(s)`, 'VectFox');
     } catch (error) {
         console.error('VectFox: Failed to save changes', error);
@@ -281,6 +291,13 @@ function discardAllChanges() {
 // ============================================================================
 
 export function openVisualizer(results, collectionId, settings, onReload = null) {
+    // Reset filter/sort when opening a different collection so stale filters don't hide entries
+    if (lastOpenedCollectionId !== collectionId) {
+        filterBy = 'all';
+        sortBy = 'index';
+        lastOpenedCollectionId = collectionId;
+    }
+
     currentResults = results;
     currentCollectionId = collectionId;
     currentSettings = settings;
@@ -290,7 +307,6 @@ export function openVisualizer(results, collectionId, settings, onReload = null)
     searchQuery = '';
     bulkSelectMode = false;
     selectedChunksSet.clear();
-    selectedHashes.clear();
     pendingChanges.clear();
     hasUnsavedChanges = false;
 
@@ -303,7 +319,24 @@ export function openVisualizer(results, collectionId, settings, onReload = null)
     // PERF: Build lookup map for O(1) chunk access
     allChunksMap = new Map(allChunks.map(c => [c.uniqueId, c]));
 
+    // Support direct Jump to Entry from Database Browser Search
+    const targetHash = results?.targetHash ?? null;
+    if (targetHash !== null && targetHash !== undefined) {
+        filterBy = 'all';
+    }
+
     applyFilters();
+
+    if (targetHash !== null && targetHash !== undefined) {
+        const targetIdx = filteredChunks.findIndex(c => String(c.hash) === String(targetHash));
+        if (targetIdx !== -1) {
+            selectedChunkId = filteredChunks[targetIdx].uniqueId;
+            if (targetIdx >= displayLimit) {
+                displayLimit = targetIdx + 25;
+            }
+        }
+    }
+
     createModal();
     // Sync persisted UI state into the freshly-rendered dropdowns. createModal()
     // rebuilds the HTML, so without this the dropdowns silently revert to their
@@ -314,7 +347,15 @@ export function openVisualizer(results, collectionId, settings, onReload = null)
     renderDetailPanel();
     bindEvents();
 
-    $('#VectFox_visualizer_modal').fadeIn(200);
+    $('#VectFox_visualizer_modal').fadeIn(200, () => {
+        if (selectedChunkId) {
+            const safeUid = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+                ? CSS.escape(selectedChunkId)
+                : selectedChunkId.replace(/"/g, '\\"');
+            const el = document.querySelector(`.vectfox-chunk-item[data-uid="${safeUid}"]`);
+            el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    });
 
     // Async fetch collection-level metadata (sentinel point) and render in footer.
     // Read-only — surfaces internal lock state without making it look editable.
@@ -387,30 +428,55 @@ export async function closeVisualizer() {
 function applyFilters() {
     let chunks = [...allChunks];
 
-    // Search
+    // Broad null-guarded search across text, title, keywords, hash, index, context, xmlTag, and EventBase/Reformat metadata
     if (searchQuery) {
         const q = searchQuery.toLowerCase();
-        chunks = chunks.filter(c =>
-            c.text.toLowerCase().includes(q) ||
-            c.data.name?.toLowerCase().includes(q) ||
-            c.data.keywords.some(k => k.text.toLowerCase().includes(q))
-        );
+        chunks = chunks.filter(c => {
+            const m = c.metadata || {};
+            const d = c.data || {};
+            const hay = [
+                c.text || '',
+                d.name || '',
+                d.context || '',
+                d.xmlTag || '',
+                String(c.hash ?? ''),
+                String(c.index ?? ''),
+                m.source_window_end != null ? String(m.source_window_end) : '',
+                m.event_type || '',
+                m.DateTime || '',
+                ...(d.keywords || []).map(k => (typeof k === 'object' ? k?.text : k) || ''),
+                ...(m.aliases || []),
+                ...(m.characters || []),
+                ...(m.locations || []),
+                ...(m.concepts || []),
+                ...(m.open_threads || []),
+            ].join(' ').toLowerCase();
+            return hay.includes(q);
+        });
     }
 
     // Filter
-    switch (filterBy) {
-        case 'enabled':
-            chunks = chunks.filter(c => c.data.enabled);
-            break;
-        case 'disabled':
-            chunks = chunks.filter(c => !c.data.enabled);
-            break;
-        case 'conditions':
-            chunks = chunks.filter(c => c.data.conditions?.enabled && c.data.conditions?.rules?.length > 0);
-            break;
-        case 'keywords':
-            chunks = chunks.filter(c => c.data.keywords?.length > 0);
-            break;
+    if (filterBy.startsWith('imp:')) {
+        const minImp = parseInt(filterBy.slice(4), 10) || 0;
+        chunks = chunks.filter(c => Number(c.data?.importance ?? c.metadata?.importance ?? 0) >= minImp);
+    } else if (filterBy.startsWith('type:')) {
+        const targetType = filterBy.slice(5).toUpperCase();
+        chunks = chunks.filter(c => String(c.data?.eventType || c.metadata?.event_type || '').toUpperCase() === targetType);
+    } else {
+        switch (filterBy) {
+            case 'enabled':
+                chunks = chunks.filter(c => c.data.enabled);
+                break;
+            case 'disabled':
+                chunks = chunks.filter(c => !c.data.enabled);
+                break;
+            case 'conditions':
+                chunks = chunks.filter(c => c.data.conditions?.enabled && c.data.conditions?.rules?.length > 0);
+                break;
+            case 'keywords':
+                chunks = chunks.filter(c => c.data.keywords?.length > 0);
+                break;
+        }
     }
 
     // Sort
@@ -459,6 +525,24 @@ function createModal() {
         ? dbChunkCount.toLocaleString()
         : 'Unknown';
 
+    const eventBaseFilterOptions = isEventBaseCollection()
+        ? `
+            <optgroup label="EventBase Importance">
+                <option value="imp:7">Importance 7+ (Major)</option>
+                <option value="imp:4">Importance 4+ (Standard)</option>
+            </optgroup>
+            <optgroup label="EventBase Type">
+                <option value="type:DECISION">Type: DECISION</option>
+                <option value="type:CONFLICT">Type: CONFLICT</option>
+                <option value="type:REVELATION">Type: REVELATION</option>
+                <option value="type:DIALOGUE">Type: DIALOGUE</option>
+                <option value="type:ACTION">Type: ACTION</option>
+                <option value="type:RELATIONSHIP">Type: RELATIONSHIP</option>
+                <option value="type:WORLD">Type: WORLD</option>
+            </optgroup>
+        `
+        : '';
+
     const html = `
         <div id="VectFox_visualizer_modal" class="vectfox-visualizer-modal">
             <div class="vectfox-visualizer-container">
@@ -469,7 +553,7 @@ function createModal() {
                         <span>${StringUtils.escapeHtml(collectionName)}</span>
                     </div>
                     <div class="vectfox-visualizer-header-actions">
-                        <button class="vectfox-visualizer-save" id="VectFox_visualizer_save" title="Save changes">
+                        <button class="vectfox-visualizer-save" id="VectFox_visualizer_save" title="Save all text and metadata changes">
                             <i class="fa-solid fa-floppy-disk"></i> Save
                         </button>
                         <button class="vectfox-visualizer-close" id="VectFox_visualizer_close">✕</button>
@@ -481,7 +565,7 @@ function createModal() {
                     <!-- Left: Chunk List -->
                     <div class="vectfox-chunk-list-panel">
                         <div class="vectfox-list-toolbar">
-                            <input type="text" class="vectfox-list-search" id="VectFox_chunk_search" placeholder="🔍 Search...">
+                            <input type="text" class="vectfox-list-search" id="VectFox_chunk_search" placeholder="🔍 Search text, name, keywords, hash, characters...">
                             <div class="vectfox-list-controls">
                                 <select class="vectfox-list-sort" id="VectFox_chunk_sort">
                                     <option value="index">Sort: Message Order</option>
@@ -498,6 +582,7 @@ function createModal() {
                                     <option value="disabled">Disabled</option>
                                     <option value="keywords">Has Keywords</option>
                                     <option value="conditions">Has Conditions</option>
+                                    ${eventBaseFilterOptions}
                                 </select>
                             </div>
                                 <div class="vectfox-fetch-limit-control">
@@ -1028,10 +1113,10 @@ function bindEvents() {
         }
         // Warn if switching chunks with unsaved changes
         if (hasUnsavedChanges && uid !== selectedChunkId) {
-            if (!await confirmDialog('You have unsaved text changes. Switch chunks anyway?')) {
+            if (!await confirmDialog('You have unsaved changes. Discard them and switch chunks?')) {
                 return;
             }
-            hasUnsavedChanges = false;
+            discardAllChanges();
         }
         selectedChunkId = uid;
         renderChunkList();
@@ -1085,7 +1170,17 @@ function bindDetailEvents() {
     const chunk = allChunksMap.get(selectedChunkId);
     if (!chunk) return;
 
-    const originalText = chunk.data.text;
+    const originalText = chunk.text;
+
+    // Copy hash to clipboard
+    $('#VectFox_copy_hash').off('click').on('click', async function() {
+        try {
+            await navigator.clipboard.writeText(String(chunk.hash));
+            toastr.success('Chunk hash copied to clipboard', 'VectFox');
+        } catch {
+            toastr.info(`Hash: ${chunk.hash}`, 'VectFox');
+        }
+    });
 
     // Chunk name input
     $('#VectFox_chunk_name').on('input', debounce(function() {
@@ -1095,71 +1190,37 @@ function bindDetailEvents() {
         renderChunkList();
     }, 300));
 
-    // Inline text editing - track changes
+    // Inline text editing — feeds into the unified pendingChanges/Save system
     $('#VectFox_chunk_text').on('input', function() {
         const newText = $(this).text().trim();
         if (newText !== originalText) {
-            hasUnsavedChanges = true;
+            updateChunkData(chunk.hash, { text: newText });
             $('#VectFox_save_text').removeClass('vectfox-hidden');
         } else {
-            hasUnsavedChanges = false;
+            const existing = pendingChanges.get(chunk.hash);
+            if (existing) {
+                delete existing.text;
+                if (Object.keys(existing).length === 0) {
+                    pendingChanges.delete(chunk.hash);
+                }
+            }
+            hasUnsavedChanges = pendingChanges.size > 0;
             $('#VectFox_save_text').addClass('vectfox-hidden');
         }
     });
 
-    // Save text changes
+    // Save & Re-embed button delegates to unified saveAllChanges (atomic text + metadata)
     $('#VectFox_save_text').on('click', async function() {
         const newText = $('#VectFox_chunk_text').text().trim();
-        if (!newText) return;
-
+        if (!newText) {
+            toastr.warning('Chunk text cannot be empty', 'VectFox');
+            return;
+        }
+        updateChunkData(chunk.hash, { text: newText });
         $(this).prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Saving...');
-
         try {
-            // Delete old
-            await deleteVectorItems(currentCollectionId, [chunk.hash], currentSettings);
-
-            // Insert new with new hash (keep as number for Qdrant compatibility)
-            const newHash = getStringHash(newText);
-            // Carry existing metadata onto the NEW backend point. Re-embedding creates a
-            // fresh point with a new hash; the backend is the source of truth, so the
-            // payload must be carried over — merge the backend payload over any legacy
-            // ext_settings entry. Without this, text-editing wipes name/context/keywords
-            // etc. See plans/chunk-metadata-read-source-fix.md (R8).
-            const oldStored = getChunkMetadata(String(chunk.hash)) || {};
-            const carriedMeta = { ...oldStored, ...(chunk.metadata || {}) };
-            delete carriedMeta.hash;
-            delete carriedMeta.text;
-            await insertVectorItems(currentCollectionId, [{
-                hash: newHash,
-                text: newText,
-                index: chunk.index,
-                metadata: carriedMeta,
-            }], currentSettings);
-
-            // Backend fields were carried onto the new point above (Phase B: backend is the
-            // source of truth). In ext_settings, only migrate client-only state (summaries)
-            // to the new hash and drop the old entry.
-            deleteChunkMetadata(String(chunk.hash));
-            const carriedClientOnly = {};
-            for (const k of CLIENT_ONLY_CHUNK_FIELDS) {
-                if (k in oldStored) carriedClientOnly[k] = oldStored[k];
-            }
-            if (Object.keys(carriedClientOnly).length > 0) {
-                saveChunkMetadata(String(newHash), carriedClientOnly);
-            }
-
-            // Update local state
-            chunk.hash = newHash;
-            chunk.text = newText;
-            chunk.data.text = newText;
-            hasUnsavedChanges = false;
-
-            renderChunkList();
-            renderDetailPanel();
-            toastr.success('Chunk updated successfully', 'VectFox');
-        } catch (error) {
-            console.error('Failed to update chunk:', error);
-            toastr.error('Failed to update chunk', 'VectFox');
+            await saveAllChanges();
+        } finally {
             $(this).prop('disabled', false).html('<i class="fa-solid fa-save"></i> Save & Re-embed');
         }
     });
@@ -1190,16 +1251,17 @@ function bindDetailEvents() {
     // Injection position select
     $('#VectFox_chunk_position').on('change', function() {
         const val = $(this).val();
-        const position = val === '' ? null : parseInt(val);
+        const position = val === '' ? null : parseInt(val, 10);
         chunk.data.position = position;
         updateChunkData(chunk.hash, { position: chunk.data.position });
         // Show/hide depth row
         $('#VectFox_chunk_depth_row').toggle(position === 1);
     });
 
-    // Injection depth slider
+    // Injection depth slider (preserve explicit 0 instead of coercing to 2)
     $('#VectFox_chunk_depth').on('input', function() {
-        const depth = parseInt($(this).val()) || 2;
+        const parsed = parseInt($(this).val(), 10);
+        const depth = Number.isFinite(parsed) ? parsed : 2;
         $('#VectFox_chunk_depth_value').text(depth);
         chunk.data.depth = depth;
         updateChunkData(chunk.hash, { depth: chunk.data.depth });
@@ -1346,93 +1408,6 @@ function parsePlaintextKeywords(text) {
 }
 
 // ============================================================================
-// TEXT EDITOR
-// ============================================================================
-
-function openTextEditor(chunk) {
-    const overlay = $(`
-        <div class="vectfox-text-editor-overlay" id="VectFox_text_editor_overlay">
-            <div class="vectfox-text-editor-modal">
-                <div class="vectfox-text-editor-header">
-                    <h4>Edit Chunk Text</h4>
-                </div>
-                <div class="vectfox-text-editor-body">
-                    <textarea class="vectfox-text-editor-textarea" id="VectFox_text_editor_textarea">${StringUtils.escapeHtml(chunk.data.text)}</textarea>
-                </div>
-                <div class="vectfox-text-editor-footer">
-                    <button class="vectfox-text-editor-btn vectfox-text-editor-cancel" id="VectFox_text_cancel">Cancel</button>
-                    <button class="vectfox-text-editor-btn vectfox-text-editor-save" id="VectFox_text_save">Save & Re-embed</button>
-                </div>
-            </div>
-        </div>
-    `);
-
-    $('.vectfox-visualizer-container').append(overlay);
-
-    $('#VectFox_text_cancel').on('click', () => overlay.remove());
-    overlay.on('click', function(e) {
-        if (e.target === this) overlay.remove();
-    });
-
-    $('#VectFox_text_save').on('click', async function() {
-        const newText = $('#VectFox_text_editor_textarea').val().trim();
-        if (!newText) return;
-
-        $(this).prop('disabled', true).text('Saving...');
-
-        try {
-            // Delete old
-            await deleteVectorItems(currentCollectionId, [chunk.hash], currentSettings);
-
-            // Insert new with new hash (keep as number for Qdrant compatibility)
-            const newHash = getStringHash(newText);
-            // Carry existing metadata onto the NEW backend point. Re-embedding creates a
-            // fresh point with a new hash; the backend is the source of truth, so the
-            // payload must be carried over — merge the backend payload over any legacy
-            // ext_settings entry. Without this, text-editing wipes name/context/keywords
-            // etc. See plans/chunk-metadata-read-source-fix.md (R8).
-            const oldStored = getChunkMetadata(String(chunk.hash)) || {};
-            const carriedMeta = { ...oldStored, ...(chunk.metadata || {}) };
-            delete carriedMeta.hash;
-            delete carriedMeta.text;
-            await insertVectorItems(currentCollectionId, [{
-                hash: newHash,
-                text: newText,
-                index: chunk.index,
-                metadata: carriedMeta,
-            }], currentSettings);
-
-            // Backend fields were carried onto the new point above (Phase B: backend is the
-            // source of truth). In ext_settings, only migrate client-only state (summaries)
-            // to the new hash and drop the old entry.
-            deleteChunkMetadata(String(chunk.hash));
-            const carriedClientOnly = {};
-            for (const k of CLIENT_ONLY_CHUNK_FIELDS) {
-                if (k in oldStored) carriedClientOnly[k] = oldStored[k];
-            }
-            if (Object.keys(carriedClientOnly).length > 0) {
-                saveChunkMetadata(String(newHash), carriedClientOnly);
-            }
-
-            // Update local state - update hash but keep same uniqueId for selection
-            chunk.hash = newHash;
-            chunk.text = newText;
-            chunk.data.text = newText;
-            // selectedChunkId stays the same since uniqueId doesn't change
-
-            overlay.remove();
-            renderChunkList();
-            renderDetailPanel();
-            toastr.success('Chunk updated successfully', 'VectFox');
-        } catch (error) {
-            console.error('Failed to update chunk:', error);
-            toastr.error('Failed to update chunk', 'VectFox');
-            $(this).prop('disabled', false).text('Save & Re-embed');
-        }
-    });
-}
-
-// ============================================================================
 // CONDITION EDITOR
 // ============================================================================
 
@@ -1445,6 +1420,90 @@ const CONDITION_TYPES = [
     { value: 'timeOfDay', label: 'Time of Day', icon: '🕐' },
     { value: 'randomChance', label: 'Random Chance', icon: '🎲' },
 ];
+
+function _renderConditionSettingsFields(type) {
+    switch (type) {
+        case 'pattern':
+            return `
+                <label>Patterns (comma-separated or /regex/)</label>
+                <input type="text" id="VectFox_condition_patterns" class="vectfox-editor-input" placeholder="e.g. dragon, sword, /fire\\s+ball/i">
+                <div style="display:flex; gap:8px; margin-top:8px;">
+                    <div style="flex:1;">
+                        <label>Scan Depth (messages)</label>
+                        <input type="number" id="VectFox_condition_scan_depth" class="vectfox-editor-input" min="1" max="50" value="3">
+                    </div>
+                    <div style="flex:1;">
+                        <label>Search In</label>
+                        <select id="VectFox_condition_search_in" class="vectfox-editor-select">
+                            <option value="any">Any message</option>
+                            <option value="user">User messages</option>
+                            <option value="assistant">AI messages</option>
+                        </select>
+                    </div>
+                </div>
+            `;
+        case 'speaker':
+            return `
+                <label>Speaker Name(s) (comma-separated)</label>
+                <input type="text" id="VectFox_condition_values" class="vectfox-editor-input" placeholder="e.g. Alice, Bob">
+            `;
+        case 'messageCount':
+            return `
+                <div style="display:flex; gap:8px;">
+                    <div style="flex:1;">
+                        <label>Operator</label>
+                        <select id="VectFox_condition_operator" class="vectfox-editor-select">
+                            <option value=">=">&gt;= (at least)</option>
+                            <option value=">">&gt; (more than)</option>
+                            <option value="<=">&lt;= (at most)</option>
+                            <option value="<">&lt; (fewer than)</option>
+                            <option value="==">== (exactly)</option>
+                        </select>
+                    </div>
+                    <div style="flex:1;">
+                        <label>Message Count</label>
+                        <input type="number" id="VectFox_condition_count" class="vectfox-editor-input" min="0" value="10">
+                    </div>
+                </div>
+            `;
+        case 'emotion':
+            return `
+                <label>Emotion(s) (comma-separated: joy, anger, sadness, fear, surprise, love, neutral)</label>
+                <input type="text" id="VectFox_condition_values" class="vectfox-editor-input" placeholder="e.g. anger, fear">
+            `;
+        case 'isGroupChat':
+            return `
+                <label>Group Chat State</label>
+                <select id="VectFox_condition_expected" class="vectfox-editor-select">
+                    <option value="true">Active only in group chats</option>
+                    <option value="false">Active only in solo chats</option>
+                </select>
+            `;
+        case 'timeOfDay':
+            return `
+                <div style="display:flex; gap:8px;">
+                    <div style="flex:1;">
+                        <label>Start Time (HH:MM)</label>
+                        <input type="time" id="VectFox_condition_start_time" class="vectfox-editor-input" value="09:00">
+                    </div>
+                    <div style="flex:1;">
+                        <label>End Time (HH:MM)</label>
+                        <input type="time" id="VectFox_condition_end_time" class="vectfox-editor-input" value="17:00">
+                    </div>
+                </div>
+            `;
+        case 'randomChance':
+            return `
+                <label>Trigger Probability (0–100%)</label>
+                <input type="number" id="VectFox_condition_probability" class="vectfox-editor-input" min="0" max="100" value="50">
+            `;
+        default:
+            return `
+                <label>Value</label>
+                <input type="text" id="VectFox_condition_value" class="vectfox-editor-input" placeholder="Enter value...">
+            `;
+    }
+}
 
 function openConditionEditor(chunk) {
     const overlay = $(`
@@ -1462,8 +1521,7 @@ function openConditionEditor(chunk) {
                         </select>
                     </div>
                     <div class="vectfox-editor-field" id="VectFox_condition_settings">
-                        <label>Pattern</label>
-                        <input type="text" id="VectFox_condition_value" class="vectfox-editor-input" placeholder="Enter pattern or value...">
+                        ${_renderConditionSettingsFields('pattern')}
                     </div>
                     <div class="vectfox-editor-field">
                         <label class="vectfox-editor-checkbox">
@@ -1482,26 +1540,77 @@ function openConditionEditor(chunk) {
 
     $('.vectfox-visualizer-container').append(overlay);
 
+    $('#VectFox_condition_type').on('change', function() {
+        $('#VectFox_condition_settings').html(_renderConditionSettingsFields($(this).val()));
+    });
+
     $('#VectFox_condition_close, #VectFox_condition_cancel').on('click', () => overlay.remove());
     overlay.on('click', function(e) {
         if (e.target === this) overlay.remove();
     });
 
     $('#VectFox_condition_add').on('click', function() {
-        const type = $('#VectFox_condition_type').val();
-        const value = $('#VectFox_condition_value').val().trim();
-        const negated = $('#VectFox_condition_negate').is(':checked');
+        const type = String($('#VectFox_condition_type').val() || 'pattern');
+        const negate = $('#VectFox_condition_negate').is(':checked');
+        let settings = {};
 
-        if (!value && type !== 'isGroupChat' && type !== 'randomChance') {
-            toastr.warning('Please enter a value', 'VectFox');
-            return;
+        if (type === 'pattern') {
+            const patterns = ($('#VectFox_condition_patterns').val() || '')
+                .split(',')
+                .map(s => s.trim())
+                .filter(Boolean);
+            if (patterns.length === 0) {
+                toastr.warning('Please enter at least one pattern', 'VectFox');
+                return;
+            }
+            const scanDepth = Math.max(1, parseInt($('#VectFox_condition_scan_depth').val(), 10) || 3);
+            const searchIn = String($('#VectFox_condition_search_in').val() || 'any');
+            settings = { patterns, scanDepth, searchIn };
+        } else if (type === 'speaker' || type === 'emotion') {
+            const values = ($('#VectFox_condition_values').val() || '')
+                .split(',')
+                .map(s => s.trim())
+                .filter(Boolean);
+            if (values.length === 0) {
+                toastr.warning('Please enter at least one value', 'VectFox');
+                return;
+            }
+            settings = { values };
+        } else if (type === 'messageCount') {
+            const operator = String($('#VectFox_condition_operator').val() || '>=');
+            const count = parseInt($('#VectFox_condition_count').val(), 10);
+            if (!Number.isFinite(count) || count < 0) {
+                toastr.warning('Please enter a valid message count', 'VectFox');
+                return;
+            }
+            settings = { operator, count };
+        } else if (type === 'isGroupChat') {
+            settings = { expected: $('#VectFox_condition_expected').val() === 'true' };
+        } else if (type === 'timeOfDay') {
+            const startTime = String($('#VectFox_condition_start_time').val() || '').trim();
+            const endTime = String($('#VectFox_condition_end_time').val() || '').trim();
+            if (!startTime || !endTime) {
+                toastr.warning('Please choose both start and end times', 'VectFox');
+                return;
+            }
+            settings = { startTime, endTime };
+        } else if (type === 'randomChance') {
+            const probability = parseInt($('#VectFox_condition_probability').val(), 10);
+            if (!Number.isFinite(probability) || probability < 0 || probability > 100) {
+                toastr.warning('Probability must be between 0 and 100', 'VectFox');
+                return;
+            }
+            settings = { probability };
+        } else {
+            const value = ($('#VectFox_condition_value').val() || '').trim();
+            if (!value) {
+                toastr.warning('Please enter a value', 'VectFox');
+                return;
+            }
+            settings = { value };
         }
 
-        const rule = {
-            type,
-            negated,
-            settings: { value }
-        };
+        const rule = { type, negate, settings };
 
         if (!chunk.data.conditions.rules) {
             chunk.data.conditions.rules = [];

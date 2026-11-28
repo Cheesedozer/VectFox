@@ -22,7 +22,11 @@ import {
 import { COLLECTION_PREFIXES } from "../core/collection-ids.js";
 import {
   queryMultipleCollections,
+  queryCollection,
+  embedQueryOnce,
+  deleteVectorItems,
 } from "../core/core-vector-api.js";
+import { stripKeywordTail } from "../core/chunk-assembly.js";
 import { log } from "../core/log.js";
 import { confirmDialog, promptDialog } from "./popup-dialogs.js";
 import { getRequestHeaders, getCurrentChatId, eventSource, event_types } from "../../../../../script.js";
@@ -104,8 +108,12 @@ let browserState = {
   bulkSelected: new Set(),
   bulkFilter: "all", // 'all', 'enabled', 'disabled'
   // Search state
+  searchMode: "exact", // 'exact' (instant, free) | 'semantic' (AI similarity)
+  searchScope: "enabled", // 'enabled' | 'all' | 'active_chat' | 'wikis_docs' | 'lorebooks' | 'chats' | 'collection:<key>'
+  lastSearchQuery: "",
   searchResults: null,
   isSearching: false,
+  exactSearchCache: new Map(), // registryKey -> items[]
   // Keyword filter state
   keywordFilter: '',
   availableKeywords: [],
@@ -140,6 +148,7 @@ export async function openDatabaseBrowser() {
   // "Show all" is deliberately per-open: default back to the persona-scoped
   // view so a shared install never lingers in the everything-visible state.
   browserState.filters.showAllPersonas = false;
+  browserState.exactSearchCache.clear();
   try {
     // Check plugin availability
     browserState.pluginAvailable = await checkPluginAvailable();
@@ -152,6 +161,9 @@ export async function openDatabaseBrowser() {
     } else {
       console.log("VECTFOX Database Browser: modal already in DOM");
     }
+
+    // Keep DOM checkbox aligned with reset showAllPersonas flag
+    $("#vectfox_show_all_toggle").prop("checked", false);
 
     // Show/hide plugin warning banner
     updatePluginWarningBanner();
@@ -358,29 +370,42 @@ function createBrowserModal() {
                                 </button>
                             </div>
 
-                            <!-- Search Options -->
-                            <div class="vectfox-search-options">
-                                <div class="vectfox-search-option">
-                                    <label>Results per collection:</label>
-                                    <input type="number" id="vectfox_search_topk" value="5" min="1" max="50">
+                            <!-- Search Mode & Scope -->
+                            <div class="vectfox-search-options" style="flex-wrap: wrap; gap: 10px; align-items: center;">
+                                <div class="vectfox-search-option" style="display:flex; gap:4px;">
+                                    <button type="button" class="vectfox-btn-sm vectfox-search-mode-btn active" data-mode="exact" title="Instant free text/title/metadata match across stored entries">
+                                        <i class="fa-solid fa-font"></i> Exact Text (Free)
+                                    </button>
+                                    <button type="button" class="vectfox-btn-sm vectfox-search-mode-btn" data-mode="semantic" title="AI vector + hybrid similarity search">
+                                        <i class="fa-solid fa-brain"></i> Semantic (AI)
+                                    </button>
                                 </div>
                                 <div class="vectfox-search-option">
+                                    <label for="vectfox_search_scope">Scope:</label>
+                                    <select id="vectfox_search_scope" style="max-width: 240px;">
+                                        <option value="enabled">All Enabled</option>
+                                        <option value="all">All Visible</option>
+                                        <option value="active_chat">Active in This Chat</option>
+                                        <option value="wikis_docs">Wikis &amp; Documents</option>
+                                        <option value="lorebooks">Lorebooks</option>
+                                        <option value="chats">Chats &amp; Archives</option>
+                                    </select>
+                                </div>
+                                <div class="vectfox-search-option">
+                                    <label>Max per collection:</label>
+                                    <input type="number" id="vectfox_search_topk" value="10" min="1" max="100">
+                                </div>
+                                <div class="vectfox-search-option" id="vectfox_search_threshold_wrap" style="display:none;">
                                     <label>Min score:</label>
-                                    <input type="number" id="vectfox_search_threshold" value="0.3" min="0" max="1" step="0.05">
-                                </div>
-                                <div class="vectfox-search-option">
-                                    <label>
-                                        <input type="checkbox" id="vectfox_search_enabled_only" checked>
-                                        Enabled collections only
-                                    </label>
+                                    <input type="number" id="vectfox_search_threshold" value="0" min="0" max="1" step="0.05" title="0 = no threshold (recommended for Qdrant hybrid RRF). Use ~0.55 for Gemini dense cosine.">
                                 </div>
                             </div>
 
                             <!-- Keyword Filter -->
                             <div class="vectfox-keyword-filter-section">
                                 <div class="vectfox-keyword-filter-header">
-                                    ${icons.filter(16)} <span>Keyword Filter</span>
-                                    <button id="vectfox_scan_keywords" class="vectfox-btn-sm" title="Scan all collections for keywords">
+                                    ${icons.filter(16)} <span>Keyword Filter (live)</span>
+                                    <button id="vectfox_scan_keywords" class="vectfox-btn-sm" title="Scan collections in scope for keywords">
                                         <i class="fa-solid fa-sync"></i> Scan
                                     </button>
                                 </div>
@@ -388,7 +413,7 @@ function createBrowserModal() {
                                     <input type="text"
                                            id="vectfox_keyword_filter"
                                            class="vectfox-keyword-filter-input"
-                                           placeholder="Filter by keywords (comma-separated)..."
+                                           placeholder="Filter results by keywords (comma-separated, live)..."
                                            autocomplete="off">
                                     <button id="vectfox_clear_keyword_filter" class="vectfox-btn-sm" title="Clear filter">
                                         ${icons.x(14)}
@@ -403,7 +428,8 @@ function createBrowserModal() {
                             <div id="vectfox_search_results" class="vectfox-search-results">
                                 <div class="vectfox-search-empty">
                                     ${icons.search(48)}
-                                    <p>Enter a query to search across all collections</p>
+                                    <p>Enter a word, title, character, or phrase to search</p>
+                                    <small>Exact Text mode is instant &amp; free; switch to Semantic (AI) for meaning-based search.</small>
                                 </div>
                             </div>
                         </div>
@@ -651,6 +677,15 @@ function bindBrowserEvents() {
     if (!browserState.isOpen) return;
 
     if (e.key === "Escape") {
+      // Do not close Database Browser if a child modal or ST popup is open above it
+      if (
+        $("#VectFox_visualizer_modal").is(":visible") ||
+        $("#vectfox_collection_settings_modal").is(":visible") ||
+        $("#vectfox_lock_dialog_modal").is(":visible") ||
+        $(".popup:visible").length > 0
+      ) {
+        return;
+      }
       closeDatabaseBrowser();
     }
   });
@@ -947,10 +982,12 @@ function _applyPersonaVisibility() {
     browserState.filters.showAllPersonas || browserState.settings?.superadmin === true
       ? allCollections
       : _filterCollectionsByCurrentPersona(allCollections);
+  populateSearchScopeDropdown();
 }
 
 async function refreshCollections(withScan = false) {
   try {
+    if (withScan) browserState.exactSearchCache.clear();
     const allCollections = await loadAllCollections(browserState.settings, withScan);
     browserState.allCollections = allCollections;
     _applyPersonaVisibility();
@@ -1112,8 +1149,11 @@ function renderCollectionCard(collection, isActiveById = null, ownershipById = n
   // Map collection types to icon functions
   const typeIconMap = {
     chat: icons.messageSquare,
+    event: icons.messageSquare,
+    archive_event: icons.messageSquare,
     file: icons.fileText,
     doc: icons.fileText,
+    document: icons.fileText,
     paste: icons.fileText,
     select: icons.fileText,
     current: icons.fileText,
@@ -1139,7 +1179,7 @@ function renderCollectionCard(collection, isActiveById = null, ownershipById = n
     : '<span class="vectfox-badge vectfox-badge-muted">Paused</span>';
 
   // Activation badge (shows triggers or conditions)
-  const activationSummary = getCollectionActivationSummary(collection.id);
+  const activationSummary = getCollectionActivationSummary(collection.registryKey || collection.id);
   let activationBadge = "";
   if (activationSummary.alwaysActive) {
     activationBadge =
@@ -1428,7 +1468,7 @@ function formatBytes(bytes) {
  * Loads and opens the chunk visualizer for a collection.
  * Shared by both the collections tab and search results tab handlers.
  */
-async function openChunkVisualizer(collection) {
+async function openChunkVisualizer(collection, { targetHash = null } = {}) {
   try {
     toastr.info("Loading chunks...", "VectFox");
 
@@ -1497,7 +1537,7 @@ async function openChunkVisualizer(collection) {
       }));
 
       openVisualizer(
-        { chunks, collectionType: collection.type, dbChunkCount },
+        { chunks, collectionType: collection.type, dbChunkCount, targetHash },
         collection.id,
         collectionSettings,
         doLoad,
@@ -1987,11 +2027,11 @@ function openModelSwitcher(collection) {
 
       return `
             <div class="vectfox-model-item ${isActive ? "vectfox-model-active" : ""}"
-                 data-model-path="${model.path}">
+                 data-model-path="${StringUtils.escapeHtml(model.path || "")}">
                 <div class="vectfox-model-item-info">
                     <span class="vectfox-model-name">
                         ${isActive ? '<i class="fa-solid fa-check"></i>' : '<i class="fa-solid fa-cube"></i>'}
-                        ${modelName}
+                        ${StringUtils.escapeHtml(modelName)}
                     </span>
                     <span class="vectfox-model-chunks">${model.chunkCount} ${chunkLabel}</span>
                 </div>
@@ -2555,10 +2595,11 @@ function saveActivation() {
 
   // Get injection position/depth (empty string = use global default = null)
   const positionRaw = $("#vectfox_collection_position").val();
-  const position = positionRaw === "" ? null : parseInt(positionRaw);
+  const position = positionRaw === "" ? null : parseInt(positionRaw, 10);
+  const parsedDepth = parseInt($("#vectfox_collection_depth").val(), 10);
   const depth =
     position === 1
-      ? parseInt($("#vectfox_collection_depth").val()) || 2
+      ? (Number.isFinite(parsedDepth) ? parsedDepth : 2)
       : null;
 
   const isChecked = $("#vectfox_always_active").prop("checked");
@@ -2788,7 +2829,10 @@ function renderConditionSettings(rule, index) {
       // Get available world names for the picker
       const availableWorlds = world_names || [];
       const worldOptions = availableWorlds
-        .map((w) => `<option value="${w}">${w}</option>`)
+        .map((w) => {
+          const safe = StringUtils.escapeHtml(w);
+          return `<option value="${safe}">${safe}</option>`;
+        })
         .join("");
       const selectedValues = settings.values || [];
       return `
@@ -3115,9 +3159,143 @@ function addConditionRule() {
 // ============================================================================
 
 /**
+ * Populates the Search Scope dropdown with per-collection options in addition
+ * to the built-in category scopes.
+ */
+function populateSearchScopeDropdown() {
+  const $select = $("#vectfox_search_scope");
+  if (!$select.length) return;
+  const prev = $select.val() || browserState.searchScope || "enabled";
+
+  $select.find('optgroup[data-dynamic="collections"]').remove();
+  if (browserState.collections.length > 0) {
+    const opts = browserState.collections
+      .map((c) => {
+        const key = c.registryKey || c.id;
+        const label = `${c.name || c.id} (${c.chunkCount ?? 0})`;
+        return `<option value="collection:${StringUtils.escapeHtml(key)}">${StringUtils.escapeHtml(label)}</option>`;
+      })
+      .join("");
+    $select.append(`<optgroup data-dynamic="collections" label="Specific Collection">${opts}</optgroup>`);
+  }
+
+  const escapedPrev = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(prev) : prev.replace(/"/g, '\\"');
+  if ($select.find(`option[value="${escapedPrev}"]`).length) {
+    $select.val(prev);
+  } else {
+    $select.val("enabled");
+    browserState.searchScope = "enabled";
+  }
+}
+
+/**
+ * Returns the list of collection objects matching the active Search Scope,
+ * properly respecting _PERSONA_SCOPED_PREFIXES and Show All Personas / superadmin.
+ */
+function _getCollectionsForSearchScope() {
+  const scope = $("#vectfox_search_scope").val() || browserState.searchScope || "enabled";
+  let list = [...browserState.collections];
+
+  // Defense-in-depth persona filter ONLY for persona-scoped prefixes, and only
+  // when neither "Show all personas" nor superadmin bypass is active.
+  const bypassPersona =
+    browserState.filters.showAllPersonas === true ||
+    browserState.settings?.superadmin === true;
+  if (!bypassPersona) {
+    const ownHandle = _sanitizeHandleForFilter(getContext()?.name1);
+    list = list.filter((c) => {
+      const isPersonaScoped = _PERSONA_SCOPED_PREFIXES.some((prefix) =>
+        String(c.id || "").startsWith(prefix),
+      );
+      if (!isPersonaScoped) return true;
+      const handle = _extractHandleFromCollectionId(c.id);
+      if (handle === null) return true;
+      return handle === ownHandle;
+    });
+  }
+
+  if (scope.startsWith("collection:")) {
+    const targetKey = scope.slice("collection:".length);
+    return list.filter((c) => (c.registryKey || c.id) === targetKey || c.id === targetKey);
+  }
+
+  if (scope === "enabled") {
+    return list.filter((c) => c.enabled);
+  }
+  if (scope === "active_chat") {
+    const listing = getCollectionListing(browserState.settings || {});
+    const activeKeys = new Set(
+      listing.filter((e) => e.isActive).map((e) => e.registryKey || e.collectionId),
+    );
+    return list.filter(
+      (c) => activeKeys.has(c.registryKey || c.id) || activeKeys.has(c.id),
+    );
+  }
+  if (scope === "wikis_docs") {
+    const types = new Set(["wiki", "url", "document", "doc", "file", "paste", "youtube", "select", "current"]);
+    return list.filter((c) => types.has(c.type));
+  }
+  if (scope === "lorebooks") {
+    return list.filter((c) => c.type === "lorebook");
+  }
+  if (scope === "chats") {
+    const types = new Set(["chat", "event", "archive_event"]);
+    return list.filter((c) => types.has(c.type));
+  }
+
+  return list; // 'all'
+}
+
+/**
+ * Fetches & caches all chunks for a collection for instant Exact Text search.
+ */
+async function _fetchCollectionChunksCached(collection) {
+  const key = collection.registryKey || collection.id;
+  if (browserState.exactSearchCache.has(key)) {
+    return browserState.exactSearchCache.get(key);
+  }
+  const response = await fetch("/api/plugins/similharity/chunks/list", {
+    method: "POST",
+    headers: getRequestHeaders(),
+    body: JSON.stringify({
+      backend: collection.backend || "vectra",
+      collectionId: collection.id,
+      source: collection.source || "transformers",
+      model: collection.model || "",
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} listing ${collection.id}`);
+  }
+  const data = await response.json();
+  const items = data.items || data.chunks || data.results || [];
+  browserState.exactSearchCache.set(key, items);
+  return items;
+}
+
+/**
+ * Updates UI controls for Exact Text vs Semantic search mode.
+ */
+function _syncSearchModeUI() {
+  const mode = browserState.searchMode || "exact";
+  $(".vectfox-search-mode-btn").removeClass("active");
+  $(`.vectfox-search-mode-btn[data-mode="${mode}"]`).addClass("active");
+  $("#vectfox_search_threshold_wrap").toggle(mode === "semantic");
+  $("#vectfox_semantic_search").attr(
+    "placeholder",
+    mode === "exact"
+      ? "Search text, title, character, location, keyword, or hash (instant & free)..."
+      : "Describe a scene, concept, or question for AI semantic search...",
+  );
+}
+
+/**
  * Binds search tab events
  */
 function bindSearchEvents() {
+  populateSearchScopeDropdown();
+  _syncSearchModeUI();
+
   if (searchEventsBound) return;
   searchEventsBound = true;
 
@@ -3134,14 +3312,30 @@ function bindSearchEvents() {
       }
     });
 
-  // Keyword filter events
+  // Search mode toggle (Exact Text vs Semantic)
+  $(".vectfox-search-mode-btn")
+    .off("click")
+    .on("click", function () {
+      const mode = String($(this).data("mode") || "exact");
+      browserState.searchMode = mode;
+      _syncSearchModeUI();
+    });
+
+  // Scope filter change
+  $("#vectfox_search_scope")
+    .off("change")
+    .on("change", function () {
+      browserState.searchScope = String($(this).val() || "enabled");
+    });
+
+  // Keyword filter events (live re-filtering without re-querying!)
   $("#vectfox_scan_keywords").off("click").on("click", scanKeywords);
   $("#vectfox_clear_keyword_filter").off("click").on("click", clearKeywordFilter);
   $("#vectfox_keyword_filter").off("input").on("input", updateKeywordFilterFromInput);
 }
 
 /**
- * Scans all collections for keywords
+ * Scans collections in the active search scope for keywords
  */
 async function scanKeywords() {
   const $btn = $("#vectfox_scan_keywords");
@@ -3151,47 +3345,27 @@ async function scanKeywords() {
   $tags.html('<span class="vectfox-keyword-hint">Scanning collections...</span>');
 
   try {
-    const enabledOnly = $("#vectfox_search_enabled_only").is(":checked");
-    let collectionsToScan = browserState.collections;
-
-    if (enabledOnly) {
-      collectionsToScan = collectionsToScan.filter(c => c.enabled);
-    }
-
+    const collectionsToScan = _getCollectionsForSearchScope();
     const keywordCounts = new Map();
 
-    for (const collection of collectionsToScan) {
-      try {
-        const response = await fetch("/api/plugins/similharity/chunks/list", {
-          method: "POST",
-          headers: getRequestHeaders(),
-          body: JSON.stringify({
-            backend: collection.backend || "vectra",
-            collectionId: collection.id,
-            source: collection.source || "transformers",
-            model: collection.model || "",
-            limit: 500,
-          }),
-        });
-
-        if (!response.ok) continue;
-
-        const data = await response.json();
-        const items = data.items || [];
-
-        for (const item of items) {
-          const keywords = item.metadata?.keywords || item.keywords || [];
-          for (const kw of keywords) {
-            const text = (typeof kw === 'object' ? kw.text : kw)?.toLowerCase();
-            if (text) {
-              keywordCounts.set(text, (keywordCounts.get(text) || 0) + 1);
+    await Promise.all(
+      collectionsToScan.map(async (collection) => {
+        try {
+          const items = await _fetchCollectionChunksCached(collection);
+          for (const item of items) {
+            const keywords = item.metadata?.keywords || item.keywords || [];
+            for (const kw of keywords) {
+              const text = (typeof kw === "object" ? kw.text : kw)?.toLowerCase();
+              if (text) {
+                keywordCounts.set(text, (keywordCounts.get(text) || 0) + 1);
+              }
             }
           }
+        } catch (err) {
+          console.warn(`VectFox: Failed to scan keywords from ${collection.id}:`, err);
         }
-      } catch (err) {
-        console.warn(`VectFox: Failed to scan keywords from ${collection.id}:`, err);
-      }
-    }
+      }),
+    );
 
     // Sort by count and store
     browserState.availableKeywords = Array.from(keywordCounts.entries())
@@ -3215,6 +3389,15 @@ async function scanKeywords() {
 }
 
 /**
+ * Re-applies live keyword filter to existing search results without re-querying.
+ */
+function _reapplyLiveKeywordFilter() {
+  if (!browserState.searchResults) return;
+  const filteredResults = filterResultsByKeywords(browserState.searchResults);
+  renderSearchResults(filteredResults, browserState.lastSearchQuery || "", browserState.searchResults);
+}
+
+/**
  * Renders clickable keyword tags
  */
 function renderKeywordTags() {
@@ -3228,16 +3411,18 @@ function renderKeywordTags() {
 
   // Show top 30 keywords with counts
   const displayKeywords = keywords.slice(0, 30);
-  const currentFilter = browserState.keywordFilter.toLowerCase().split(',').map(k => k.trim()).filter(Boolean);
+  const currentFilter = browserState.keywordFilter.toLowerCase().split(",").map((k) => k.trim()).filter(Boolean);
 
-  let html = displayKeywords.map(kw => {
-    const isActive = currentFilter.includes(kw.text);
-    return `<span class="vectfox-keyword-tag ${isActive ? 'active' : ''}"
+  let html = displayKeywords
+    .map((kw) => {
+      const isActive = currentFilter.includes(kw.text);
+      return `<span class="vectfox-keyword-tag ${isActive ? "active" : ""}"
                   data-keyword="${StringUtils.escapeHtml(kw.text)}"
                   title="${kw.count} occurrence(s)">
               ${StringUtils.escapeHtml(kw.text)} <small>(${kw.count})</small>
             </span>`;
-  }).join('');
+    })
+    .join("");
 
   if (keywords.length > 30) {
     html += `<span class="vectfox-keyword-more">+${keywords.length - 30} more</span>`;
@@ -3246,56 +3431,62 @@ function renderKeywordTags() {
   $tags.html(html);
 
   // Bind click events on tags
-  $tags.find(".vectfox-keyword-tag").off("click").on("click", function() {
+  $tags.find(".vectfox-keyword-tag").off("click").on("click", function () {
     const keyword = $(this).data("keyword");
     toggleKeywordFilter(keyword);
   });
 }
 
 /**
- * Toggles a keyword in the filter
+ * Toggles a keyword in the filter and live-filters existing results
  */
 function toggleKeywordFilter(keyword) {
-  const currentFilter = browserState.keywordFilter.toLowerCase().split(',').map(k => k.trim()).filter(Boolean);
-  const idx = currentFilter.indexOf(keyword.toLowerCase());
+  const currentFilter = browserState.keywordFilter
+    .toLowerCase()
+    .split(",")
+    .map((k) => k.trim())
+    .filter(Boolean);
+  const idx = currentFilter.indexOf(String(keyword).toLowerCase());
 
   if (idx >= 0) {
     currentFilter.splice(idx, 1);
   } else {
-    currentFilter.push(keyword.toLowerCase());
+    currentFilter.push(String(keyword).toLowerCase());
   }
 
-  browserState.keywordFilter = currentFilter.join(', ');
+  browserState.keywordFilter = currentFilter.join(", ");
   $("#vectfox_keyword_filter").val(browserState.keywordFilter);
   renderKeywordTags();
+  _reapplyLiveKeywordFilter();
 }
 
 /**
- * Clears the keyword filter
+ * Clears the keyword filter and re-renders existing results
  */
 function clearKeywordFilter() {
-  browserState.keywordFilter = '';
-  $("#vectfox_keyword_filter").val('');
+  browserState.keywordFilter = "";
+  $("#vectfox_keyword_filter").val("");
   renderKeywordTags();
+  _reapplyLiveKeywordFilter();
 }
 
 /**
- * Updates keyword filter from input field
+ * Updates keyword filter from input field and live-filters existing results
  */
 function updateKeywordFilterFromInput() {
   browserState.keywordFilter = $("#vectfox_keyword_filter").val();
   renderKeywordTags();
+  _reapplyLiveKeywordFilter();
 }
 
 /**
- * Filters search results by keywords
- * @param {object} results Search results by collection
- * @returns {object} Filtered results
+ * Filters search results by keywords (matches metadata.keywords, aliases, characters, or entry names)
  */
 function filterResultsByKeywords(results) {
-  const filterKeywords = browserState.keywordFilter.toLowerCase()
-    .split(',')
-    .map(k => k.trim())
+  const filterKeywords = browserState.keywordFilter
+    .toLowerCase()
+    .split(",")
+    .map((k) => k.trim())
     .filter(Boolean);
 
   if (filterKeywords.length === 0) {
@@ -3304,7 +3495,7 @@ function filterResultsByKeywords(results) {
 
   const filtered = {};
 
-  for (const [collectionId, collectionResults] of Object.entries(results)) {
+  for (const [collectionKey, collectionResults] of Object.entries(results)) {
     if (!collectionResults?.hashes?.length) continue;
 
     const filteredHashes = [];
@@ -3312,13 +3503,19 @@ function filterResultsByKeywords(results) {
 
     for (let i = 0; i < collectionResults.hashes.length; i++) {
       const metadata = collectionResults.metadata?.[i] || {};
-      const chunkKeywords = (metadata.keywords || []).map(kw =>
-        (typeof kw === 'object' ? kw.text : kw)?.toLowerCase()
-      ).filter(Boolean);
+      const bag = [
+        ...(metadata.keywords || []).map((kw) => (typeof kw === "object" ? kw.text : kw)),
+        ...(metadata.aliases || []),
+        ...(metadata.characters || []),
+        ...(metadata.locations || []),
+        ...(metadata.concepts || []),
+        metadata.name || "",
+        metadata.entryName || "",
+      ]
+        .map((s) => String(s || "").toLowerCase())
+        .filter(Boolean);
 
-      // Check if chunk has ANY of the filter keywords
-      const hasMatch = filterKeywords.some(fk => chunkKeywords.includes(fk));
-
+      const hasMatch = filterKeywords.some((fk) => bag.some((item) => item.includes(fk)));
       if (hasMatch) {
         filteredHashes.push(collectionResults.hashes[i]);
         filteredMetadata.push(metadata);
@@ -3326,9 +3523,11 @@ function filterResultsByKeywords(results) {
     }
 
     if (filteredHashes.length > 0) {
-      filtered[collectionId] = {
+      filtered[collectionKey] = {
         hashes: filteredHashes,
-        metadata: filteredMetadata
+        metadata: filteredMetadata,
+        collection: collectionResults.collection,
+        mode: collectionResults.mode,
       };
     }
   }
@@ -3337,87 +3536,179 @@ function filterResultsByKeywords(results) {
 }
 
 /**
- * Performs semantic search across collections
+ * Builds searchable haystack string for Exact Text mode on a chunk item.
+ */
+function _buildExactHaystack(item) {
+  const m = item?.metadata || {};
+  const parts = [
+    item?.text || m.text || "",
+    m.name || "",
+    m.entryName || "",
+    m.pageTitle || "",
+    m.event_type || "",
+    m.DateTime || "",
+    String(item?.hash ?? ""),
+    m.source_window_end != null ? String(m.source_window_end) : "",
+    ...(m.keywords || []).map((k) => (typeof k === "object" ? k.text : k)),
+    ...(m.aliases || []),
+    ...(m.characters || []),
+    ...(m.locations || []),
+    ...(m.concepts || []),
+    ...(m.open_threads || []),
+  ];
+  return parts.join(" ").toLowerCase();
+}
+
+/**
+ * Performs unified search across selected collections in Exact Text (instant/free)
+ * or Semantic (parallel embed-once AI similarity) mode.
  */
 async function performSearch() {
-  const query = $("#vectfox_semantic_search").val().trim();
-  if (!query) {
-    toastr.warning("Please enter a search query", "VectFox");
+  const mode = browserState.searchMode || "exact";
+  const query = ($("#vectfox_semantic_search").val() || "").trim();
+  const hasKeywordFilter = (browserState.keywordFilter || "").trim().length > 0;
+
+  if (!query && !(mode === "exact" && hasKeywordFilter)) {
+    toastr.warning(
+      mode === "exact"
+        ? "Enter search text or a keyword filter"
+        : "Please enter a semantic search query",
+      "VectFox",
+    );
     return;
   }
 
-  const topK = parseInt($("#vectfox_search_topk").val()) || 5;
+  const topK = Math.max(1, Math.min(100, parseInt($("#vectfox_search_topk").val(), 10) || 10));
   const thresholdInput = parseFloat($("#vectfox_search_threshold").val());
-  const threshold = Number.isFinite(thresholdInput) ? thresholdInput : 0.3;
-  const enabledOnly = $("#vectfox_search_enabled_only").is(":checked");
+  const threshold = Number.isFinite(thresholdInput) ? Math.max(0, Math.min(1, thresholdInput)) : 0;
 
-  // Get collection IDs to search
-  let collectionIds = browserState.collections.map((c) => c.id);
-
-  // Defense-in-depth: even though browserState.collections is already filtered by
-  // creatorHandle metadata, also drop any persona-scoped collection whose embedded
-  // handle in the *name itself* doesn't match the current persona. This guards
-  // against foreign collections that leaked through (missing/stale metadata, etc.)
-  // and prevents the search from ever hitting another user's collection.
-  //
-  // SUPERADMIN MODE bypass — when `settings.superadmin === true`, skip this gate
-  // too so the search can reach foreign collections that the user wants to query.
-  if (browserState.settings?.superadmin !== true) {
-    const ownHandle = _sanitizeHandleForFilter(getContext()?.name1);
-    collectionIds = collectionIds.filter((id) => {
-      const handle = _extractHandleFromCollectionId(id);
-      if (handle === null) return true; // not persona-scoped (e.g. legacy file_*)
-      return handle === ownHandle;
-    });
-  }
-
-  if (enabledOnly) {
-    collectionIds = collectionIds.filter((id) => {
-      const collection = browserState.collections.find((c) => c.id === id);
-      return collection && collection.enabled;
-    });
-  }
-
-  if (collectionIds.length === 0) {
+  const targetCollections = _getCollectionsForSearchScope();
+  if (targetCollections.length === 0) {
     $("#vectfox_search_results").html(`
             <div class="vectfox-search-empty">
                 ${icons.search(48)}
-                <p>No collections available to search</p>
+                <p>No collections match the selected scope</p>
             </div>
         `);
     return;
   }
 
-  // Show loading state
   browserState.isSearching = true;
+  browserState.lastSearchQuery = query;
   $("#vectfox_search_btn")
     .prop("disabled", true)
     .html(`${icons.search(16)} Searching...`);
   $("#vectfox_search_results").html(`
         <div class="vectfox-search-loading">
-            <i class="fa-solid fa-spinner fa-spin"></i> Searching ${collectionIds.length} collections...
+            <i class="fa-solid fa-spinner fa-spin"></i>
+            ${mode === "exact" ? "Scanning" : "Semantically searching"} ${targetCollections.length} collection(s)...
         </div>
     `);
 
   try {
-    const results = await queryMultipleCollections(
-      collectionIds,
-      query,
-      topK,
-      threshold,
-      browserState.settings,
-    );
+    const results = {};
+
+    if (mode === "exact") {
+      const terms = query
+        .toLowerCase()
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+
+      await Promise.all(
+        targetCollections.map(async (collection) => {
+          try {
+            const items = await _fetchCollectionChunksCached(collection);
+            const matchedHashes = [];
+            const matchedMeta = [];
+            for (const item of items) {
+              if (terms.length > 0) {
+                const hay = _buildExactHaystack(item);
+                if (!terms.every((t) => hay.includes(t))) continue;
+              }
+              matchedHashes.push(item.hash);
+              matchedMeta.push({
+                ...(item.metadata || {}),
+                text: item.text || item.metadata?.text || "",
+                exactMatch: true,
+              });
+              if (matchedHashes.length >= topK) break;
+            }
+            if (matchedHashes.length > 0) {
+              const key = collection.registryKey || collection.id;
+              results[key] = {
+                hashes: matchedHashes,
+                metadata: matchedMeta,
+                collection,
+                mode: "exact",
+              };
+            }
+          } catch (err) {
+            log.warn(`VectFox: Exact search failed on ${collection.id}:`, err?.message || err);
+          }
+        }),
+      );
+    } else {
+      // Semantic mode: embed the query ONCE, then fan out across all scoped collections in parallel
+      const sharedQueryVector = await embedQueryOnce(query, browserState.settings);
+
+      await Promise.all(
+        targetCollections.map(async (collection) => {
+          try {
+            const key = collection.registryKey || collection.id;
+            const queryOpts = {
+              ...(sharedQueryVector ? { queryVector: sharedQueryVector } : {}),
+              ...(threshold > 0 ? { minSimilarity: threshold } : {}),
+            };
+            const res = await queryCollection(key, query, topK, browserState.settings, queryOpts);
+            const items = res?.items || [];
+            const hashes = [];
+            const metas = [];
+            for (const item of items) {
+              const score = Number(item.score ?? 0);
+              const cosineApplied = item.cosineFloorApplied === true || item.metadata?.cosineFloorApplied === true;
+              const isNativeRrf = Boolean(item.nativeHybrid || item.metadata?.nativeHybrid || item.hybridSearch);
+              if (threshold > 0 && !cosineApplied) {
+                const comparable = typeof item.vectorScore === "number" ? item.vectorScore : score;
+                if (!(isNativeRrf && comparable <= 0.05 && threshold > 0.1) && comparable < threshold) {
+                  continue;
+                }
+              }
+              hashes.push(item.hash);
+              metas.push({
+                ...(item.metadata || {}),
+                text: item.text || item.metadata?.text || "",
+                score: item.score,
+                vectorScore: item.vectorScore,
+                textScore: item.textScore,
+                hybridSearch: item.hybridSearch || item.metadata?.hybridSearch,
+                nativeHybrid: item.nativeHybrid || item.metadata?.nativeHybrid,
+                cosineFloorApplied: cosineApplied,
+              });
+            }
+            if (hashes.length > 0) {
+              results[key] = {
+                hashes,
+                metadata: metas,
+                collection,
+                mode: "semantic",
+              };
+            }
+          } catch (err) {
+            log.warn(`VectFox: Semantic search failed on ${collection.id}:`, err?.message || err);
+          }
+        }),
+      );
+    }
 
     browserState.searchResults = results;
-
-    // Apply keyword filter if set
     const filteredResults = filterResultsByKeywords(results);
     renderSearchResults(filteredResults, query, results);
   } catch (error) {
     console.error("VectFox: Search failed", error);
     $("#vectfox_search_results").html(`
             <div class="vectfox-search-error">
-                ${icons.x(24)} Search failed: ${error.message}
+                ${icons.x(24)} Search failed: ${StringUtils.escapeHtml(error.message || String(error))}
             </div>
         `);
   } finally {
@@ -3429,28 +3720,56 @@ async function performSearch() {
 }
 
 /**
- * Renders search results
- * @param {object} results Results from queryMultipleCollections (possibly filtered)
- * @param {string} query Original search query
- * @param {object} originalResults Original unfiltered results (for showing filter info)
+ * Formats a clean score pill for Exact Text, Dense Cosine, or Qdrant RRF results.
+ */
+function _formatSearchScoreBadge(metadata, rankIndex, mode) {
+  if (mode === "exact" || metadata.exactMatch) {
+    return `<div class="vectfox-search-result-score" title="Exact text match">Match</div>`;
+  }
+  const rawScore = typeof metadata.score === "number" ? metadata.score : null;
+  const vecScore = typeof metadata.vectorScore === "number" ? metadata.vectorScore : null;
+  const txtScore = typeof metadata.textScore === "number" ? metadata.textScore : null;
+
+  if (vecScore !== null && txtScore !== null) {
+    return `
+      <div class="vectfox-search-result-score-hybrid">
+        <div class="vectfox-score-main">${(rawScore !== null ? rawScore * 100 : vecScore * 100).toFixed(1)}%</div>
+        <div class="vectfox-score-breakdown">
+          <span class="vectfox-score-vector" title="Semantic similarity">Vec ${(vecScore * 100).toFixed(0)}%</span>
+          <span class="vectfox-score-text" title="Keyword match">Txt ${(txtScore * 100).toFixed(0)}%</span>
+        </div>
+      </div>`;
+  }
+  if (metadata.nativeHybrid || (rawScore !== null && rawScore > 0 && rawScore < 0.08)) {
+    const rrfStr = rawScore !== null ? rawScore.toFixed(3) : "?";
+    return `<div class="vectfox-search-result-score" title="Qdrant Hybrid RRF rank score">#${rankIndex + 1}<br><small>RRF ${rrfStr}</small></div>`;
+  }
+  if (rawScore !== null) {
+    return `<div class="vectfox-search-result-score" title="Cosine similarity">${(rawScore * 100).toFixed(1)}%</div>`;
+  }
+  return `<div class="vectfox-search-result-score">#${rankIndex + 1}</div>`;
+}
+
+/**
+ * Renders search results with entry titles, clean bodies, expandable full text,
+ * Jump to Entry (Edit), and inline Delete — all click handlers scoped to #vectfox_search_results.
  */
 function renderSearchResults(results, query, originalResults = null) {
-  const collectionIds = Object.keys(results);
-  const totalResults = collectionIds.reduce(
-    (sum, id) => sum + (results[id]?.hashes?.length || 0),
+  const collectionKeys = Object.keys(results);
+  const totalResults = collectionKeys.reduce(
+    (sum, key) => sum + (results[key]?.hashes?.length || 0),
     0,
   );
 
-  // Calculate original counts if keyword filter was applied
   const wasFiltered = originalResults && browserState.keywordFilter.trim();
   const originalTotal = originalResults
-    ? Object.keys(originalResults).reduce((sum, id) => sum + (originalResults[id]?.hashes?.length || 0), 0)
+    ? Object.keys(originalResults).reduce((sum, key) => sum + (originalResults[key]?.hashes?.length || 0), 0)
     : totalResults;
 
   if (totalResults === 0) {
     const filterMsg = wasFiltered
       ? `<p>No results match keyword filter: "${StringUtils.escapeHtml(browserState.keywordFilter)}"</p><small>${originalTotal} result(s) found before filtering</small>`
-      : `<p>No results found for "${StringUtils.escapeHtml(query)}"</p><small>Try adjusting the score threshold or search in more collections</small>`;
+      : `<p>No results found${query ? ` for "${StringUtils.escapeHtml(query)}"` : ""}</p><small>Try another term, broaden Scope, or switch between Exact Text and Semantic (AI).</small>`;
 
     $("#vectfox_search_results").html(`
             <div class="vectfox-search-empty">
@@ -3461,7 +3780,8 @@ function renderSearchResults(results, query, originalResults = null) {
     return;
   }
 
-  let summaryHtml = `<div class="vectfox-search-summary">Found ${totalResults} result(s) in ${collectionIds.length} collection(s)`;
+  const modeLabel = browserState.searchMode === "exact" ? "Exact Text" : "Semantic AI";
+  let summaryHtml = `<div class="vectfox-search-summary">Found <strong>${totalResults}</strong> result(s) in ${collectionKeys.length} collection(s) <span class="vectfox-badge vectfox-badge-muted">${modeLabel}</span>`;
   if (wasFiltered) {
     summaryHtml += ` <span class="vectfox-filter-badge" title="Keyword filter active">🏷️ filtered from ${originalTotal}</span>`;
   }
@@ -3469,16 +3789,16 @@ function renderSearchResults(results, query, originalResults = null) {
 
   let html = summaryHtml;
 
-  for (const collectionId of collectionIds) {
-    const collectionResults = results[collectionId];
+  for (const collectionKey of collectionKeys) {
+    const collectionResults = results[collectionKey];
     if (!collectionResults?.hashes?.length) continue;
 
-    const collection = browserState.collections.find(
-      (c) => c.id === collectionId,
-    );
-    const collectionName = collection?.name || collectionId;
-    // Use registryKey for unique identification (source:id format)
-    const uniqueKey = collection.registryKey || collection.id;
+    const collection =
+      collectionResults.collection ||
+      findCollectionByKey(collectionKey) ||
+      browserState.collections.find((c) => c.id === collectionKey);
+    const collectionName = collection?.name || collectionKey;
+    const uniqueKey = collection?.registryKey || collection?.id || collectionKey;
 
     html += `
             <div class="vectfox-search-collection">
@@ -3490,73 +3810,141 @@ function renderSearchResults(results, query, originalResults = null) {
         `;
 
     for (let i = 0; i < collectionResults.hashes.length; i++) {
+      const hash = collectionResults.hashes[i];
       const metadata = collectionResults.metadata?.[i] || {};
-      const score =
-        metadata.score !== undefined ? (metadata.score * 100).toFixed(1) : "?";
-      const text = metadata.text || `[Hash: ${collectionResults.hashes[i]}]`;
-      const preview = text.length > 200 ? text.substring(0, 200) + "..." : text;
+      const rawText = metadata.text || `[Hash: ${hash}]`;
+      const cleanBody = stripKeywordTail(rawText);
+      const needsExpand = cleanBody.length > 260;
+      const preview = needsExpand ? cleanBody.substring(0, 260) + "…" : cleanBody;
 
-      // Build score breakdown for hybrid search results
-      const vectorScore = metadata.vectorScore !== undefined ? (metadata.vectorScore * 100).toFixed(0) : null;
-      const textScore = metadata.textScore !== undefined ? (metadata.textScore * 100).toFixed(0) : null;
-      const isHybrid = metadata.hybridSearch || (vectorScore !== null && textScore !== null);
+      const title =
+        metadata.name ||
+        metadata.entryName ||
+        metadata.pageTitle ||
+        (metadata.eventbase
+          ? `[${metadata.event_type || "EVENT"}]${metadata.DateTime ? ` ${metadata.DateTime}` : ""}${metadata.source_window_end != null ? ` (Msg ${metadata.source_window_end})` : ""}`
+          : "");
 
-      let scoreDisplay = `<div class="vectfox-search-result-score">${score}%</div>`;
-      if (isHybrid) {
-        scoreDisplay = `
-          <div class="vectfox-search-result-score-hybrid">
-            <div class="vectfox-score-main">${score}%</div>
-            <div class="vectfox-score-breakdown">
-              <span class="vectfox-score-vector" title="Semantic similarity">🔷${vectorScore || '?'}%</span>
-              <span class="vectfox-score-text" title="Keyword match">📝${textScore || '0'}%</span>
-            </div>
-          </div>`;
-      }
+      const scoreDisplay = _formatSearchScoreBadge(metadata, i, collectionResults.mode);
 
-      // Build keywords display
       const chunkKeywords = metadata.keywords || [];
-      let keywordsHtml = '';
+      let keywordsHtml = "";
       if (chunkKeywords.length > 0) {
-        const keywordTags = chunkKeywords.slice(0, 5).map(kw => {
-          const text = typeof kw === 'object' ? kw.text : kw;
-          return `<span class="vectfox-result-keyword">${StringUtils.escapeHtml(text)}</span>`;
-        }).join('');
-        const moreCount = chunkKeywords.length > 5 ? `<span class="vectfox-result-keyword-more">+${chunkKeywords.length - 5}</span>` : '';
+        const keywordTags = chunkKeywords
+          .slice(0, 6)
+          .map((kw) => {
+            const text = typeof kw === "object" ? kw.text : kw;
+            return `<span class="vectfox-result-keyword">${StringUtils.escapeHtml(text)}</span>`;
+          })
+          .join("");
+        const moreCount =
+          chunkKeywords.length > 6
+            ? `<span class="vectfox-result-keyword-more">+${chunkKeywords.length - 6}</span>`
+            : "";
         keywordsHtml = `<div class="vectfox-result-keywords">${keywordTags}${moreCount}</div>`;
       }
 
+      const safeKey = StringUtils.escapeHtml(uniqueKey);
+      const safeHash = StringUtils.escapeHtml(String(hash));
+
       html += `
-                <div class="vectfox-search-result" data-collection="${StringUtils.escapeHtml(collectionId)}" data-hash="${collectionResults.hashes[i]}">
+                <div class="vectfox-search-result" data-collection-key="${safeKey}" data-hash="${safeHash}">
                     ${scoreDisplay}
-                    <div class="vectfox-search-result-content">
-                        <div class="vectfox-search-result-text">${StringUtils.escapeHtml(preview)}</div>
+                    <div class="vectfox-search-result-content" style="flex: 1; min-width: 0;">
+                        ${title ? `<div class="vectfox-search-result-title" style="font-weight: 600; margin-bottom: 4px;">${StringUtils.escapeHtml(title)}</div>` : ""}
+                        <div class="vectfox-search-result-text vectfox-search-preview">${StringUtils.escapeHtml(preview)}</div>
+                        ${needsExpand ? `<div class="vectfox-search-result-text vectfox-search-full" style="display:none; white-space: pre-wrap;">${StringUtils.escapeHtml(cleanBody)}</div>` : ""}
                         ${keywordsHtml}
+                        <div class="vectfox-search-result-actions" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
+                            ${needsExpand ? `<button type="button" class="vectfox-btn-sm vectfox-search-toggle-expand">Show full</button>` : ""}
+                            <button type="button" class="vectfox-btn-sm vectfox-search-jump-entry"
+                                    data-collection-key="${safeKey}"
+                                    data-hash="${safeHash}"
+                                    title="Open Chunk Visualizer directly on this entry to inspect or edit it">
+                                ${icons.eye(14)} Jump to Entry (Edit)
+                            </button>
+                            <button type="button" class="vectfox-btn-sm vectfox-btn-danger vectfox-search-delete-entry"
+                                    data-collection-key="${safeKey}"
+                                    data-hash="${safeHash}"
+                                    title="Delete this stored entry">
+                                ${icons.trash(14)} Delete
+                            </button>
+                        </div>
                     </div>
                 </div>
-
-                <button class="vectfox-btn-sm vectfox-action-visualize"
-                        data-collection-key="${StringUtils.escapeHtml(uniqueKey)}"
-                        data-backend="${StringUtils.escapeHtml(collection.backend)}"
-                        data-source="${StringUtils.escapeHtml(collection.source || "transformers")}"
-                        title="View and edit chunks in this collection">
-                    ${icons.eye(16)} View Chunks
-                </button>
             `;
     }
 
     html += `</div></div>`;
   }
 
-  $("#vectfox_search_results").html(html);
-  $(".vectfox-action-visualize")
-    .off("click")
-    .on("click", async function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collection = findCollectionByKey(collectionKey);
-      if (!collection) return;
-      await openChunkVisualizer(collection);
-    });
+  const $results = $("#vectfox_search_results");
+  $results.html(html);
+
+  // Scope ALL result handlers inside #vectfox_search_results so Collections tab handlers are never touched
+  $results.off("click.searchResults");
+
+  $results.on("click.searchResults", ".vectfox-search-toggle-expand", function (e) {
+    e.stopPropagation();
+    const $card = $(this).closest(".vectfox-search-result");
+    const $full = $card.find(".vectfox-search-full");
+    const $prev = $card.find(".vectfox-search-preview");
+    const expanded = $full.is(":visible");
+    $full.toggle(!expanded);
+    $prev.toggle(expanded);
+    $(this).text(expanded ? "Show full" : "Collapse");
+  });
+
+  $results.on("click.searchResults", ".vectfox-search-jump-entry", async function (e) {
+    e.stopPropagation();
+    const collectionKey = $(this).attr("data-collection-key");
+    const targetHash = $(this).attr("data-hash");
+    const collection = findCollectionByKey(collectionKey);
+    if (!collection) {
+      toastr.warning("Collection not found", "VectFox");
+      return;
+    }
+    await openChunkVisualizer(collection, { targetHash });
+  });
+
+  $results.on("click.searchResults", ".vectfox-search-delete-entry", async function (e) {
+    e.stopPropagation();
+    const collectionKey = $(this).attr("data-collection-key");
+    const targetHash = $(this).attr("data-hash");
+    const collection = findCollectionByKey(collectionKey);
+    if (!collection) return;
+
+    const ok = await confirmDialog(
+      `Delete this entry from "${collection.name || collection.id}"?\n\nHash: ${targetHash}\n\nThis cannot be undone.`,
+    );
+    if (!ok) return;
+
+    try {
+      const colSettings = {
+        ...browserState.settings,
+        vector_backend: collection.backend || browserState.settings?.vector_backend,
+      };
+      await deleteVectorItems(collection.id, [targetHash], colSettings);
+
+      browserState.exactSearchCache.delete(collection.registryKey || collection.id);
+      if (browserState.searchResults?.[collectionKey]) {
+        const entry = browserState.searchResults[collectionKey];
+        const idx = entry.hashes.findIndex((h) => String(h) === String(targetHash));
+        if (idx !== -1) {
+          entry.hashes.splice(idx, 1);
+          entry.metadata?.splice(idx, 1);
+        }
+        if (entry.hashes.length === 0) {
+          delete browserState.searchResults[collectionKey];
+        }
+      }
+      toastr.success("Entry deleted", "VectFox");
+      _reapplyLiveKeywordFilter();
+    } catch (err) {
+      console.error("VectFox: Failed to delete search entry:", err);
+      toastr.error(`Delete failed: ${err.message || err}`, "VectFox");
+    }
+  });
 }
 
 // ============================================================================
@@ -3869,17 +4257,20 @@ function openCollectionLockDialog(collectionId) {
     // Build HTML for locked chats
     const locksHtml = locks.length === 0
         ? '<div class="vectfox-lock-list-empty">No chats locked yet</div>'
-        : locks.map((chatId) => `
-            <div class="vectfox-lock-item" data-chat-id="${chatId}">
-                <span class="vectfox-lock-chat-id" title="${chatId}">${chatId}</span>
+        : locks.map((chatId) => {
+            const safeChatId = StringUtils.escapeHtml(chatId);
+            return `
+            <div class="vectfox-lock-item" data-chat-id="${safeChatId}">
+                <span class="vectfox-lock-chat-id" title="${safeChatId}">${safeChatId}</span>
                 <div class="vectfox-lock-item-actions">
                     ${String(chatId) === String(currentChatId) ? '<span class="vectfox-lock-badge-current">Current</span>' : ''}
-                    <button class="vectfox-lock-remove-btn" data-chat-id="${chatId}" title="Remove lock">
+                    <button class="vectfox-lock-remove-btn" data-chat-id="${safeChatId}" title="Remove lock">
                         <i class="fa-solid fa-trash"></i>
                     </button>
                 </div>
             </div>
-        `).join('');
+        `;
+        }).join('');
 
     // Build HTML for locked characters
     const charLocksHtml = characterLocks.length === 0
