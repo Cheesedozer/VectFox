@@ -1234,17 +1234,21 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
         const { reformatDocument } = await import('../core/reformat-extractor.js');
         let lastCheckpoint = resumeCheckpoint;
         const onProgress = (done, total, phase) => {
-            const label = phase === 'whole'
-                ? `Running Auto-Reformat — whole document in one response (attempt ${done}/${total})...`
-                : phase === 'link'
-                    ? `Running Auto-Reformat — linking pass (${done}/${total})...`
-                    : phase === 'dedup_embed'
-                        ? `Running Auto-Reformat — embedding entries for deduplication (${done}/${total})...`
-                        : phase === 'dedup_scan'
-                            ? `Running Auto-Reformat — scanning similarity (${done}/${total})...`
-                            : phase === 'dedup'
-                                ? `Running Auto-Reformat — checking for duplicates & merging (${done}/${total})...`
-                                : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
+            const label = phase === 'plan'
+                ? 'Running Auto-Reformat — planning canonical entries...'
+                : phase === 'whole'
+                    ? `Running Auto-Reformat — whole document in one response (attempt ${done}/${total})...`
+                    : phase === 'polish'
+                        ? `Running Auto-Reformat — polishing multi-batch entries (${done}/${total})...`
+                        : phase === 'link'
+                            ? `Running Auto-Reformat — linking pass (${done}/${total})...`
+                            : phase === 'dedup_embed'
+                                ? `Running Auto-Reformat — embedding entries for deduplication (${done}/${total})...`
+                                : phase === 'dedup_scan'
+                                    ? `Running Auto-Reformat — scanning similarity (${done}/${total})...`
+                                    : phase === 'dedup'
+                                        ? `Running Auto-Reformat — checking for duplicates & merging (${done}/${total})...`
+                                        : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
             container.find('.vectfox-cv-loading').html(
                 `<i class="fa-solid fa-spinner fa-spin"></i> ${label}`
             );
@@ -1397,7 +1401,7 @@ async function _finalizeReformatAccept({ acceptedRecords, toUpdateExisting = [],
         const { saveReformatCache, getReformatCache } = await import('../core/reformat-store.js');
         const { buildStoredText, REFORMAT_SCHEMA_VERSION } = await import('../core/reformat-schema.js');
 
-        const maxBodyChars = mergedSettings.reformat_max_body_chars || 2000;
+        const maxBodyChars = mergedSettings.reformat_max_body_chars || 3500;
         const previous = getReformatCache(sourceHash);
 
         const shapedChunks = [];

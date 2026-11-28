@@ -10,6 +10,8 @@ import {
     REFORMAT_ENTRY_TYPES,
     HIDDEN_TRUTH_TAG,
     MAX_LEDGER_CHARS,
+    MAX_SKELETON_CHARS,
+    MAX_ENTRY_PLAN_CHARS,
     validateReformattedChunk,
     computeNameVerification,
     computeKeywordVerification,
@@ -17,6 +19,12 @@ import {
     buildReformatPrompt,
     buildReformatMessages,
     buildLedgerText,
+    buildDocumentSkeleton,
+    buildEntryPlanMessages,
+    validateEntryPlan,
+    formatEntryPlanForPrompt,
+    buildConsolidationMessages,
+    validateConsolidatedEntry,
     buildStoredText,
     buildLinkingPrompt,
     computeBatchCoverage,
@@ -384,13 +392,25 @@ describe('buildReformatPrompt', () => {
         expect(prompt).toMatch(/^Go:\nNOTE: This TEXT is a video transcript[\s\S]*\n\nMY TEXT$/);
     });
 
-    it('keeps the fact contract and asks for attribution, quotations and hidden entries', () => {
+    it('keeps the fact contract and asks for synthesis, global-baseline skipping, attribution, quotations and hidden entries', () => {
         const prompt = buildReformatPrompt('x');
-        expect(prompt).toMatch(/Keep every fact/);
+        expect(prompt).toMatch(/Keep every concrete in-world fact/);
         expect(prompt).toMatch(/quotations word for word/);
         expect(prompt).toMatch(/Keep attribution/);
         expect(prompt).toMatch(/"hidden": true/);
         expect(prompt).toMatch(/Skip sections written for the author/);
+        expect(prompt).toMatch(/Skip global setting baselines/);
+        expect(prompt).toMatch(/One rich, cohesive entry per subject/);
+    });
+
+    it('includes the Pass 0 entry plan in front of the ledger and text when provided', () => {
+        const prompt = buildReformatPrompt('batch text', {
+            entryPlanText: 'PLANNED ENTRIES:\n- MIIRA [character] — complete singer profile',
+            ledgerText: '- Lumina [character]\nLumina governs the network.',
+        });
+        expect(prompt).toContain('PLANNED ENTRIES:\n- MIIRA [character]');
+        expect(prompt.indexOf('PLANNED ENTRIES:')).toBeLessThan(prompt.indexOf('ENTRIES WRITTEN SO FAR:'));
+        expect(prompt.indexOf('ENTRIES WRITTEN SO FAR:')).toBeLessThan(prompt.lastIndexOf('TEXT:\nbatch text'));
     });
 
     it('no longer asks for traits, importance scores or "subtopic of" links', () => {
@@ -639,11 +659,11 @@ describe('buildLedgerText', () => {
 describe('buildReformatMessages', () => {
     it('splits static instructions into system and per-batch notes/text into user, including contradiction attribution rule', () => {
         const msgs = buildReformatMessages('Some lore text.', { headingPath: 'World › Lore' });
-        expect(msgs.system).toContain('You are converting reference material');
+        expect(msgs.system).toContain('You are building a structured lorebook');
         expect(msgs.system).toMatch(/contradicts a fact/i);
         expect(msgs.user).toContain('World › Lore');
         expect(msgs.user).toContain('TEXT:\nSome lore text.');
-        expect(msgs.user).not.toContain('You are converting reference material');
+        expect(msgs.user).not.toContain('You are building a structured lorebook');
     });
 
     it('falls back to single user message when customPrompt is provided', () => {
@@ -677,3 +697,178 @@ describe('validateReformatExtension', () => {
         expect(validateReformatExtension('Bulwark').ok).toBe(false);
     });
 });
+
+// ---------------------------------------------------------------------------
+// Pass 0: Document skeleton & Entry plan
+// ---------------------------------------------------------------------------
+
+describe('Pass 0 entry planning helpers', () => {
+    it('builds a compact heading+preview skeleton including bolded list terms and respects maxChars', () => {
+        const longPara = 'First concise sentence describing the section. Second helpful sentence. ' + 'Extra filler sentence with minor detail. '.repeat(25);
+        const doc = [
+            '# World Bible',
+            '## Foundation',
+            '### Scale',
+            'The whole planet, with the United States as the primary focus.',
+            '## Android Technology',
+            longPara,
+            '- **The Lattice:** Relay satellite network completed in 2063.',
+            '- **Lunar Works:** South pole installation established in 2065.',
+            '## MIIRA',
+            longPara,
+        ].join('\n\n');
+
+        const skeleton = buildDocumentSkeleton(doc, { maxChars: 1200 });
+        expect(skeleton.length).toBeLessThanOrEqual(1200);
+        expect(skeleton).toContain('## Android Technology');
+        expect(skeleton).toContain('- **The Lattice:**');
+        expect(skeleton).toContain('- **Lunar Works:**');
+        expect(skeleton).toContain('## MIIRA');
+        expect(skeleton).not.toContain('Extra filler sentence with minor detail. Extra filler sentence');
+    });
+
+    it('samples headerless text cleanly within maxChars', () => {
+        const prose = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} discusses faction ${i} in the borderlands.`).join('\n\n');
+        const skeleton = buildDocumentSkeleton(prose, { maxChars: 800 });
+        expect(skeleton.length).toBeLessThanOrEqual(800);
+        expect(skeleton).toContain('Paragraph 0');
+    });
+
+    it('builds system/user messages for Pass 0 planning', () => {
+        const msgs = buildEntryPlanMessages('# World\n## MIIRA\nAn android singer.', { sourceName: 'the_rescaled_world.md', contentType: 'document' });
+        expect(msgs.system).toMatch(/canonical entry list/i);
+        expect(msgs.system).toMatch(/global setting baselines/i);
+        expect(msgs.user).toContain('DOCUMENT: the_rescaled_world.md (document)');
+        expect(msgs.user).toContain('## MIIRA');
+    });
+
+    it('validates, normalizes, and dedupes entry plans (allowing public + hidden pair)', () => {
+        const plan = validateEntryPlan({
+            entries: [
+                { name: ' MIIRA ', entry_type: 'character', aliases: ['Glass Meadow', 'miira'], hidden: false, scope: 'Complete singer profile across all eras' },
+                { name: 'miira', entry_type: 'character', hidden: false, scope: 'duplicate ignored' },
+                { name: 'MIIRA: Hidden truth', entry_type: 'character', hidden: true, scope: 'Secret Withdrawn history' },
+                { name: 'UnknownType', entry_type: 'made_up', aliases: [], scope: 'Coerced to other' },
+                { name: '', entry_type: 'concept' },
+            ],
+            skip: ['Scale / Premise (global setting baseline)', 'Scale / Premise (global setting baseline)'],
+        });
+
+        expect(plan.ok).toBe(true);
+        expect(plan.entries).toHaveLength(3);
+        expect(plan.entries[0]).toEqual({
+            name: 'MIIRA',
+            entry_type: 'character',
+            aliases: ['Glass Meadow'],
+            hidden: false,
+            scope: 'Complete singer profile across all eras',
+        });
+        expect(plan.entries[1].hidden).toBe(true);
+        expect(plan.entries[2].entry_type).toBe('other');
+        expect(plan.skip).toEqual(['Scale / Premise (global setting baseline)']);
+    });
+
+    it('formats a validated plan compactly and enforces MAX_ENTRY_PLAN_CHARS', () => {
+        const formatted = formatEntryPlanForPrompt({
+            entries: [
+                { name: 'MIIRA', entry_type: 'character', aliases: ['Glass Meadow'], hidden: false, scope: 'All eras' },
+                { name: 'MIIRA: Hidden truth', entry_type: 'character', aliases: [], hidden: true, scope: 'Withdrawn secret' },
+            ],
+            skip: ['Scale (global baseline)'],
+        });
+        expect(formatted).toContain('PLANNED ENTRIES:');
+        expect(formatted).toContain('- MIIRA [character] (aliases: Glass Meadow) — All eras');
+        expect(formatted).toContain('- MIIRA: Hidden truth [character, hidden] — Withdrawn secret');
+        expect(formatted).toContain('SKIP (meta / global baseline');
+
+        const huge = formatEntryPlanForPrompt({
+            entries: Array.from({ length: 400 }, (_, i) => ({
+                name: `Entity ${i}`, entry_type: 'concept', aliases: [], hidden: false, scope: 'A fairly descriptive scope sentence '.repeat(4),
+            })),
+        });
+        expect(huge.length).toBeLessThanOrEqual(MAX_ENTRY_PLAN_CHARS);
+        expect(MAX_SKELETON_CHARS).toBeGreaterThan(0);
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Selective Consolidation (Polish) Pass helpers
+// ---------------------------------------------------------------------------
+
+describe('Selective polish pass helpers', () => {
+    const original = {
+        entry_type: 'character',
+        name: 'MIIRA',
+        aliases: [],
+        hidden: false,
+        relationships: [{ target: 'Lumina', type: 'broadcasts on' }],
+        body: 'MIIRA is an android singer built in the form of a young doe. In 2054 she released Field Recordings. In a 2055 interview she said: "I write for ears that are mostly gone. Someone should." In 2058 Lumina began closing every weekly Bulletin with one of MIIRA\'s songs. MIIRA released Field Recordings in 2054 after four years of silence.',
+    };
+
+    it('builds system and user polish messages with current body and relationships', () => {
+        const msgs = buildConsolidationMessages(original);
+        expect(msgs.system).toMatch(/Preserve every direct quotation WORD FOR WORD/);
+        expect(msgs.user).toContain('ENTRY: MIIRA (character)');
+        expect(msgs.user).toContain('I write for ears that are mostly gone.');
+    });
+
+    it('accepts a clean polished entry that preserves quotes and facts', () => {
+        const res = validateConsolidatedEntry({
+            body: 'MIIRA is an android singer in the form of a young doe. After four years of silence she released Field Recordings in 2054, stating in a 2055 interview: "I write for ears that are mostly gone. Someone should." Since 2058, Lumina has closed each weekly Bulletin with one of her songs.',
+            relationships: [{ target: 'The Bulletin', type: 'closes each broadcast of' }],
+        }, original);
+        expect(res.ok).toBe(true);
+        expect(res.body).toContain('I write for ears that are mostly gone. Someone should.');
+        expect(res.relationships).toEqual([{ target: 'The Bulletin', type: 'closes each broadcast of' }]);
+    });
+
+    it('rejects a polished body that drops or alters a substantial direct quotation', () => {
+        const res = validateConsolidatedEntry({
+            body: 'MIIRA is an android singer in the form of a young doe. After four years of silence she released Field Recordings in 2054, remarking in 2055 that she writes for ears that are mostly gone because somebody ought to. Since 2058 her songs close the Bulletin.',
+            relationships: [],
+        }, original);
+        expect(res.ok).toBe(false);
+        expect(res.reason).toBe('dropped_quote');
+    });
+
+    it('rejects a polished body that catastrophically over-compresses a long entry', () => {
+        const res = validateConsolidatedEntry({
+            body: 'MIIRA is a singer. "I write for ears that are mostly gone. Someone should."',
+            relationships: [],
+        }, { ...original, body: original.body + ' ' + 'Additional distinct historical facts about concerts and petitions. '.repeat(8) });
+        expect(res.ok).toBe(false);
+        expect(res.reason).toBe('over_compressed');
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Coverage check: synthesis-friendly hard-fact & baseline filtering
+// ---------------------------------------------------------------------------
+
+describe('computeBatchCoverage — synthesis & baseline rules', () => {
+    it('does not flag intentionally skipped global-baseline sections like Scale, Premise, Reality rules, or Divergence', () => {
+        const doc = [
+            '### Premise',
+            'Soft science fiction set after an AI catastrophe in 2050 and 2080 across "The Rescaled World" with Lumina Network.',
+            '',
+            '### Scale',
+            'The whole planet, with the United States of America as the primary focus across 38 regions and 280 million people.',
+            '',
+            '### Reality rules',
+            'Nothing supernatural exists between the 2030s and 2050s in the United States.',
+        ].join('\n');
+        expect(computeBatchCoverage(doc, [], 0.5)).toEqual([]);
+    });
+
+    it('does not flag clean paraphrasing of prose words when all hard facts (dates, figures, proper nouns, quotes) are preserved', () => {
+        const source = '## Reserves\n\nIn 2053, Lumina issued the Reserve Charter establishing 38 reserves across the United States and enforcing "ration tension" protocols.';
+        const synthesized = [{
+            name: 'The Reserves',
+            aliases: ['Reserve Charter'],
+            keywords: ['ration tension'],
+            body: 'Created under the 2053 Reserve Charter by Lumina, the system comprises 38 reserves in the United States where "ration tension" arises.',
+        }];
+        expect(computeBatchCoverage(source, synthesized, 0.5)).toEqual([]);
+    });
+});
+

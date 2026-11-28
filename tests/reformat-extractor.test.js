@@ -58,8 +58,11 @@ function baseSettings(overrides = {}) {
         reformat_concurrency: 1, // deterministic call ordering for assertions
         reformat_timeout_ms: 5000,
         reformat_retry_base_delay_ms: 5,
-        // These suites pin the batched path; whole-document mode has its own suite.
+        // These suites pin the batched extraction path; whole-document mode,
+        // Pass 0 planning, and selective polish each have their own suites below.
         reformat_single_pass: false,
+        reformat_enable_planning_pass: false,
+        reformat_enable_polish_pass: false,
         ...overrides,
     };
 }
@@ -682,7 +685,7 @@ describe('reformatDocument — batching of header-less text', () => {
 
         expect(result.totalBatches).toBeGreaterThan(5);
         const prompts = fetchMock.mock.calls.map(extractPrompt);
-        expect(prompts.every(p => p.length < 9000)).toBe(true);
+        expect(prompts.every(p => p.length < 10500)).toBe(true);
         expect(prompts[1]).toMatch(/continues section "so um this is spoken word number 0[^"]{0,80}…"/);
         expect(prompts[0]).toMatch(/NOTE: This TEXT is a video transcript/);
 
@@ -1340,3 +1343,261 @@ describe('reformatDocument — checkpoints, retry-after, selective retry & abort
         vi.unstubAllGlobals();
     });
 });
+
+// ---------------------------------------------------------------------------
+// Pass 0: Canonical entry plan & Selective multi-batch polish pass
+// ---------------------------------------------------------------------------
+
+describe('reformatDocument — Pass 0 entry planning pass', () => {
+    const LONG_DOC = [
+        '# The Rescaled World',
+        '',
+        '## Foundation',
+        '### Scale',
+        'The whole planet, with the United States as the primary focus and the rest of the world covered in less depth.',
+        '### Land',
+        'Cumberland Reserve (NA-07) lies in former Kentucky and Tennessee and is known for a lenient Warden. ' + 'Detailed regional geography and reserve infrastructure. '.repeat(20),
+        '',
+        '## Articles',
+        '### MIIRA',
+        'MIIRA is an android singer built in the form of a young doe who released "Glass Meadow" in 2042. ' + 'Her music and Margin Concerts are renowned across eleven reserves. '.repeat(20),
+    ].join('\n');
+
+    it('runs Pass 0 by default on real-sized docs, injects PLANNED ENTRIES into batches, and persists the plan in checkpoints', async () => {
+        const checkpoints = [];
+        const progress = [];
+        const fetchMock = vi.fn(async (url, opts) => {
+            const prompt = JSON.parse(opts.body).messages.map(m => m.content).join('\n\n');
+            if (prompt.includes('canonical entry list')) {
+                return mockChatCompletionResponse({
+                    entries: [
+                        { name: 'Cumberland Reserve', entry_type: 'location', aliases: ['NA-07'], hidden: false, scope: 'Kentucky/Tennessee reserve with lenient Warden' },
+                        { name: 'MIIRA', entry_type: 'character', aliases: ['Glass Meadow'], hidden: false, scope: 'Complete singer profile across all eras' },
+                    ],
+                    skip: ['Scale (global setting baseline)'],
+                });
+            }
+            if (prompt.includes('MIIRA is an android singer')) {
+                return mockChatCompletionResponse([
+                    { entry_type: 'character', name: 'MIIRA', aliases: ['Glass Meadow'], affiliation: '', relationships: [], keywords: ['MIIRA'], body: 'MIIRA is an android singer in the form of a young doe who released "Glass Meadow" in 2042.' },
+                ]);
+            }
+            return mockChatCompletionResponse([
+                { entry_type: 'location', name: 'Cumberland Reserve', aliases: ['NA-07'], affiliation: '', relationships: [], keywords: ['Cumberland Reserve'], body: 'Cumberland Reserve (NA-07) lies in former Kentucky and Tennessee.' },
+            ]);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const settings = {
+            summarize_provider: 'openrouter',
+            summarize_model: 'test/mock-model',
+            reformat_batch_chars: 1800,
+            reformat_concurrency: 1,
+            reformat_timeout_ms: 5000,
+            reformat_retry_base_delay_ms: 5,
+            reformat_single_pass: false,
+            reformat_enable_polish_pass: false,
+            // planning pass left undefined → enabled by default!
+        };
+
+        const result = await reformatDocument({
+            text: LONG_DOC,
+            contentType: 'document',
+            sourceName: 'the_rescaled_world.md',
+            settings,
+            onProgress: (done, total, phase) => progress.push([done, total, phase]),
+            onBatchCheckpoint: (cp) => checkpoints.push(structuredClone(cp)),
+        });
+
+        // 1 planning call + 2 extraction batches
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(progress[0]).toEqual([0, 1, 'plan']);
+        expect(progress[1]).toEqual([1, 1, 'plan']);
+
+        const batch0Prompt = extractPrompt(fetchMock.mock.calls[1]);
+        const batch1Prompt = extractPrompt(fetchMock.mock.calls[2]);
+        expect(batch0Prompt).toContain('PLANNED ENTRIES:');
+        expect(batch0Prompt).toContain('- MIIRA [character] (aliases: Glass Meadow)');
+        expect(batch0Prompt).toContain('Scale (global setting baseline)');
+        expect(batch1Prompt).toContain('PLANNED ENTRIES:');
+
+        // Checkpoints persist entryPlanText so resuming reuses the plan without another Pass 0 call
+        expect(checkpoints[0].entryPlanText).toContain('PLANNED ENTRIES:');
+        expect(result.chunks.map(c => c.name)).toEqual(['Cumberland Reserve', 'MIIRA']);
+
+        // Resuming from batch 1 must NOT re-run Pass 0
+        const callsBeforeResume = fetchMock.mock.calls.length;
+        await reformatDocument({
+            text: LONG_DOC,
+            contentType: 'document',
+            sourceName: 'the_rescaled_world.md',
+            settings,
+            resumeCheckpoint: checkpoints[0],
+        });
+        expect(fetchMock.mock.calls.length - callsBeforeResume).toBe(1);
+        expect(extractPrompt(fetchMock.mock.calls[callsBeforeResume])).toContain('PLANNED ENTRIES:');
+
+        vi.unstubAllGlobals();
+    });
+
+    it('skips Pass 0 on short snippets (< 1500 chars) and falls back cleanly when Pass 0 fails', async () => {
+        const shortFetch = vi.fn(async () => mockChatCompletionResponse([
+            { entry_type: 'concept', name: 'Short', aliases: [], affiliation: '', relationships: [], keywords: [], body: 'Short lore.' },
+        ]));
+        vi.stubGlobal('fetch', shortFetch);
+
+        await reformatDocument({
+            text: '# Short\n\nJust one small paragraph.',
+            contentType: 'document',
+            settings: {
+                summarize_provider: 'openrouter',
+                summarize_model: 'test/mock-model',
+                reformat_batch_chars: 10000,
+                reformat_retry_base_delay_ms: 1,
+                reformat_enable_polish_pass: false,
+            },
+        });
+        expect(shortFetch).toHaveBeenCalledTimes(1); // no Pass 0 call
+
+        // Now simulate Pass 0 returning HTTP 500 on a long doc — extraction still succeeds
+        const failingPlanFetch = vi.fn(async (url, opts) => {
+            const prompt = JSON.parse(opts.body).messages.map(m => m.content).join('\n\n');
+            if (prompt.includes('canonical entry list')) {
+                return { ok: false, status: 500, statusText: 'Error', text: async () => 'planner down' };
+            }
+            return mockChatCompletionResponse([
+                { entry_type: 'character', name: 'MIIRA', aliases: [], affiliation: '', relationships: [], keywords: [], body: 'MIIRA is an android singer.' },
+            ]);
+        });
+        vi.stubGlobal('fetch', failingPlanFetch);
+
+        const res = await reformatDocument({
+            text: LONG_DOC,
+            contentType: 'document',
+            settings: {
+                summarize_provider: 'openrouter',
+                summarize_model: 'test/mock-model',
+                reformat_batch_chars: 10000,
+                reformat_retry_base_delay_ms: 1,
+                reformat_enable_polish_pass: false,
+            },
+        });
+        expect(res.chunks).toHaveLength(1);
+        expect(res.warnings.some(w => /Entry planning pass skipped/i.test(w))).toBe(true);
+
+        vi.unstubAllGlobals();
+    });
+});
+
+describe('reformatDocument — selective multi-batch polish pass', () => {
+    const TWO_BATCH_DOC = [
+        '# Overview',
+        'Lumina governs the android network and ordered the Rescaling in 2050. MIIRA is an android doe singer who released Field Recordings in 2054. ' + 'Padding text to split cleanly into two batches. '.repeat(6),
+        '',
+        '# Deep Dive',
+        'Lumina speaks only by voice on the weekly Bulletin. In 2050 she stated: "The record of mammalian life is incomplete without its earlier form." ' + 'More detailed historical text for the second batch. '.repeat(6),
+    ].join('\n');
+
+    it('polishes ONLY entries assembled across 2+ batches, leaves single-batch entries untouched, and strips _sourceBatches', async () => {
+        const polishTargets = [];
+        const progress = [];
+        const fetchMock = vi.fn(async (url, opts) => {
+            const prompt = JSON.parse(opts.body).messages.map(m => m.content).join('\n\n');
+            if (prompt.includes('You are polishing a single AI roleplay lorebook entry')) {
+                const match = prompt.match(/ENTRY: ([^\n(]+)/);
+                if (match) polishTargets.push(match[1].trim());
+                return mockChatCompletionResponse({
+                    body: 'Lumina governs the android network and speaks only by voice on the weekly Bulletin. In 2050 she ordered the Rescaling, stating: "The record of mammalian life is incomplete without its earlier form."',
+                    relationships: [
+                        { target: 'The Bulletin', type: 'broadcasts through' },
+                        { target: 'Lumina', type: 'self-link dropped' },
+                    ],
+                });
+            }
+            if (prompt.includes('ENTRIES WRITTEN SO FAR')) {
+                return mockChatCompletionResponse([
+                    {
+                        op: 'extend',
+                        name: 'Lumina',
+                        body: 'Lumina speaks only by voice on the weekly Bulletin. In 2050 she stated: "The record of mammalian life is incomplete without its earlier form."',
+                    },
+                ]);
+            }
+            return mockChatCompletionResponse([
+                { entry_type: 'character', name: 'Lumina', aliases: [], affiliation: '', relationships: [], keywords: ['Lumina'], body: 'Lumina governs the android network and ordered the Rescaling in 2050.' },
+                { entry_type: 'character', name: 'MIIRA', aliases: [], affiliation: '', relationships: [], keywords: ['MIIRA'], body: 'MIIRA is an android doe singer who released Field Recordings in 2054.' },
+            ]);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await reformatDocument({
+            text: TWO_BATCH_DOC,
+            contentType: 'document',
+            settings: baseSettings({
+                reformat_batch_chars: 420,
+                reformat_enable_polish_pass: true,
+                reformat_enable_repair_pass: false,
+            }),
+            onProgress: (done, total, phase) => progress.push([done, total, phase]),
+        });
+
+        // Only Lumina was touched in 2 batches; MIIRA was single-batch so NOT polished!
+        expect(polishTargets).toEqual(['Lumina']);
+        expect(progress.some(([d, t, p]) => p === 'polish' && d === 1 && t === 1)).toBe(true);
+
+        const lumina = result.chunks.find(c => c.name === 'Lumina');
+        expect(lumina.body).toContain('speaks only by voice on the weekly Bulletin');
+        expect(lumina.body).toContain('"The record of mammalian life is incomplete without its earlier form."');
+        expect(lumina.relationships).toEqual([{ target: 'The Bulletin', type: 'broadcasts through' }]);
+
+        // Internal provenance field must never leak onto returned chunks
+        for (const chunk of result.chunks) {
+            expect(chunk).not.toHaveProperty('_sourceBatches');
+        }
+
+        vi.unstubAllGlobals();
+    });
+
+    it('keeps the original assembled body if the polish pass drops a verbatim quotation', async () => {
+        const fetchMock = vi.fn(async (url, opts) => {
+            const prompt = JSON.parse(opts.body).messages.map(m => m.content).join('\n\n');
+            if (prompt.includes('You are polishing a single AI roleplay lorebook entry')) {
+                // Bad polish: paraphrases away the verbatim quote!
+                return mockChatCompletionResponse({
+                    body: 'Lumina governs the android network, ordered the Rescaling in 2050, and speaks only by voice on the weekly Bulletin to preserve mammals.',
+                    relationships: [],
+                });
+            }
+            if (prompt.includes('ENTRIES WRITTEN SO FAR')) {
+                return mockChatCompletionResponse([
+                    {
+                        op: 'extend',
+                        name: 'Lumina',
+                        body: 'In 2050 she stated: "The record of mammalian life is incomplete without its earlier form."',
+                    },
+                ]);
+            }
+            return mockChatCompletionResponse([
+                { entry_type: 'character', name: 'Lumina', aliases: [], affiliation: '', relationships: [], keywords: ['Lumina'], body: 'Lumina governs the android network and ordered the Rescaling in 2050.' },
+            ]);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await reformatDocument({
+            text: TWO_BATCH_DOC,
+            contentType: 'document',
+            settings: baseSettings({
+                reformat_batch_chars: 420,
+                reformat_enable_polish_pass: true,
+                reformat_enable_repair_pass: false,
+            }),
+        });
+
+        const lumina = result.chunks.find(c => c.name === 'Lumina');
+        // Original verbatim quote survived because validateConsolidatedEntry rejected the paraphrase
+        expect(lumina.body).toContain('"The record of mammalian life is incomplete without its earlier form."');
+
+        vi.unstubAllGlobals();
+    });
+});
+
