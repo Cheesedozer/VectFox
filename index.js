@@ -48,12 +48,89 @@
 
 import path from 'node:path';
 import fs from 'node:fs/promises';
-import sanitize from 'sanitize-filename';
-import vectra from 'vectra';
 import qdrantBackend from './qdrant-backend.js';
 
 const pluginName = 'similharity';
 const pluginVersion = '3.4.0';
+
+// ─── Zero-install helpers ────────────────────────────────────────────────────
+// Similharity has zero required npm dependencies:
+//   - Qdrant uses Node's built-in fetch only.
+//   - Filename sanitization matches `sanitize-filename` 1.6.3 rules so existing
+//     Vectra directory names on disk remain 100% identical.
+//   - Local Vectra mode lazy-loads `vectra` only when used (Node's ESM resolver
+//     walks up from plugins/similharity/ to SillyTavern's own node_modules/).
+
+const _ILLEGAL_RE = /[\/\?<>\\:\*\|"]/g;
+const _CONTROL_RE = /[\x00-\x1f\x80-\x9f]/g;
+const _RESERVED_RE = /^\.+$/;
+const _WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
+const _WINDOWS_TRAILING_RE = /[\. ]+$/;
+
+function _truncateUtf8Bytes(str, maxBytes) {
+    if (Buffer.byteLength(str, 'utf8') <= maxBytes) return str;
+    let out = '';
+    let bytes = 0;
+    for (const ch of str) {
+        const chBytes = Buffer.byteLength(ch, 'utf8');
+        if (bytes + chBytes > maxBytes) break;
+        out += ch;
+        bytes += chBytes;
+    }
+    return out;
+}
+
+/**
+ * Drop-in replacement for `sanitize-filename` (1.6.3 parity) with zero deps.
+ * @param {string} input
+ * @param {string} [replacement='']
+ * @returns {string}
+ */
+function sanitize(input, replacement = '') {
+    if (typeof input !== 'string') {
+        throw new Error('Input must be string');
+    }
+    const clean = input
+        .replace(_ILLEGAL_RE, replacement)
+        .replace(_CONTROL_RE, replacement)
+        .replace(_RESERVED_RE, replacement)
+        .replace(_WINDOWS_RESERVED_RE, replacement)
+        .replace(_WINDOWS_TRAILING_RE, replacement);
+    return _truncateUtf8Bytes(clean, 255);
+}
+
+/**
+ * Zero-dependency URL path joiner replacing dynamic `url-join` imports.
+ * @param {string} base
+ * @param {string} suffix
+ * @returns {string}
+ */
+function joinUrlPath(base, suffix) {
+    const cleanBase = String(base || '').replace(/\/+$/, '');
+    const cleanSuffix = String(suffix || '').replace(/^\/+/, '');
+    return `${cleanBase}/${cleanSuffix}`;
+}
+
+let _vectraModule = null;
+/**
+ * Lazy-load `vectra` only when local Vectra mode is actually used.
+ * Resolves automatically from SillyTavern's parent `node_modules/` without
+ * requiring `npm install` inside `plugins/similharity/`.
+ */
+async function getVectra() {
+    if (_vectraModule) return _vectraModule;
+    try {
+        const mod = await import('vectra');
+        _vectraModule = mod.default || mod;
+        return _vectraModule;
+    } catch (err) {
+        throw new Error(
+            `Local Vectra backend requires the "vectra" package (normally provided by SillyTavern's node_modules). ` +
+            `If you use Qdrant, no npm install is needed. For Vectra on a custom fork without it, run "npm install vectra --no-audit" inside plugins/similharity. ` +
+            `(${err?.message || err})`
+        );
+    }
+}
 
 // ─── ST secret_state bridge (server-side API key resolution) ─────────────────
 // The qdrant_api_key migration (2026-05-26) moved the key out of VectFox's
@@ -827,9 +904,7 @@ async function _getVllmEmbedding(text, apiUrl, model, apiKey, directories) {
         return await getVllmVector(text, apiUrl, model, directories);
     }
     const { trimV1 } = await import('../../src/util.js');
-    const urlJoinModule = await import('url-join');
-    const urlJoin = urlJoinModule.default;
-    const url = new URL(urlJoin(trimV1(apiUrl), '/v1/embeddings'));
+    const url = new URL(joinUrlPath(trimV1(apiUrl), '/v1/embeddings'));
     const response = await fetch(url, {
         method: 'POST',
         headers: {
@@ -916,9 +991,7 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
                 return await getVllmVector(text, apiUrl, model, directories);
             }
             const { trimV1 } = await import('../../src/util.js');
-            const urlJoinMod = await import('url-join');
-            const urlJoin2 = urlJoinMod.default;
-            const vllmUrl = new URL(urlJoin2(trimV1(apiUrl), '/v1/embeddings'));
+            const vllmUrl = new URL(joinUrlPath(trimV1(apiUrl), '/v1/embeddings'));
             const vllmResp = await fetch(vllmUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
@@ -1614,6 +1687,7 @@ async function _getLegacySingleEmbedding(source, text, model, directories, req) 
  * Get vectra index for a collection
  */
 async function getIndex(directories, collectionId, source, model) {
+    const vectra = await getVectra();
     const pathToFile = model
         ? path.join(directories.vectors, sanitize(source), sanitize(collectionId), sanitize(model))
         : path.join(directories.vectors, sanitize(source), sanitize(collectionId));
@@ -1725,9 +1799,7 @@ async function getEmbeddingForSource(source, text, model, directories, req) {
                 return await getVllmVector(text, apiUrl, model, directories);
             }
             const { trimV1 } = await import('../../src/util.js');
-            const urlJoinMod = await import('url-join');
-            const urlJoin2 = urlJoinMod.default;
-            const vllmUrl = new URL(urlJoin2(trimV1(apiUrl), '/v1/embeddings'));
+            const vllmUrl = new URL(joinUrlPath(trimV1(apiUrl), '/v1/embeddings'));
             const vllmResp = await fetch(vllmUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
@@ -1923,6 +1995,18 @@ async function findAllIndexes(dir, relativePath = '') {
  */
 async function getChunkCountFromIndex(indexPath) {
     try {
+        // Fast zero-dependency path: Vectra stores { version, metadata_config, items: [...] } in index.json.
+        const raw = await fs.readFile(indexPath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.items)) {
+            return parsed.items.length;
+        }
+    } catch (e) {
+        // Fall back to Vectra API below if direct read failed or schema differs
+    }
+
+    try {
+        const vectra = await getVectra();
         const modelDir = path.dirname(indexPath);
         const store = new vectra.LocalIndex(modelDir);
 
