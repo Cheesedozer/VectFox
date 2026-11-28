@@ -1,8 +1,10 @@
 # Similharity Server Plugin
 
-**Version 3.3.1**
+**Version 3.4.0**
 
 Server-side plugin for [the VectFox](https://github.com/KritBlade/VectFox) extension that provides enhanced vector database backends and full metadata storage capabilities.
+
+> **Zero-install plugin:** Similharity requires **no `npm install`**. Qdrant mode uses Node's built-in `fetch` with zero external packages, and local Vectra mode automatically reuses the `vectra` package already bundled with SillyTavern.
 
 > **Deployment scope — local / LAN use only.** This plugin is designed for a single-user SillyTavern install on the user's own machine (or a private LAN). The plugin's `/chunks/*` and embedding routes relay user-configured URLs (Ollama, vLLM, Qdrant) without host allowlisting — this is intentional, because those URLs are legitimately set to `127.0.0.1` / RFC1918 addresses for self-hosted servers. Do **not** expose this plugin to the public internet or use it in a multi-tenant deployment where users don't trust each other. SillyTavern itself isn't designed for multi-tenant isolation; this plugin matches that scope. See header in `index.js` for the full threat-model rationale.
 
@@ -10,7 +12,7 @@ Server-side plugin for [the VectFox](https://github.com/KritBlade/VectFox) exten
 
 ## Features
 
-- **Qdrant Backend** - High-performance vector search with multitenancy support
+- **Qdrant Backend** - High-performance vector search with multitenancy support (zero external dependencies)
 - **Enhanced Vectra** - Full metadata storage (bypasses ST's hash/text/index limitation)
 - **Collection Browser** - List all collections across all backends
 - **Folder Explorer** - Open collection folders directly from UI
@@ -19,9 +21,9 @@ Server-side plugin for [the VectFox](https://github.com/KritBlade/VectFox) exten
 
 ## Installation
 
-### Prerequisites (Windows): Install Git and Node.js
+### Prerequisites (Windows): Install Git (for auto-updates)
 
-The install steps below use two commands: `git` and `npm`. On Windows you need to install these once first. (If you already run SillyTavern from source, you have Node.js/npm already — you may only need Git.)
+The recommended install step below uses `git`. (You do **not** need `npm install` — SillyTavern already runs on Node.js and this plugin has zero extra dependencies.)
 
 **1. Open the Command Prompt:**
 
@@ -29,29 +31,23 @@ The install steps below use two commands: `git` and `npm`. On Windows you need t
 2. Type **`cmd`**
 3. Press **Enter**. A black window with white text opens — that's the Command Prompt.
 
-**2. Type these two commands, one at a time.** After typing each one, press **Enter** and wait for it to finish before typing the next:
+**2. Install Git** (skip if you already have Git installed):
 
 ```bat
 winget install Git.Git
-winget install OpenJS.NodeJS.LTS
 ```
 
-- `Git.Git` installs **Git** (gives you the `git` command).
-- `OpenJS.NodeJS.LTS` installs **Node.js**, which includes **npm** (gives you the `npm` command).
-- `winget` is built into Windows 10 and 11, so you don't need to install anything to run these.
+- `winget` is built into Windows 10 and 11, so you don't need to install anything else.
 
-**3. Close the Command Prompt window and open a new one** (repeat step 1). This is important — the new commands only work in a freshly opened window.
-
-**4. Check it worked.** Type each of these and press Enter; you should see a version number, not an error:
+**3. Close the Command Prompt window and open a new one** (repeat step 1), then verify:
 
 ```bat
 git --version
-npm --version
 ```
 
-If both print a version, you're ready. Continue to Step 1 below.
+If it prints a version number, you're ready. Continue to Step 1 below.
 
-> On **Linux/Mac**, install Git and Node.js with your system package manager (e.g. `sudo apt install git nodejs npm`, or `brew install git node`) instead of `winget`.
+> On **Linux/Mac**, install Git with your system package manager (e.g. `sudo apt install git`, or `brew install git`) if not already installed.
 
 ### Step 1: Enable Server Plugins
 
@@ -63,15 +59,13 @@ enableServerPlugins: true
 
 ### Step 2: Install Plugin via Git (RECOMMENDED)
 
-**This method enables automatic updates!**
+**This method enables automatic updates — and no `npm install` is needed!**
 
 Open a terminal/command prompt in your SillyTavern folder and run:
 
 ```bash
 cd plugins
 git clone -b Similharity-Plugin https://github.com/KritBlade/VectFox.git similharity
-cd similharity
-npm install
 ```
 
 Your folder structure should now look like:
@@ -90,7 +84,7 @@ SillyTavern/
 
 Check console for:
 ```
-[similharity] Initializing v3.3.1...
+[similharity] Initializing v3.4.0...
 [similharity] Plugin initialized successfully
 ```
 
