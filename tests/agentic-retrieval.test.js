@@ -17,12 +17,13 @@ vi.mock('../../../../../script.js', () => ({
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
 }));
 
-const { chatState, retrieveEvents, runOneLiveQuery, buildEventRerankParams, queryCollection, keys } = vi.hoisted(() => ({
+const { chatState, retrieveEvents, runOneLiveQuery, buildEventRerankParams, queryCollection, embedQueryOnce, keys } = vi.hoisted(() => ({
     chatState: { chat: [], name1: 'User', name2: 'Character' },
     retrieveEvents: vi.fn(),
     runOneLiveQuery: vi.fn(),
     buildEventRerankParams: vi.fn(() => ({ weights: { cosine: 0.55, importance: 0.2, persist: 0.15, recency: 0.1 }, minSimilarity: 0.35 })),
     queryCollection: vi.fn(),
+    embedQueryOnce: vi.fn(async () => [0.1, 0.2, 0.3]),
     keys: { openrouter: 'or-masked', custom: 'custom-masked' },
 }));
 
@@ -38,7 +39,7 @@ vi.mock('../core/eventbase-retrieval.js', () => ({
     _runOneLiveQuery: runOneLiveQuery,
     buildEventRerankParams,
 }));
-vi.mock('../core/core-vector-api.js', () => ({ queryCollection }));
+vi.mock('../core/core-vector-api.js', () => ({ queryCollection, embedQueryOnce }));
 vi.mock('../core/api-keys.js', () => ({
     getOpenRouterApiKey: () => keys.openrouter,
     getCustomApiKey: () => keys.custom,
@@ -100,6 +101,7 @@ beforeEach(() => {
     retrieveEvents.mockReset();
     runOneLiveQuery.mockReset().mockResolvedValue([]);
     queryCollection.mockReset().mockResolvedValue({ hashes: [], metadata: [] });
+    embedQueryOnce.mockReset().mockResolvedValue([0.1, 0.2, 0.3]);
     globalThis.fetch = vi.fn();
 });
 afterEach(() => vi.restoreAllMocks());
@@ -835,4 +837,112 @@ describe('shouldInvokePlanner (Step 5.1 turn gate)', () => {
         expect(res.events).toEqual(threeHits);
     });
 });
+
+// ---------------------------------------------------------------------------
+// Step 5.2 — Cross-pipeline lore_queries fan-out (ChunkBase wikis/lorebooks)
+// ---------------------------------------------------------------------------
+
+describe('cross-pipeline lore_queries fan-out (Step 5.2)', () => {
+    it('fans out lore_queries in parallel against activeChunkCollections using embedQueryOnce and returns extraChunks', async () => {
+        retrieveEvents
+            .mockResolvedValueOnce(preSearchResult([]))
+            .mockResolvedValueOnce({ events: [{ event_id: 'ev1', text: 'Bulwark broke law' }], debug: {} });
+
+        globalThis.fetch.mockResolvedValue(plannerReply({
+            queries: ['Bulwark crime chapter 2'],
+            lore_queries: ['Imperial smuggling penalty law', 'ignored extra query 1', 'ignored extra query 2'],
+            rationale: 'Check both chat event and Imperial law wiki.',
+        }));
+
+        // 1 EventBase query + 2 lore_queries (capped at 2!) × 2 ChunkBase collections = 5 queryCollection calls
+        queryCollection.mockImplementation(async (colId, q) => {
+            if (colId === 'qdrant:vf_eventbase_live') {
+                return { hashes: ['evh1'], metadata: [{ event_id: 'ev1', score: 0.8 }] };
+            }
+            if (colId === 'qdrant:vf_wiki_laws') {
+                return {
+                    items: [
+                        { hash: 'law-1', text: 'Penalty for smuggling is exile.', score: 0.88, metadata: { name: 'Imperial Law' } },
+                    ],
+                };
+            }
+            if (colId === 'qdrant:vf_lore_factions') {
+                return {
+                    items: [
+                        { hash: 'fac-1', text: 'The Wardens enforce Imperial smuggling laws.', score: 0.74, metadata: { name: 'Wardens' } },
+                    ],
+                };
+            }
+            return { hashes: [], metadata: [] };
+        });
+
+        const res = await retrieveEventsWithAgent(params({
+            liveCollectionIds: ['qdrant:vf_eventbase_live'],
+            activeChunkCollections: ['qdrant:vf_wiki_laws', 'qdrant:vf_lore_factions'],
+            keywordQuery: 'What was the penalty under that law Bulwark broke back in Chapter 2?',
+        }));
+
+        // Capped at 2 lore_queries, each embedded once
+        expect(embedQueryOnce).toHaveBeenCalledTimes(2);
+        expect(res.debug.agenticLoreQueries).toEqual(['Imperial smuggling penalty law', 'ignored extra query 1']);
+        expect(res.extraChunks).toHaveLength(2);
+        expect(res.extraChunks[0]).toMatchObject({
+            hash: 'law-1',
+            collectionId: 'qdrant:vf_wiki_laws',
+            score: 0.88,
+            _fromAgentLore: true,
+        });
+        expect(res.extraChunks[1]).toMatchObject({
+            hash: 'fac-1',
+            collectionId: 'qdrant:vf_lore_factions',
+            score: 0.74,
+            _fromAgentLore: true,
+        });
+    });
+
+    it('supports lore_queries-only plan (queries: []) without re-running EventBase rerank', async () => {
+        const pre = preSearchResult([{ event_id: 'e1', _finalScore: 0.9 }]);
+        retrieveEvents.mockResolvedValueOnce(pre);
+        globalThis.fetch.mockResolvedValue(plannerReply({
+            queries: [],
+            lore_queries: ['Starforge alloy properties'],
+            rationale: 'Pure lore lookup.',
+        }));
+        queryCollection.mockResolvedValueOnce({
+            items: [{ hash: 'lore-9', text: 'Starforge alloy resists magic.', score: 0.82, metadata: { name: 'Starforge' } }],
+        });
+
+        const res = await retrieveEventsWithAgent(params({
+            activeChunkCollections: ['qdrant:vf_wiki_items'],
+            keywordQuery: 'Tell me everything about Starforge alloy properties',
+        }));
+
+        expect(retrieveEvents).toHaveBeenCalledTimes(1); // Stage 5 skipped
+        expect(res.events).toEqual(pre.events);
+        expect(res.extraChunks).toHaveLength(1);
+        expect(res.extraChunks[0].hash).toBe('lore-9');
+    });
+
+    it('skips lore_queries when activeChunkCollections is empty and stays backwards-compatible when lore_queries is omitted', async () => {
+        retrieveEvents
+            .mockResolvedValueOnce(preSearchResult([]))
+            .mockResolvedValueOnce({ events: [], debug: {} });
+        globalThis.fetch.mockResolvedValue(plannerReply({
+            queries: ['dock ambush'],
+            lore_queries: ['should be ignored because no active chunk collections'],
+        }));
+        queryCollection.mockResolvedValueOnce({ hashes: [], metadata: [] });
+
+        const res = await retrieveEventsWithAgent(params({
+            liveCollectionIds: ['col-a'],
+            activeChunkCollections: [],
+        }));
+
+        expect(embedQueryOnce).not.toHaveBeenCalled();
+        expect(queryCollection).toHaveBeenCalledTimes(1);
+        expect(res.extraChunks).toEqual([]);
+        expect(res.debug.agenticLoreQueries).toEqual([]);
+    });
+});
+
 

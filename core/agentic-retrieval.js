@@ -21,7 +21,7 @@
 
 import { getContext } from '../../../../extensions.js';
 import { retrieveEvents, _runOneLiveQuery, buildEventRerankParams } from './eventbase-retrieval.js';
-import { queryCollection } from './core-vector-api.js';
+import { queryCollection, embedQueryOnce } from './core-vector-api.js';
 import { buildPlannerUserMessage, getAgenticPlannerPrompt } from './prompts-i18n.js';
 import { getOpenRouterApiKey, getCustomApiKey } from './api-keys.js';
 import { getModelConfigErrorMessage } from './model-http-errors.js';
@@ -150,6 +150,7 @@ export async function retrieveEventsWithAgent(params) {
         recentTurns,
         userMessage: keywordQuery || '',
         candidates,
+        activeChunkCollections,
     });
 
     if (agenticDebug) {
@@ -201,24 +202,33 @@ export async function retrieveEventsWithAgent(params) {
         log.domain('agent', JSON.stringify(plan, null, 2));
     }
 
-    // Validate planner output.
+    // Validate planner output: EventBase queries (0–4) + optional cross-pipeline lore_queries (0–2).
     const maxQueries = Math.max(1, Math.min(4, settings.agentic_retrieval_max_queries || 4));
     const validatedQueries = _validateAndTrimQueries(plan?.queries, maxQueries);
-    if (validatedQueries.length === 0) {
+    const loreCollectionIds = Array.isArray(activeChunkCollections)
+        ? activeChunkCollections
+            .map(c => (typeof c === 'string' ? c : (c?.registryKey || c?.collectionId || c?.id || '')))
+            .filter(Boolean)
+        : [];
+    const validatedLoreQueries = loreCollectionIds.length > 0
+        ? _validateAndTrimQueries(plan?.lore_queries, 2)
+        : [];
+
+    if (validatedQueries.length === 0 && validatedLoreQueries.length === 0) {
         if (agenticDebug) {
-            log.domain('agent', '[VectFox-Agentic] Planner returned 0 valid queries — falling back to pre-search only');
+            log.domain('agent', '[VectFox-Agentic] Planner returned 0 valid queries and 0 lore_queries — falling back to pre-search only');
         }
         return preSearch;
     }
 
-    // STAGE 4 — run planner queries in parallel against all live AND locked archive collections.
+    // STAGE 4 — run EventBase queries AND cross-pipeline ChunkBase lore_queries in parallel.
     const fanoutTargets = [
         ...(liveCollectionIds || []).map(colId => ({ colId, isArchive: false })),
         ...(archiveCollectionIds || []).map(colId => ({ colId, isArchive: true })),
     ];
-    if (fanoutTargets.length === 0) {
+    if (fanoutTargets.length === 0 && validatedLoreQueries.length === 0) {
         if (agenticDebug) {
-            log.domain('agent', '[VectFox-Agentic] No live or archive collections to query — falling back to pre-search only');
+            log.domain('agent', '[VectFox-Agentic] No live, archive, or lore collections to query — falling back to pre-search only');
         }
         return preSearch;
     }
@@ -287,14 +297,79 @@ export async function retrieveEventsWithAgent(params) {
             );
         }
     }
-    const fanoutResults = await Promise.all(fanoutPromises);
+
+    // Cross-pipeline ChunkBase fan-out (Step 5.2): embed each lore_query once, query activeChunkCollections in parallel.
+    const loreTopK = Math.max(1, Math.min(6, Number(settings.top_k) || 4));
+    const loreMinSim = Number(settings.score_threshold) > 0 ? Number(settings.score_threshold) : 0;
+    const loreFanoutPromise = (validatedLoreQueries.length > 0 && loreCollectionIds.length > 0)
+        ? Promise.all(
+            validatedLoreQueries.map(async (loreQuery) => {
+                const loreVector = typeof embedQueryOnce === 'function'
+                    ? await embedQueryOnce(loreQuery, settings).catch(() => null)
+                    : null;
+                const queryOpts = {
+                    ...(loreVector ? { queryVector: loreVector } : {}),
+                    ...(loreMinSim > 0 ? { minSimilarity: loreMinSim } : {}),
+                };
+                const perCol = await Promise.all(
+                    loreCollectionIds.map(async (colId) => {
+                        try {
+                            const res = await queryCollection(colId, loreQuery, loreTopK, settings, queryOpts);
+                            const items = Array.isArray(res?.items)
+                                ? res.items
+                                : (res?.hashes || []).map((h, i) => ({
+                                    hash: h,
+                                    text: res.metadata?.[i]?.text || '',
+                                    score: res.metadata?.[i]?.score ?? 0,
+                                    metadata: res.metadata?.[i] || {},
+                                }));
+                            return items.map((item) => ({
+                                hash: item.hash,
+                                text: item.text || item.metadata?.text || '',
+                                score: typeof item.score === 'number' ? item.score : (item.metadata?.score ?? 0),
+                                vectorScore: item.vectorScore ?? item.metadata?.vectorScore,
+                                textScore: item.textScore ?? item.metadata?.textScore,
+                                hybridSearch: item.hybridSearch ?? item.metadata?.hybridSearch,
+                                nativeHybrid: item.nativeHybrid ?? item.metadata?.nativeHybrid,
+                                cosineFloorApplied: item.cosineFloorApplied ?? item.metadata?.cosineFloorApplied,
+                                collectionId: colId,
+                                metadata: item.metadata || {},
+                                _fromAgentLore: true,
+                            }));
+                        } catch (err) {
+                            log.warn(`[VectFox-Agentic] Lore query failed (${colId}, "${loreQuery}"): ${err?.message || err}`);
+                            return [];
+                        }
+                    }),
+                );
+                return perCol.flat();
+            }),
+        ).then((nested) => nested.flat())
+        : Promise.resolve([]);
+
+    const [fanoutResults, rawLoreChunks] = await Promise.all([
+        Promise.all(fanoutPromises),
+        loreFanoutPromise,
+    ]);
     const tFanoutMs = _ms(tFanoutStart);
+
+    // Deduplicate cross-pipeline lore chunks by collectionId:hash keeping highest score
+    const loreDedupMap = new Map();
+    for (const chunk of rawLoreChunks) {
+        if (!chunk || chunk.hash == null) continue;
+        const key = `${chunk.collectionId}:${chunk.hash}`;
+        const prev = loreDedupMap.get(key);
+        if (!prev || (chunk.score || 0) > (prev.score || 0)) {
+            loreDedupMap.set(key, chunk);
+        }
+    }
+    const extraChunks = [...loreDedupMap.values()].sort((a, b) => (b.score || 0) - (a.score || 0));
 
     const agenticHits = fanoutResults.flatMap(r => r.hits);
 
     if (agenticDebug) {
-        log.domain('agent', `[VectFox-Agentic] Qdrant fanout: ${validatedQueries.length} queries × ${fanoutTargets.length} collection(s) = ${fanoutPromises.length} parallel calls`);
-        log.domain('agent', `[VectFox-Agentic] Qdrant fanout complete: ${tFanoutMs}ms`);
+        log.domain('agent', `[VectFox-Agentic] Qdrant fanout: ${validatedQueries.length} event queries × ${fanoutTargets.length} collection(s) + ${validatedLoreQueries.length} lore queries × ${loreCollectionIds.length} chunk collection(s)`);
+        log.domain('agent', `[VectFox-Agentic] Qdrant fanout complete: ${tFanoutMs}ms (eventHits=${agenticHits.length}, loreChunks=${extraChunks.length})`);
         log.domain('agent', '[VectFox-Agentic] Per-query hits:');
         fanoutResults.forEach((r, i) => {
             const topScore = r.hits[0]?.score ?? r.hits[0]?.vectorScore ?? 0;
@@ -303,6 +378,27 @@ export async function retrieveEventsWithAgent(params) {
         const preSearchIds = new Set((preSearch.events || []).map(e => e.event_id ?? e._hash));
         const newHits = agenticHits.filter(h => !preSearchIds.has(h.event_id ?? h._hash));
         log.domain('agent', `[VectFox-Agentic] Agentic-only hits (not already in pre-search): ${newHits.length}`);
+    }
+
+    // If planner only issued lore_queries (0 EventBase queries), return preSearch events + extraChunks directly
+    if (validatedQueries.length === 0 || fanoutTargets.length === 0) {
+        const tTotalMs = _ms(tAgentStart);
+        return {
+            events: preSearch.events,
+            extraChunks,
+            debug: {
+                ...(preSearch.debug || {}),
+                agenticMode: true,
+                agenticQueries: validatedQueries,
+                agenticLoreQueries: validatedLoreQueries,
+                agenticLoreHitCount: extraChunks.length,
+                agenticRationale: typeof plan?.rationale === 'string' ? plan.rationale : null,
+                agenticLLMMs: tLlmMs,
+                agenticFanoutMs: tFanoutMs,
+                agenticTotalMs: tTotalMs,
+                agenticHitCount: 0,
+            },
+        };
     }
 
     // STAGE 5 — deduplicate merged candidates by event_id ?? _hash (keeping max
@@ -350,10 +446,13 @@ export async function retrieveEventsWithAgent(params) {
     // Annotate debug so callers can detect agentic mode in diagnostics.
     return {
         events: final.events,
+        extraChunks,
         debug: {
             ...(final.debug || {}),
             agenticMode: true,
             agenticQueries: validatedQueries,
+            agenticLoreQueries: validatedLoreQueries,
+            agenticLoreHitCount: extraChunks.length,
             agenticRationale: typeof plan?.rationale === 'string' ? plan.rationale : null,
             agenticLLMMs: tLlmMs,
             agenticFanoutMs: tFanoutMs,

@@ -753,7 +753,7 @@ export function getEventBaseExtractionPrompt(mode) {
  * @param {object[]} params.candidates - Pre-search event candidates (already trimmed)
  * @returns {string} The user-message text
  */
-export function buildPlannerUserMessage({ recentTurns, userMessage, candidates }) {
+export function buildPlannerUserMessage({ recentTurns, userMessage, candidates, activeChunkCollections = [] } = {}) {
     const parts = [];
 
     parts.push('Recent chat (oldest first):');
@@ -782,6 +782,16 @@ export function buildPlannerUserMessage({ recentTurns, userMessage, candidates }
         candidates.forEach((ev, i) => {
             parts.push(_formatCandidateLine(ev, i + 1));
         });
+    }
+
+    if (Array.isArray(activeChunkCollections) && activeChunkCollections.length > 0) {
+        parts.push('');
+        parts.push('Active world lore / wiki / document collections:');
+        activeChunkCollections.slice(0, 12).forEach((col) => {
+            const label = typeof col === 'string' ? col : (col?.name || col?.collectionId || col?.id || String(col));
+            parts.push(`  - ${label}`);
+        });
+        parts.push('Optional: if the message references world lore, wikis, laws, factions, items, or character sheets, you may also emit "lore_queries" (0–2 short search strings) to search these lore collections.');
     }
 
     parts.push('');

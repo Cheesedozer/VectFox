@@ -1423,6 +1423,17 @@ export function renderSettings(containerId, settings, callbacks) {
                                 </small>
                             </div>
 
+                            <!-- Confidence / turn gate (Step 5.1) -->
+                            <div class="vectfox-form-group">
+                                <label class="checkbox_label" for="VectFox_agentic_gate_enabled">
+                                    <input id="VectFox_agentic_gate_enabled" type="checkbox" />
+                                    <span><b>Smart turn gate (skip planner on short reactions)</b></span>
+                                </label>
+                                <small class="VectFox_hint" style="display:block; margin-top:6px;">
+                                    Skips the planner LLM call (0 ms delay, $0 cost) when your message is a short non-question reaction (&lt; 25 chars) and pre-search already returned strong matches. Always runs on questions or recall cues.
+                                </small>
+                            </div>
+
                         </div>
                     </div>
 
@@ -2676,6 +2687,14 @@ function bindSettingsEvents(settings, callbacks) {
         .prop('checked', settings.agentic_filters_enabled !== false)
         .on('change', function() {
             settings.agentic_filters_enabled = $(this).prop('checked');
+            Object.assign(extension_settings.vectfox, settings);
+            saveSettingsDebounced();
+        });
+
+    $('#VectFox_agentic_gate_enabled')
+        .prop('checked', settings.agentic_gate_enabled !== false)
+        .on('change', function() {
+            settings.agentic_gate_enabled = $(this).prop('checked');
             Object.assign(extension_settings.vectfox, settings);
             saveSettingsDebounced();
         });
