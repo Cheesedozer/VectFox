@@ -737,11 +737,13 @@ export async function embedQueryOnce(queryText, settings) {
         const data = await response.json();
         const vec = Array.isArray(data?.vector)
             ? data.vector
-            : Array.isArray(data?.embeddings?.[0])
-                ? data.embeddings[0]
-                : Array.isArray(data?.vectors?.[0])
-                    ? data.vectors[0]
-                    : null;
+            : Array.isArray(data?.embedding)
+                ? data.embedding
+                : Array.isArray(data?.embeddings?.[0])
+                    ? data.embeddings[0]
+                    : Array.isArray(data?.vectors?.[0])
+                        ? data.vectors[0]
+                        : null;
         return Array.isArray(vec) && vec.length > 0 ? vec : null;
     } catch {
         return null;
