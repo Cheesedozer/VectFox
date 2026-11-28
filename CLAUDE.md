@@ -2,26 +2,30 @@
 
 **This file is a findings log, not project instructions.**
 
-It records what is still open after the cleanup on branch
-`claude/laughing-gauss-utewp6`. Items from the original audit that were fixed,
-deleted or found to be inaccurate have been removed; `git log` holds the
-history (dead providers, unused imports and exports, the conditional-activation
-barrel, the lock facade, the rerank compare harness, utils trimming, and the
-fixes for the chunker fallback, corpus-stats N, emotion cache key, kana double
-count, prompt lookup, blank EventBase windows, planner scores and PNG
-re-export).
+It records what is still open after the cleanup on `claude/laughing-gauss-utewp6`
+and the **VectFox v4 Overhaul** on `feat/vectfox-v4-overhaul` (plus Similharity
+plugin `v3.4.0` on `Similharity-Plugin`). Items fixed during those passes have
+been removed or updated below; `git log` holds the full history (including Phase
+1 bug fixes, Auto-Reformat v2 IndexedDB checkpoints + 28k bounded ledger + Option
+D vector-gated dedup, clean Qdrant dense/sparse split, parallel retrieval +
+`embedQueryOnce`, independent Auto-Sync/Last-N, Simple View + 3 calibrated
+presets, unified Database Browser search, and gated cross-pipeline Agent Mode).
 
-Two rules still apply:
+Three rules still apply:
 
 - **Characterization tests pin current behaviour, including bugs.** Fixing a
   bug means editing its test on purpose.
 - **Confirm intent before deleting defensive-looking code.**
-  `tests/dead-code-deletion-contract.test.js` protects at least one tripwire
-  (the `case 'chat':` throw in `generateCollectionId`).
+  `tests/dead-code-deletion-contract.test.js` protects 61 contract assertions
+  including tripwires (the `case 'chat':` throw in `generateCollectionId`,
+  `core/emotion-classifier.js`, removed-provider cleanup helpers, etc.).
+- **No native `confirm()` / `prompt()` calls.** Always use
+  `confirmDialog` / `promptDialog` from `ui/popup-dialogs.js` so dialogs work
+  cleanly in both SillyTavern and SillyBunny.
 
 ---
 
-## 1. Known defects (not fixed)
+## 1. Known defects & active design notes
 
 - **Three different "is this CJK?" tests.** `core/summarizer.js:~176` divides
   by `text.length` (> 0.1); `core/eventbase-extractor.js` `_detectScript`
@@ -41,32 +45,25 @@ Two rules still apply:
   `collection-loader.js` `cacheKey = registryKey`.
 - **`core/keyword-boost.js:~82`** — comment *"for some reason, bigger value
   speed up retrival"* above `= 5000`; the constant's rationale is unknown.
-- **Auto Reformat batches run in sequence against a ledger** of the entries
-  written so far (`buildLedgerText`); a batch answers with new entries and
-  `{"op": "extend"}` additions. On an 89k-char world bible, Claude Haiku 5.5,
-  one run each, 200-detail checklist judged by Sonnet 5.5: independent
-  batches (the old default) 274 records → 105 merged, ~9 near-duplicates
-  left, 33% of sentences restating another entry, 99.5% details, 7 judged
-  errors; whole-document 94 entries, 12% restated, 95%, 1 error; ledger (as
-  shipped, two runs) 131–134 entries, 0 merged, 12–18% restated, 96.5–97.5%,
-  0–1 errors, about the same cost, ~2× the time. Prototypes that also put the whole document in every call
-  scored no better than the ledger alone, and an outline-first variant
-  (plan entries, then fill groups in parallel) removed duplicate entries but
-  restated more (35%) with 12 errors. Run-to-run noise is a few points of
-  recall and about six points of restated sentences.
+- **Auto-Reformat v2 architecture (`core/reformat-idb.js`,
+  `core/reformat-store.js`, `core/reformat-dedup.js`, `ui/reformat-review.js`):**
+  Batches run in sequence against a **28,000-character hard-bounded ledger**
+  (full bodies for referenced entries, name + first sentence for secondary
+  entries, capped names list for the rest) with alias folding, chronological
+  extensions, system/user prompt split, and explicit contradiction rules. Each
+  batch checkpoints to browser IndexedDB with `Retry-After` backoff and
+  cancel/resume. Before saving, Option D vector-gated LLM dedup embeds
+  candidates once, reconciles borderline duplicates (optionally against an
+  existing collection), and reuses those vectors on insert. The review modal
+  defaults to Flagged/Merged/All tabs with 50-card pagination and a lazy source
+  drawer.
 - **The ledger's detail is a setting because models differ**
   (`reformat_ledger_detail`). Shown entry bodies ('full'), Gemini 3.5 Flash
   Lite wrote half as many entries and kept 88% of the checklist (old
   independent batches: 99%); with names only ('names') it kept 99%. Haiku on
-  'names' kept 100% but restated 27% of sentences. Each detail has its own
-  note in `_buildNotes`: with the completeness-first wording that 'names'
-  needs, Haiku on 'full' restated 23% in one run (12–18% with its own note),
-  which is inside what noise could explain.
-  The default is 'full', so a small model on default settings loses detail
-  until the user switches; nothing detects the model.
-- **Auto Reformat is not tested on documents longer than ~30 pages.** The
-  ledger lists every unmentioned entry by name and first sentence, and drops
-  to names only above 120k characters; nothing bounds it beyond that.
+  'names' kept 100% but restated 27% of sentences. The default is 'full'
+  (optimized for Claude Haiku 5.5 and stronger models); nothing auto-detects
+  small models yet.
 - **Whole-document mode still depends on the model**, so
   `reformat_single_pass` defaults off. On a 31k-char world bible: Claude
   Haiku 5.5 medium effort 99%; Gemini 3.5 Flash Lite (any effort) and 3.8
@@ -77,35 +74,48 @@ Two rules still apply:
   mostly "See also" lines and paraphrased words, which produced junk and
   duplicate entries. Its fact tokens still include any lowercase word of 8+
   letters, so a faithful paraphrase can lower a paragraph's score.
-- **Keyword tag weights are decorative.** `applyQueryKeywordBoost` sets a
-  matched chunk's score to 1.0 whatever the tag's weight, and the header of
-  `keyword-boost.js` still describes additive weights. One-word tags only
-  match words `extractChatKeywords` returns (capitalised, mid-sentence).
+- **Keyword tag boost is now bounded additive** (`core/keyword-boost.js`):
+  `applyQueryKeywordBoost` adds `0.08 * Math.min(2.0, weight)` capped at `1.0`
+  instead of forcing `1.0`. One-word tags still only match words
+  `extractChatKeywords` returns (capitalised, mid-sentence) or multi-word
+  phrases / acronyms.
 - **Split Auto-Reformat entries are rejoined at retrieval**
-  (`joinSplitEntriesStage`, `core/chunk-assembly.js`): parts are found in the
-  `/chunks/list` listing by `reformatRunId` + name + hidden + part count. On a
-  backend whose listing has no payload `text`, only the retrieved parts are
-  joined. A part edited by hand is used as edited, without its header removed.
-- **`max_injected_chunks` (default 20) caps ChunkBase chunks only**, after the
-  chat dedup; lorebook (WI) entries and EventBase events have their own
-  limits. Cross-collection dedup is exact text only, so two Auto-Reformat runs
-  of one file (different wording) still both inject.
+  (`joinSplitEntriesStage`, `core/chunk-assembly.js`): Qdrant now uses a
+  single `listChunks` pass preserving payload `text`, joins parts in order, and
+  strips duplicate headers. A part edited by hand is used as edited.
+- **`max_injected_chunks` (default 8) caps ChunkBase chunks only**, after chat
+  dedup; lorebook (WI) entries and EventBase events have their own limits.
+  Retrieval-time cross-collection dedup is still exact text only (write-time
+  cross-source/collection dedup is handled by Auto-Reformat v2 Option D).
 - **EventBase `should_persist` is true on every stored event** in the three
-  real chats checked (347 of 347; two extraction models), so its 15% weight
-  is a constant and ranking is relevance + recency + a little importance
-  (mostly 7–9). The extraction examples all show `true`, and ephemeral events
-  tend to fall under `eventbase_min_importance_store` anyway.
-- **EventBase's relevance floor is off by default**
-  (`eventbase_min_similarity`). The native rerank scores candidates by RRF
-  rank (~1.0 for the top hit of any query), so with the floor off an
-  unrelated message still injects top-K events. The floor is a dense
-  `score_threshold` in the plugin (Similharity 3.3.5,
-  `rerankParams.minSimilarity`; older plugins ignore it silently) and a
-  cosine filter on the JS path, where candidates with only a fused score
-  pass. It stays off because the value is model-specific: single-sentence
-  queries against real events scored, unrelated / related, ≤0.59 / ≥0.67 on
-  google/gemini-embedding-2 and ≤0.41 / ≥0.55 on qwen/qwen3-embedding-8b.
-  Not measured with the multi-message query text retrieval actually sends.
+  real chats checked (347 of 347; two extraction models), so its weight acts as
+  a near-constant until prompts/models differentiate ephemeral vs persistent
+  events.
+- **Relevance floor (`eventbase_min_similarity` & ChunkBase `score_threshold`):**
+  Defaults to `0.60` (calibrated for `google/gemini-embedding-2`). Simple View
+  presets (`core/presets.js`) auto-calibrate per embedding model (`0.60` Gemini
+  2, `0.45` Qwen3, `0` unknown/local). On Qdrant, `minSimilarity` is enforced
+  on both dense and sparse prefetch legs via Similharity `3.3.5+` (EventBase
+  rerank) and `3.4.0+` (`/chunks/hybrid-query` for ChunkBase/WI/Reformat
+  Dedup); older plugins ignore it gracefully. Single-sentence calibration was
+  measured on real chats; multi-message query calibration has not yet been
+  re-measured.
+- **Shared per-turn embedding (`embedQueryOnce`, `core/core-vector-api.js`):**
+  Calls Similharity `/get-embedding` once per turn (accepts both `vector` and
+  legacy `embedding` response fields; memoizes `404/405/501` fallback) and
+  reuses the dense vector across EventBase, ChunkBase, World Info, and Agent
+  Mode `lore_queries`.
+- **EventBase Auto-Sync & Last-N (`core/eventbase-autosync.js`,
+  `core/eventbase-last-n-injection.js`):** Auto-Sync window
+  (`eventbase_autosync_window_turns`) is independent of backfill window sliders
+  (which live in `ui/content-vectorizer.js`). Default injection format is
+  `'compact'` (chronological).
+- **Gated Cross-Pipeline Agent Mode (`core/agentic-retrieval.js`,
+  `core/prompts-i18n.js`):** `shouldInvokePlanner` skips the planner LLM on
+  short routine turns (`<25` chars, no EN/CJK recall cue, `≥3` pre-search hits;
+  logs `mode=GATED_SKIP`). When invoked, the planner can return `queries: []`
+  and/or `0–2` `lore_queries` fanned out in parallel to active ChunkBase
+  collections.
 - **EventBase duplicate suppression compares wording**
   (`DUPLICATE_TEXT_SIMILARITY` = 0.4 word Jaccard). Calibrated on English
   events only; the CJK path (character pairs) is unit-tested, not measured.
@@ -115,10 +125,12 @@ Two rules still apply:
   `json_schema`; ST does not forward a raw `response_format` to OpenRouter, so
   `agentic-retrieval.js`'s `response_format: json_object` is currently dropped
   (harmless — its parser accepts plain JSON).
-- **Similharity plugin (separate branch) `queryCollection`** uses
-  `POST /points/search`, which Qdrant 1.19 dropped from its OpenAPI spec. It
-  still works on 1.19 but is slated for removal; the other read paths already
-  use `/points/query`.
+- **Similharity plugin (`Similharity-Plugin` branch, `v3.4.0`):**
+  - Now **zero-install** (no `npm install` required; built-in `sanitize` and
+    `joinUrlPath`, lazy-loaded `vectra` from SillyTavern's `node_modules`).
+  - `queryCollection` still uses `POST /points/search`, which Qdrant 1.19
+    dropped from its OpenAPI spec (still works on 1.19, slated for removal;
+    other read paths already use `/points/query`).
 
 Corrections to the original audit: the purge in `collection-loader.js` already
 receives plugin backend names (no remap needed); the `String()` coercions in
