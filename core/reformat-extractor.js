@@ -57,6 +57,12 @@ import {
     validateReformatExtension,
     buildReformatMessages,
     buildLedgerText,
+    buildDocumentSkeleton,
+    buildEntryPlanMessages,
+    validateEntryPlan,
+    formatEntryPlanForPrompt,
+    buildConsolidationMessages,
+    validateConsolidatedEntry,
     buildLinkingPrompt,
     computeBatchCoverage,
     computeNameVerification,
@@ -72,8 +78,12 @@ import { log } from './log.js';
 const DEFAULT_MAX_TOKENS = 16000;
 const DEFAULT_TEMPERATURE = 0.2;
 const DEFAULT_TIMEOUT_MS = 90000;
-const DEFAULT_BATCH_CHARS = 6000;
-// Parallel calls for the linking pass (extraction runs one batch at a time).
+const DEFAULT_BATCH_CHARS = 10000;
+// Pass 0 (entry planning) skips tiny snippets where an extra round-trip adds latency for no benefit.
+const PLAN_MIN_DOC_CHARS = 1500;
+const PLAN_MAX_OUTPUT_TOKENS = 4000;
+const POLISH_MAX_OUTPUT_TOKENS = 6000;
+// Parallel calls for polish/linking passes (extraction runs one batch at a time).
 const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_NAME_FUZZY_THRESHOLD = 0.8;
 const DEFAULT_COVERAGE_THRESHOLD = 0.5;
@@ -430,6 +440,44 @@ function _parseReformatArray(raw, batchIndex = -1, keyFields = ['entry_type', 'n
     return { items: chosen, clean };
 }
 
+/**
+ * Parses a JSON object (or array) reply from Pass 0 planning or the selective
+ * polish pass, tolerating markdown fences and surrounding prose.
+ * @param {string} raw
+ * @returns {unknown}
+ */
+function _parseJsonObject(raw) {
+    let text = String(raw || '').trim();
+    if (text.startsWith('```')) {
+        text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    }
+    if (!text) return null;
+    try {
+        return JSON.parse(text);
+    } catch {
+        // Fall back to outermost balanced object/array slice.
+    }
+    const firstBrace = text.indexOf('{');
+    const lastBrace = text.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+        try {
+            return JSON.parse(text.slice(firstBrace, lastBrace + 1));
+        } catch {
+            // Try array slice below.
+        }
+    }
+    const firstBracket = text.indexOf('[');
+    const lastBracket = text.lastIndexOf(']');
+    if (firstBracket !== -1 && lastBracket > firstBracket) {
+        try {
+            return JSON.parse(text.slice(firstBracket, lastBracket + 1));
+        } catch {
+            return null;
+        }
+    }
+    return null;
+}
+
 // ---------------------------------------------------------------------------
 // Batching
 // ---------------------------------------------------------------------------
@@ -442,7 +490,7 @@ const HEADER_LINE = /^(#{1,6})\s+(.+)$/;
  * skip such sections, but small models often keep them, so they are removed
  * before extraction and listed in the run's warnings.
  */
-const AUTHOR_NOTE_HEADINGS = /^(?:settings|canon log|open questions|change ?log|to-?do(?: list)?|author'?s? notes?)$/i;
+const AUTHOR_NOTE_HEADINGS = /^(?:settings|canon log|intentional contradictions|open questions|change ?log|to-?do(?: list)?|author'?s? notes?)$/i;
 
 /** First non-empty line of a section. */
 function _firstLine(text) {
@@ -636,7 +684,7 @@ function _applyReply(reply, batch, { ledger, settings, batchIndex, batchLabel })
             if (target) {
                 // The target's name was grounded when it was created.
                 // Extensions append chronologically after the existing body rather than flipping order on length.
-                _absorbRecord(target, { ...extension, hidden: target.hidden, ...grounding(extension), _nameGrounded: true }, { preserveOrder: true });
+                _absorbRecord(target, { ...extension, hidden: target.hidden, ...grounding(extension), _nameGrounded: true, _sourceBatches: [batchIndex] }, { preserveOrder: true });
                 extended++;
                 return;
             }
@@ -652,7 +700,7 @@ function _applyReply(reply, batch, { ledger, settings, batchIndex, batchLabel })
         if (errors.length > 0) {
             log.warn(`[Auto-Reformat] ${batchLabel}, item ${j}: coercion warnings — ${errors.join('; ')}`);
         }
-        const record = { ...chunk, ...grounding(chunk) };
+        const record = { ...chunk, ...grounding(chunk), _sourceBatches: [batchIndex] };
 
         // A "new" entry under a name or alias that already has one is an extension in disguise.
         // Match primary name across any entry_type, or match name/alias within the same entry_type
@@ -675,6 +723,15 @@ function _applyReply(reply, batch, { ledger, settings, batchIndex, batchLabel })
     });
 
     return { added, extended, clean, itemCount: items.length };
+}
+
+/** Shallow-clones a ledger entry (including _sourceBatches) for safe trial/checkpoint snapshots. */
+function _cloneLedgerEntry(entry) {
+    const copy = { ...entry };
+    if (Array.isArray(entry?._sourceBatches)) {
+        copy._sourceBatches = [...entry._sourceBatches];
+    }
+    return copy;
 }
 
 /**
@@ -700,9 +757,10 @@ async function _processBatches(batches, settings, warnings, contentType, {
     onlyBatchIndices = null,
     onBatchCheckpoint = null,
     keepPartialOnAbort = false,
+    entryPlanText = '',
 } = {}) {
     const ledger = Array.isArray(resumeCheckpoint?.ledger)
-        ? resumeCheckpoint.ledger.map(e => ({ ...e }))
+        ? resumeCheckpoint.ledger.map(_cloneLedgerEntry)
         : [];
     const failedSet = new Set(Array.isArray(resumeCheckpoint?.failedBatchIndices) ? resumeCheckpoint.failedBatchIndices : []);
     if (Array.isArray(resumeCheckpoint?.warnings) && resumeCheckpoint.warnings.length > 0 && warnings.length === 0) {
@@ -742,6 +800,7 @@ async function _processBatches(batches, settings, warnings, contentType, {
             headingPath: batch.headingPath,
             contentType,
             batchContext: batch.continuation ? { sectionTitle: batch.continuation.sectionTitle } : null,
+            entryPlanText,
             ledgerText: buildLedgerText(ledger, batch.text, { alwaysFull: sectionEntries, detail: ledgerDetail }),
             ledgerDetail,
         });
@@ -757,14 +816,14 @@ async function _processBatches(batches, settings, warnings, contentType, {
         try {
             let { reply, finishReason } = await callOnce();
             // Apply to a copy first, so a malformed reply can be replaced by a retry.
-            let trial = ledger.map(e => ({ ...e }));
+            let trial = ledger.map(_cloneLedgerEntry);
             let outcome = _applyReply(reply, batch, { ledger: trial, settings, batchIndex: i, batchLabel });
 
             if (!outcome.clean && finishReason !== 'length') {
                 log.warn(`[Auto-Reformat] ${batchLabel}: reply was not valid JSON (${outcome.itemCount} entries salvaged) — asking again`);
                 try {
                     const second = await callOnce();
-                    const retryTrial = ledger.map(e => ({ ...e }));
+                    const retryTrial = ledger.map(_cloneLedgerEntry);
                     const retryOutcome = _applyReply(second.reply, batch, { ledger: retryTrial, settings, batchIndex: i, batchLabel });
                     if (retryOutcome.clean || retryOutcome.itemCount > outcome.itemCount) {
                         ({ reply, finishReason } = second);
@@ -813,9 +872,10 @@ async function _processBatches(batches, settings, warnings, contentType, {
                 await onBatchCheckpoint({
                     totalBatches: batches.length,
                     nextBatchIndex: onlySet ? batches.length : i + 1,
-                    ledger: ledger.map(e => ({ ...e })),
+                    ledger: ledger.map(_cloneLedgerEntry),
                     failedBatchIndices: [...failedSet].sort((a, b) => a - b),
                     warnings: [...warnings],
+                    ...(entryPlanText ? { entryPlanText } : {}),
                     updatedAt: Date.now(),
                 });
             } catch (cpErr) {
@@ -1072,6 +1132,14 @@ function _absorbRecord(existing, record, { preserveOrder = false } = {}) {
     existing._nameGrounded = Boolean(existing._nameGrounded) || Boolean(record._nameGrounded);
     existing._ungroundedAliases = _unionStrings(existing._ungroundedAliases || [], record._ungroundedAliases || []);
     existing._ungroundedKeywords = _unionStrings(existing._ungroundedKeywords || [], record._ungroundedKeywords || []);
+
+    if (Array.isArray(existing._sourceBatches) || Array.isArray(record._sourceBatches)) {
+        const mergedBatches = new Set([
+            ...(Array.isArray(existing._sourceBatches) ? existing._sourceBatches : []),
+            ...(Array.isArray(record._sourceBatches) ? record._sourceBatches : []),
+        ]);
+        existing._sourceBatches = [...mergedBatches].sort((a, b) => a - b);
+    }
 }
 
 /**
@@ -1348,24 +1416,156 @@ async function _runWholeDocument({ batch, settings, warnings, contentType, onPro
 }
 
 // ---------------------------------------------------------------------------
+// Pass 0: Canonical entry plan & Selective multi-batch polish pass
+// ---------------------------------------------------------------------------
+
+/**
+ * Pass 0 (enabled by default for batched documents >= PLAN_MIN_DOC_CHARS):
+ * sends a compact document skeleton to the LLM in one lightweight call to
+ * establish the canonical list of rich lorebook entries and skip meta/baseline
+ * sections before Batch 0 starts.
+ *
+ * Non-fatal on parse/transient failures: returns '' so extraction proceeds
+ * cleanly without blocking the run. Rethrows ReformatFatalError and AbortError.
+ *
+ * @returns {Promise<string>} Formatted entry plan text, or '' if skipped/failed
+ */
+async function _runEntryPlanPass({
+    batches,
+    sourceName,
+    contentType,
+    settings,
+    warnings,
+    abortSignal = null,
+    callOptions = {},
+    onProgress = null,
+}) {
+    const fullCleanText = batches.map(b => b.text).join('\n\n');
+    const skeleton = buildDocumentSkeleton(fullCleanText);
+    if (!skeleton) return '';
+
+    const planCallOptions = {
+        ...callOptions,
+        maxTokens: callOptions.maxTokens || PLAN_MAX_OUTPUT_TOKENS,
+        abortSignal,
+    };
+
+    onProgress?.(0, 1, 'plan');
+    try {
+        const prompt = buildEntryPlanMessages(skeleton, { sourceName, contentType });
+        const { reply } = await _callProviderWithRetry(prompt, settings, -1, planCallOptions);
+        const parsed = _parseJsonObject(reply);
+        const validated = validateEntryPlan(parsed);
+        onProgress?.(1, 1, 'plan');
+        if (!validated.ok) {
+            log.warn('[Auto-Reformat] Entry planning pass returned no valid entries — continuing without a plan');
+            return '';
+        }
+        const planText = formatEntryPlanForPrompt(validated);
+        log.lifecycle(`[Auto-Reformat] Entry plan ready: ${validated.entries.length} planned entries, ${validated.skip.length} skip note(s)`);
+        return planText;
+    } catch (err) {
+        if (err instanceof ReformatFatalError || err?.name === 'AbortError') throw err;
+        log.warn('[Auto-Reformat] Entry planning pass failed (non-fatal):', err?.message || err);
+        warnings.push(`Entry planning pass skipped (${err?.message || err}) — continued with standard extraction.`);
+        return '';
+    }
+}
+
+/**
+ * Selective post-extraction polish pass (enabled by default for batched runs):
+ * rewrites ONLY entries that accumulated content across 2+ batches into
+ * cohesive lorebook prose, deduplicating restatements and smoothing paragraph
+ * flow while enforcing verbatim-quote and anti-truncation guardrails.
+ *
+ * Entries written cleanly in a single batch are untouched (0 extra calls).
+ *
+ * @returns {Promise<{polished: number, skipped: number}>}
+ */
+async function _runConsolidationPass({
+    records,
+    settings,
+    warnings,
+    concurrency,
+    abortSignal = null,
+    callOptions = {},
+    onProgress = null,
+}) {
+    const candidates = records.filter(r => Array.isArray(r._sourceBatches) && r._sourceBatches.length >= 2);
+    if (candidates.length === 0) {
+        return { polished: 0, skipped: 0 };
+    }
+
+    const polishCallOptions = {
+        ...callOptions,
+        maxTokens: callOptions.maxTokens || POLISH_MAX_OUTPUT_TOKENS,
+        abortSignal,
+    };
+
+    let done = 0;
+    let polished = 0;
+    let skipped = 0;
+
+    const tasks = candidates.map((entry, idx) => async () => {
+        if (abortSignal?.aborted) {
+            const err = new Error('Auto-Reformat stopped by user');
+            err.name = 'AbortError';
+            throw err;
+        }
+        try {
+            const prompt = buildConsolidationMessages(entry);
+            const { reply } = await _callProviderWithRetry(prompt, settings, idx, polishCallOptions);
+            const parsed = _parseJsonObject(reply);
+            const result = validateConsolidatedEntry(parsed, entry);
+            if (result.ok) {
+                entry.body = result.body;
+                // Strip any self-referencing relationship after polish
+                const own = new Set(_entityKeys(entry));
+                entry.relationships = (result.relationships || []).filter(
+                    rel => !_nameKeys(_relationshipTarget(rel)).some(k => own.has(k)),
+                );
+                polished++;
+            } else {
+                skipped++;
+                log.verbose(`[Auto-Reformat] Polish skipped for "${entry.name}" (${result.reason}) — kept assembled body`);
+            }
+        } catch (err) {
+            if (err instanceof ReformatFatalError || err?.name === 'AbortError') throw err;
+            skipped++;
+            log.warn(`[Auto-Reformat] Polish failed for "${entry.name}" (non-fatal):`, err?.message || err);
+        }
+        done++;
+        onProgress?.(done, candidates.length, 'polish');
+    });
+
+    await AsyncUtils.parallel(tasks, concurrency);
+    log.lifecycle(`[Auto-Reformat] Selective polish pass: ${polished}/${candidates.length} multi-batch entries polished, ${skipped} kept as-is`);
+    if (skipped > 0 && polished === 0) {
+        warnings.push(`Entry polish pass could not refine ${skipped} multi-batch entry(ies); kept their assembled bodies.`);
+    }
+    return { polished, skipped };
+}
+
+// ---------------------------------------------------------------------------
 // Main entry point
 // ---------------------------------------------------------------------------
 
 /**
- * Restructures source text into entries.
+ * Restructures source text into rich, self-contained lorebook entries.
  *
- * Header-aligned batches are processed in order against a shared ledger of
- * the entries written so far. Whole-document mode
- * (settings.reformat_single_pass, off by default) sends the document in one
- * call and tries it twice; when both fail, or the document can't fit the
- * model, it falls back to the batches.
+ * Header-aligned batches are processed in order against an optional Pass 0
+ * canonical entry plan and a shared ledger of entries written so far, followed
+ * by a selective polish pass on entries assembled across 2+ batches.
+ * Whole-document mode (settings.reformat_single_pass, off by default) sends
+ * the document in one call and tries it twice; when both fail, or the document
+ * can't fit the model, it falls back to the batched path.
  *
  * @param {object} params
  * @param {string} params.text - Full prepared source text
  * @param {string} params.contentType - 'document' | 'url' | 'wiki' | 'youtube'
  * @param {object} params.settings - VectFox settings
  * @param {string} [params.sourceName] - Shown to the model as the root of each batch's heading path
- * @param {(processed: number, total: number, phase?: 'whole'|'extract'|'link') => void} [params.onProgress]
+ * @param {(processed: number, total: number, phase?: 'plan'|'whole'|'extract'|'polish'|'link') => void} [params.onProgress]
  * @param {AbortSignal} [params.abortSignal]
  * @returns {Promise<{chunks: object[], warnings: string[], batchesProcessed: number, batchesFailed: number, totalBatches: number, mode: 'whole'|'batched'}>}
  */
@@ -1388,6 +1588,8 @@ export async function reformatDocument({
     const warnings = [];
     const concurrency = Math.max(1, Math.min(8, settings.reformat_concurrency || DEFAULT_CONCURRENCY));
     const linkingEnabled = Boolean(settings.reformat_enable_linking_pass);
+    const planningEnabled = settings.reformat_enable_planning_pass !== false && !String(settings.reformat_custom_prompt || '').trim();
+    const polishEnabled = settings.reformat_enable_polish_pass !== false;
 
     let rawChunks = null;
     let mode = 'batched';
@@ -1425,7 +1627,27 @@ export async function reformatDocument({
         }
 
         batchCallOptions = _batchCallOptions(settings, _resolveReasoningEffort(settings) ? await _getModelLimits(settings) : null);
-        log.lifecycle(`[Auto-Reformat] Starting: ${contentType}, ${batches.length} batch(es), one after another${resumeCheckpoint ? ` (resuming from batch ${resumeCheckpoint.nextBatchIndex || 0})` : ''}${linkingEnabled ? ', linking pass enabled' : ''}`);
+
+        // Pass 0: lightweight canonical entry plan (persisted in checkpoints so resume skips it)
+        let entryPlanText = typeof resumeCheckpoint?.entryPlanText === 'string' ? resumeCheckpoint.entryPlanText : '';
+        const totalBatchChars = batches.reduce((sum, b) => sum + b.text.length, 0);
+        const minPlanChars = typeof settings.reformat_plan_min_chars === 'number'
+            ? Math.max(0, settings.reformat_plan_min_chars)
+            : PLAN_MIN_DOC_CHARS;
+        if (!entryPlanText && planningEnabled && !resumeCheckpoint && !onlyBatchIndices && totalBatchChars >= minPlanChars) {
+            entryPlanText = await _runEntryPlanPass({
+                batches,
+                sourceName,
+                contentType,
+                settings,
+                warnings,
+                abortSignal,
+                callOptions: batchCallOptions,
+                onProgress,
+            });
+        }
+
+        log.lifecycle(`[Auto-Reformat] Starting: ${contentType}, ${batches.length} batch(es), one after another${resumeCheckpoint ? ` (resuming from batch ${resumeCheckpoint.nextBatchIndex || 0})` : ''}${entryPlanText ? ', planned' : ''}${linkingEnabled ? ', linking pass enabled' : ''}`);
 
         const outcome = await _processBatches(batches, settings, warnings, contentType, {
             callOptions: batchCallOptions,
@@ -1434,6 +1656,7 @@ export async function reformatDocument({
             onlyBatchIndices,
             onBatchCheckpoint,
             keepPartialOnAbort,
+            entryPlanText,
             onBatchDone: done => {
                 batchesProcessed = done;
                 onProgress?.(done, batches.length, 'extract');
@@ -1457,6 +1680,33 @@ export async function reformatDocument({
     }
     linkSubEntriesToParents(chunks);
 
+    // Selective polish pass: only refines entries assembled across 2+ batches.
+    if (polishEnabled && mode === 'batched' && !aborted && chunks.length > 0) {
+        try {
+            await _runConsolidationPass({
+                records: chunks,
+                settings,
+                warnings,
+                concurrency,
+                abortSignal,
+                callOptions: batchCallOptions,
+                onProgress,
+            });
+        } catch (err) {
+            if (err?.name === 'AbortError' && keepPartialOnAbort) {
+                aborted = true;
+                warnings.push('Entry polish pass stopped by user — kept all extracted entries.');
+            } else {
+                throw err;
+            }
+        }
+    }
+
+    // Strip internal batch provenance before returning chunks.
+    for (const chunk of chunks) {
+        delete chunk._sourceBatches;
+    }
+
     // The linking pass connects entries that separate batches couldn't see
     // together; a whole-document call already saw everything. Skip if aborted early.
     if (linkingEnabled && mode === 'batched' && !aborted && chunks.length > 0) {
@@ -1476,7 +1726,7 @@ export async function reformatDocument({
         });
     }
 
-    // Coverage check: which paragraphs' distinctive facts are in no entry?
+    // Coverage check: which paragraphs' concrete facts are in no entry?
     // Reported for the user to review; it makes no LLM call. Skip if aborted early.
     if (settings.reformat_enable_repair_pass !== false && !aborted && chunks.length > 0) {
         const threshold = settings.reformat_coverage_threshold ?? DEFAULT_COVERAGE_THRESHOLD;

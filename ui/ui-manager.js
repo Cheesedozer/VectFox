@@ -843,10 +843,10 @@ export function renderSettings(containerId, settings, callbacks) {
                             </div>
 
                             <label for="VectFox_reformat_batch_chars">
-                                <small>Batch Size: <span id="VectFox_reformat_batch_chars_val">6000</span> chars</small>
+                                <small>Batch Size: <span id="VectFox_reformat_batch_chars_val">10000</span> chars</small>
                             </label>
-                            <input type="range" id="VectFox_reformat_batch_chars" class="vectfox-slider" min="2000" max="12000" step="500" />
-                            <small class="VectFox_hint">Target input size per LLM call. Long documents are split into batches at header boundaries and processed one after another; each batch is shown the entries already written, so it adds to them instead of writing duplicates. Lower this if a section is so dense the model truncates its output.</small>
+                            <input type="range" id="VectFox_reformat_batch_chars" class="vectfox-slider" min="2000" max="16000" step="500" />
+                            <small class="VectFox_hint">Target input size per LLM call. Long documents are split into batches at header boundaries and processed one after another; each batch is shown the entry plan and earlier entries, so it adds to them instead of writing duplicates. Lower this if a section is so dense the model truncates its output.</small>
 
                             <div style="margin-top:10px;">
                                 <label for="VectFox_reformat_ledger_detail"><small>Earlier Entries Shown to Each Batch</small></label>
@@ -861,13 +861,13 @@ export function renderSettings(containerId, settings, callbacks) {
                                 <small>Max Output Tokens: <span id="VectFox_reformat_max_output_tokens_val">16000</span></small>
                             </label>
                             <input type="range" id="VectFox_reformat_max_output_tokens" class="vectfox-slider" min="2000" max="32000" step="1000" />
-                            <small class="VectFox_hint">max_tokens sent to the LLM per call. If a batch's response gets cut off (finish_reason "length" — shown as a warning after the run), raise this before lowering Batch Size. Full-fidelity bodies with hierarchy sub-entries need more headroom than a compressed summary would.</small>
+                            <small class="VectFox_hint">max_tokens sent to the LLM per call. If a batch's response gets cut off (finish_reason "length" — shown as a warning after the run), raise this before lowering Batch Size.</small>
 
                             <label for="VectFox_reformat_max_body_chars" style="margin-top:10px; display:block;">
-                                <small>Max Entry Size: <span id="VectFox_reformat_max_body_chars_val">2000</span> chars</small>
+                                <small>Max Entry Size: <span id="VectFox_reformat_max_body_chars_val">3500</span> chars</small>
                             </label>
-                            <input type="range" id="VectFox_reformat_max_body_chars" class="vectfox-slider" min="500" max="5000" step="250" />
-                            <small class="VectFox_hint">Entries longer than this are stored in parts, so every part of a long entry can be found by search. When any part is retrieved, the whole entry is put back together and injected once.</small>
+                            <input type="range" id="VectFox_reformat_max_body_chars" class="vectfox-slider" min="500" max="6000" step="250" />
+                            <small class="VectFox_hint">Entries longer than this are stored in parts, so every part of a long entry can be found by search. When any part is retrieved, the whole entry is put back together and injected once. 3500 chars keeps most rich character/topic entries intact as one vector.</small>
 
                             <label for="VectFox_reformat_name_fuzzy_threshold" style="margin-top:10px; display:block;">
                                 <small>Hallucination Guard Sensitivity: <span id="VectFox_reformat_name_fuzzy_threshold_val">0.8</span></small>
@@ -876,22 +876,32 @@ export function renderSettings(containerId, settings, callbacks) {
                             <small class="VectFox_hint">Minimum name-match confidence before the review screen flags an entry as possibly invented by the model. Higher = stricter (more flags, some false positives on close paraphrases).</small>
 
                             <label for="VectFox_reformat_concurrency" style="margin-top:10px; display:block;">
-                                <small>Parallel Linking Calls: <span id="VectFox_reformat_concurrency_val">2</span></small>
+                                <small>Parallel Polish / Linking Calls: <span id="VectFox_reformat_concurrency_val">2</span></small>
                             </label>
                             <input type="range" id="VectFox_reformat_concurrency" class="vectfox-slider" min="1" max="6" step="1" />
-                            <small class="VectFox_hint">How many LLM calls the Relationship Linking Pass runs at once. Entry extraction always runs one batch at a time, because each batch builds on the entries written before it.</small>
+                            <small class="VectFox_hint">How many LLM calls the Polish and Relationship Linking passes run at once. Entry extraction always runs one batch at a time, because each batch builds on the entries written before it.</small>
 
                             <label for="VectFox_reformat_timeout_ms" style="margin-top:10px; display:block;">
                                 <small>Timeout (ms)</small>
                             </label>
                             <input id="VectFox_reformat_timeout_ms" type="number" class="vectfox-input" min="10000" step="1000" style="width:140px;" />
 
-                            <label class="checkbox_label" style="margin-top:10px;" title="After extraction, checks that each paragraph's distinctive facts (figures, quoted terms, named laws) appear somewhere in the entries, and lists the paragraphs that look under-covered as warnings on the review screen. It makes no extra LLM calls and changes no entries.">
+                            <label class="checkbox_label" style="margin-top:10px;" title="Makes one lightweight pass over a compact document outline before extraction starts, deciding the canonical list of rich lore entries and skipping meta/global-baseline sections so early overview batches route facts into their real homes.">
+                                <input type="checkbox" id="VectFox_reformat_enable_planning_pass" />
+                                <small>Entry Planning Pass (recommended)</small>
+                            </label>
+
+                            <label class="checkbox_label" style="margin-top:6px;" title="After extraction, polishes ONLY entries that gathered facts across 2 or more batches into smooth, deduplicated lore prose while preserving all concrete facts and verbatim quotations. Single-batch entries are untouched.">
+                                <input type="checkbox" id="VectFox_reformat_enable_polish_pass" />
+                                <small>Multi-Batch Entry Polish Pass (recommended)</small>
+                            </label>
+
+                            <label class="checkbox_label" style="margin-top:6px;" title="After extraction, checks that each paragraph's concrete facts (figures, quoted terms, proper-noun phrases) appear somewhere in the entries, and lists the paragraphs that look under-covered as warnings on the review screen. It makes no extra LLM calls and changes no entries.">
                                 <input type="checkbox" id="VectFox_reformat_enable_repair_pass" />
                                 <small>Coverage Check (recommended)</small>
                             </label>
 
-                            <label class="checkbox_label" style="margin-top:10px;" title="Runs a second LLM pass over the document that cross-references every extracted entry against every section, backfilling relationships the extraction missed. Doubles the number of LLM calls per document.">
+                            <label class="checkbox_label" style="margin-top:6px;" title="Runs a second LLM pass over the document that cross-references every extracted entry against every section, backfilling relationships the extraction missed. Doubles the number of LLM calls per document.">
                                 <input type="checkbox" id="VectFox_reformat_enable_linking_pass" />
                                 <small>Relationship Linking Pass (2x LLM calls)</small>
                             </label>
@@ -2745,9 +2755,9 @@ function bindSettingsEvents(settings, callbacks) {
             saveSettingsDebounced();
         });
     };
-    bindReformatSlider('#VectFox_reformat_batch_chars', '#VectFox_reformat_batch_chars_val', 'reformat_batch_chars', 6000);
+    bindReformatSlider('#VectFox_reformat_batch_chars', '#VectFox_reformat_batch_chars_val', 'reformat_batch_chars', 10000);
     bindReformatSlider('#VectFox_reformat_max_output_tokens', '#VectFox_reformat_max_output_tokens_val', 'reformat_max_output_tokens', 16000);
-    bindReformatSlider('#VectFox_reformat_max_body_chars', '#VectFox_reformat_max_body_chars_val', 'reformat_max_body_chars', 2000);
+    bindReformatSlider('#VectFox_reformat_max_body_chars', '#VectFox_reformat_max_body_chars_val', 'reformat_max_body_chars', 3500);
     bindReformatSlider('#VectFox_reformat_name_fuzzy_threshold', '#VectFox_reformat_name_fuzzy_threshold_val', 'reformat_name_fuzzy_threshold', 0.8);
     bindReformatSlider('#VectFox_reformat_concurrency', '#VectFox_reformat_concurrency_val', 'reformat_concurrency', 2);
 
@@ -2792,6 +2802,22 @@ function bindSettingsEvents(settings, callbacks) {
             const v = parseInt(String($(this).val()), 10);
             settings.reformat_single_pass_timeout_ms = Math.max(60000, v || 600000);
             $(this).val(settings.reformat_single_pass_timeout_ms);
+            Object.assign(extension_settings.vectfox, settings);
+            saveSettingsDebounced();
+        });
+
+    $('#VectFox_reformat_enable_planning_pass')
+        .prop('checked', settings.reformat_enable_planning_pass !== false)
+        .on('change', function() {
+            settings.reformat_enable_planning_pass = $(this).prop('checked');
+            Object.assign(extension_settings.vectfox, settings);
+            saveSettingsDebounced();
+        });
+
+    $('#VectFox_reformat_enable_polish_pass')
+        .prop('checked', settings.reformat_enable_polish_pass !== false)
+        .on('change', function() {
+            settings.reformat_enable_polish_pass = $(this).prop('checked');
             Object.assign(extension_settings.vectfox, settings);
             saveSettingsDebounced();
         });

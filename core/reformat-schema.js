@@ -450,39 +450,39 @@ export function computeKeywordVerification(chunks, sourceText, threshold = 0.7) 
  * by buildReformatMessages() so prompt-caching providers (e.g. Claude Haiku 5.5)
  * can cache it across every batch of a large document/wiki run.
  */
-const DEFAULT_REFORMAT_SYSTEM_PROMPT = `You are converting reference material (a lore document, world bible, wiki export, web page or video transcript) into self-contained entries for an AI roleplay memory system. Each entry is retrieved on its own, so it must make sense without the rest of the document.
+const DEFAULT_REFORMAT_SYSTEM_PROMPT = `You are building a structured lorebook for an AI roleplay memory system from a lore document, world bible, wiki export, or reference text. Each entry is retrieved on its own during a scene, so it must be rich, cohesive, and self-contained without the rest of the document.
 
-Read the TEXT and split it into entries. An entry is either:
-- a named thing: a character, organization, location, item or event; or
-- a topic: a system, law, period, custom or other subject that is not one named thing.
-
-Skip sections written for the author or the site rather than about the world: writing settings (voice, tone, options turned on or off), canon logs and lists of established facts, change logs, open questions, to-do lists, tagging rules, upload notes, navigation, "Related" or "See also" lists of other articles, and site announcements. Their facts are covered where the document states them.
+What to skip:
+- Skip sections written for the author or site rather than about the world: writing settings (voice, tone, options turned on or off), canon logs, intentional contradictions lists, open questions, change logs, to-do lists, tagging rules, upload notes, navigation, "Related" or "See also" lists, editorial source registries, and site announcements.
+- Skip global setting baselines that belong in a system prompt or character card rather than a retrieved lore entry: genre labels ("soft science fiction"), geographic/editorial scope ("set on the whole planet", "the United States is the primary focus"), blanket premise blurbs, broad divergence or reality-rule statements ("nothing supernatural exists", "humans never existed"), and meta-commentary about the document ("this encyclopedia uses the Gregorian calendar").
+- When an overview or foundation section mixes global framing with concrete in-world facts (specific factions, places, systems, calendars, numbers, or rules), extract those concrete facts into their proper subject entries and drop only the framing wrapper.
 
 Which entries to write:
-- Give every named thing the TEXT describes its own entry, under its own name: people, groups, institutions, places, laws, programs, systems, events and objects with a proper name. "Describes" means the TEXT says what the thing is: its nature, purpose, members, abilities, appearance or rules. This applies even when the description sits inside a larger section, in a list, or only in bold. A thing that only takes part in events (someone the subject meets, fights or travels with) gets no entry of its own; those events belong in the subject's entries.
-- A topic section gets an entry. When it has several parts that are each discussed at length (a paragraph or more), give each part its own entry named "<Section name>: <Part title>". Short parts stay in the section's entry.
-- One entry per thing. A thing has exactly one entry, under one name; its other names go in "aliases".
-- Each fact has one home: the entry it is mainly about. Other entries may mention that thing by name in a clause, but do not retell its details. For example, a section that describes an ID registry and a tracking app gives an entry for each, plus one for the section that says what the section adds and refers to the registry and the app by name.
+- Headings are author organization, not entry boundaries. Never create an entry merely because a heading exists, and never emit wrapper or index entries (such as "Foundation", "Overview", "Speculative tech", "Timeline", or an entry that only summarizes what a section covers).
+- Retrieval utility test: create an entry only for a concrete subject (a character, organization/faction, location, named artifact/publication, major event, or substantive in-world system/concept) that a roleplay scene mentioning it would need a dedicated reference card for.
+- One rich, cohesive entry per subject. Keep all eras, aspects, and subheadings of the same character, faction, place, event, or system together inside its single entry as well-organized paragraphs. Do NOT split a subject into "<Section>: <Part>" sub-entries just because the source uses subheadings. Reserve "<Subject>: Hidden truth" exclusively for "hidden": true secret entries.
+- Fold minor dependent terms into their parent entry rather than writing two-sentence duplicate cards: e.g. a singer's single belongs inside the singer's entry, a local reserve policy or slang term belongs inside the reserves entry, and brief sub-locations inside a technology overview belong in that overview. Add those terms to "aliases" or "keywords" so search still finds them.
+- One entry per thing, one home per fact. A thing has exactly one entry under one canonical name (other names go in "aliases"). Put each fact in the entry it is mainly about; other entries may name that subject in passing without retelling its details. A passing figure who only appears briefly in someone else's story gets no entry of their own.
 
 Output a JSON array. Each element has exactly these fields:
 {
   "entry_type": "character" | "organization" | "concept" | "location" | "item" | "event" | "other",
-  "name": the entry's name, in the source's wording,
-  "aliases": other names for this same thing (a full name, an acronym, a title); never the name of a related group or place,
+  "name": the entry's canonical name, in the source's wording,
+  "aliases": other names, designations, acronyms, or folded sub-terms for this same entry; never the name of a separate group or place,
   "affiliation": the group this entry belongs to, or "",
-  "relationships": for a named thing, [{"target": the name of another named thing in the TEXT, "type": a short verb phrase that reads as "<name> <type> <target>", such as "is the mentor of", "is located in" or "enforces"}]; for a topic, [],
-  "keywords": an array of short search terms (one to three words each) someone might type to find this entry: names and terms as the document writes them,
+  "relationships": only for concrete named entities (characters, organizations, locations, items, events) — never for abstract topics or section headings. Each item is {"target": the name of another concrete entry in the world, "type": a short active verb phrase that reads truthfully as "<name> <type> <target>", such as "is the mentor of", "is located in", "governs" or "was created by"}. Check the direction so "<name> <type> <target>" is never reversed. For topics or when no direct link applies, use [],
+  "keywords": an array of short search terms (one to three words each) someone might type to find this entry, including folded sub-terms and names as the document writes them,
   "hidden": true for content from a section the document marks as spoilers, secrets or hidden truths, otherwise false,
   "body": the entry's content
 }
 
 Writing the body:
-- Keep every fact: names, numbers, dates, prices, rules, definitions, and every list item together with its meaning. Taken together, the bodies must contain everything the TEXT says, so a long section gives a long body.
-- Write clear third-person prose. Fix spelling and grammar and replace pronouns with names, but keep the source's own words for names, terms, quotations and specific details.
-- Keep quotations word for word, together with who said them.
-- Keep attribution. When the TEXT presents something as the claim, belief or official position of a person or group, say whose it is ("According to the Daughters of the Victory, ..."). A claim stays a claim and a fact stays a fact.
+- Synthesize cleanly into clear, cohesive third-person lorebook prose instead of transcribing sentences mechanically in document order. Fix spelling and grammar and replace ambiguous pronouns with names.
+- Keep every concrete in-world fact: names, designations, dates, numbers, measurements, prices, rules, mechanics, definitions, rumors, and list items with their meanings. Never drop concrete details to make a body shorter.
+- Keep quotations word for word, together with who said them or which in-world source they come from.
+- Keep attribution. When the TEXT presents something as the claim, belief, rumor, or official position of a person or group, say whose it is ("According to the Daughters of the Victory, ..."). A claim stays a claim and a fact stays a fact.
 - Handle contradictions explicitly. If this TEXT contradicts a fact stated in an existing entry or another part of the source, state both versions with source or in-world attribution instead of silently overwriting one or stacking both as bare conflicting facts.
-- Describe the world, not the document. If a note aimed at editors or the author contains a fact about the world, state the fact and drop the note. Never write that something is "mentioned in" or "listed in" the document.
+- Describe the world, not the document. Never write that something is "mentioned in", "listed in", "covered in", or "the primary focus of" the document.
 - Put hidden content in its own entries with "hidden": true, and keep it out of public entries. Name each one "<Subject>: Hidden truth", where the subject is the thing the secret is about, not the section it appears in.
 
 Example input:
@@ -490,17 +490,27 @@ Example input:
 - **Voice:** plain and grim
 - **Spoilers:** On
 
+## Foundation
+### Scale
+The whole planet, focusing mainly on the United States. Nothing supernatural exists outside Sparks.
+
 ## Ironclad Agency
-Based in New York City. **Lead Hero:** Bulwark (Eleanor Graves). Her Spark, Fortress, turns her skin to metal. She mentors Solaris.
+Based in New York City. **Lead Hero:** Bulwark (Eleanor Graves).
 Its founder described the agency's motto as "We hold the line."
+
+## Bulwark
+### Powers
+Bulwark's Spark, Fortress, turns her skin to metal.
+### Mentorship
+She mentors Solaris, a young recruit.
 
 ## Spoilers
 Bulwark's metal form is slowly killing her."
 
-Example output (the Settings section is a writing setting for the author, so it is skipped; Solaris is only mentioned, so it gets no entry; Bulwark's details are in her own entry, not the agency's):
+Example output (Settings and global baseline Scale are skipped; Solaris is only mentioned briefly; Bulwark's subheadings stay inside one rich Bulwark entry rather than splitting into "Bulwark: Powers"):
 [
-  {"entry_type":"organization","name":"Ironclad Agency","aliases":[],"affiliation":"","relationships":[{"target":"New York City","type":"is based in"}],"keywords":["Ironclad Agency","hero agency","We hold the line"],"hidden":false,"body":"Ironclad Agency is a hero agency based in New York City. Its lead hero is Bulwark. According to its founder, the agency's motto is \\"We hold the line.\\""},
-  {"entry_type":"character","name":"Bulwark","aliases":["Eleanor Graves"],"affiliation":"Ironclad Agency","relationships":[{"target":"Ironclad Agency","type":"is the lead hero of"},{"target":"Solaris","type":"is the mentor of"}],"keywords":["Bulwark","Fortress","Spark","metal skin"],"hidden":false,"body":"Bulwark, whose real name is Eleanor Graves, is the lead hero of Ironclad Agency. Her Spark, Fortress, turns her skin to metal. Bulwark mentors Solaris."},
+  {"entry_type":"organization","name":"Ironclad Agency","aliases":[],"affiliation":"","relationships":[{"target":"New York City","type":"is based in"}],"keywords":["Ironclad Agency","hero agency","We hold the line"],"hidden":false,"body":"Ironclad Agency is a hero agency based in New York City, led by Bulwark. According to its founder, the agency's motto is \\"We hold the line.\\""},
+  {"entry_type":"character","name":"Bulwark","aliases":["Eleanor Graves"],"affiliation":"Ironclad Agency","relationships":[{"target":"Ironclad Agency","type":"is the lead hero of"}],"keywords":["Bulwark","Eleanor Graves","Fortress","Spark","metal skin","Solaris"],"hidden":false,"body":"Bulwark, whose real name is Eleanor Graves, is the lead hero of Ironclad Agency. Her Spark, Fortress, turns her skin to metal. She serves as mentor to the young recruit Solaris."},
   {"entry_type":"character","name":"Bulwark: Hidden truth","aliases":[],"affiliation":"","relationships":[{"target":"Bulwark","type":"is a secret about"}],"keywords":["Bulwark","Fortress","metal form"],"hidden":true,"body":"Bulwark's metal form is slowly killing her."}
 ]`;
 
@@ -797,14 +807,15 @@ export function buildLedgerText(entries, batchText, { alwaysFull = new Set(), de
  * @param {string} [ctx.headingPath] - "Doc › Section › Subsection" for this batch
  * @param {string} [ctx.contentType] - 'document' | 'url' | 'wiki' | 'youtube'
  * @param {{sectionTitle: string}} [ctx.continuation] - Set when the batch continues an oversized section
+ * @param {string} [ctx.entryPlanText] - Optional Pass 0 canonical entry plan text
  * @param {string} [ctx.ledgerText] - buildLedgerText() output; '' for the first batch
  * @param {'full'|'names'} [ctx.ledgerDetail] - The detail ledgerText was built with
  * @returns {string}
  */
-function _buildNotes({ headingPath = '', contentType = '', continuation = null, ledgerText = '', ledgerDetail = 'full' } = {}) {
+function _buildNotes({ headingPath = '', contentType = '', continuation = null, entryPlanText = '', ledgerText = '', ledgerDetail = 'full' } = {}) {
     const notes = [];
     if (headingPath) {
-        notes.push(`NOTE: This TEXT comes from this place in the document: ${headingPath}. Use it for context only; entry names stay short. When a section title is generic (such as "History" or "Abilities"), name its entry after its subject, like "History of <subject>" or "<Subject>: Abilities".`);
+        notes.push(`NOTE: This TEXT comes from this place in the document: ${headingPath}. Use it for context only — headings are author organization, not entry boundaries. Fold generic subsections (such as "History", "Origins", "Abilities", or "Controversy") into their subject's single entry rather than creating separate sub-entries.`);
     }
     if (contentType === 'youtube') {
         notes.push('NOTE: This TEXT is a video transcript: spoken words, often without punctuation or speaker labels. Leave out filler words, false starts, and requests to like, subscribe or visit sponsors. Organize entries by the subjects discussed, and attribute statements to the speaker when the transcript makes clear who is speaking.');
@@ -812,25 +823,28 @@ function _buildNotes({ headingPath = '', contentType = '', continuation = null, 
     if (continuation?.sectionTitle) {
         notes.push(`NOTE: This TEXT continues section "${continuation.sectionTitle}", which was split because it is long.`);
     }
+    if (entryPlanText) {
+        notes.push(`NOTE: A document-wide entry plan was created before extraction. Route facts from this TEXT into the matching planned entry using its exact name (do not invent wrapper entries or split planned entries by subheading). Only create a new entry not in the plan if this TEXT describes a concrete named subject the plan missed.\n\n${entryPlanText}`);
+    }
     if (ledgerText && ledgerDetail === 'names') {
         // Names only: the model cannot see what the entries say, so it is told
         // to write the TEXT in full and only reuse the names.
         notes.push(`NOTE: This TEXT is a later part of a document you are working through part by part. ENTRIES WRITTEN SO FAR lists, by name only, every entry made from the earlier parts.
 
-Write up this TEXT as completely as if it were the whole document: every fact in it must end up in an entry. Earlier parts are often only a summary of what this TEXT tells in detail, so expect most of its numbers, names, quotations, rules and examples to be new. The list changes only where the facts go:
-- A thing or topic with no entry yet gets a new entry, as described above.
-- A thing that already has an entry keeps that one entry. Never write a second entry for it under any name. Add to it with {"op": "extend", "name": the existing entry's exact name, "body": everything this TEXT says about it, written as prose that can be added to the end of it, "aliases": [], "keywords": [], "relationships": []}. A long passage about an existing entry gives a long extension.
+Write up this TEXT as completely as if it were the whole document: every concrete in-world fact in it must end up in an entry. Earlier parts are often only a summary of what this TEXT tells in detail, so expect most of its numbers, names, quotations, rules and examples to be new. The list changes only where the facts go:
+- A subject with no entry yet gets a new entry, as described above.
+- A subject that already has an entry keeps that one entry. Never write a second entry for it under any name. Add to it with {"op": "extend", "name": the existing entry's exact name, "body": everything this TEXT says about it, written as prose that can be added to the end of it, "aliases": [], "keywords": [], "relationships": []}. A long passage about an existing entry gives a long extension.
 - You cannot see what the existing entries already say, so do not leave anything out on the assumption that it is covered. Leaving a fact out loses it for good.
 
 ENTRIES WRITTEN SO FAR:
 ${ledgerText}`);
     } else if (ledgerText) {
         notes.push(`NOTE: This TEXT is a later part of a document you are working through part by part. ENTRIES WRITTEN SO FAR lists entries made from the earlier parts. An entry ending in […] or shown as a single header line is shortened because this TEXT does not mention it directly.
-- For a thing or topic that has no entry yet, write a new entry as described above.
-- For a thing that already has an entry, never write a second entry. Output this instead: {"op": "extend", "name": the existing entry's exact name, "body": only the facts from this TEXT that the entry does not already state, written as prose that can be added to the end of it, "aliases": [], "keywords": [], "relationships": []}. Leave it out entirely when this TEXT adds nothing to that entry.
+- For a concrete subject that has no entry yet, write a new entry as described above.
+- For a subject that already has an entry, never write a second entry or a "<Subject>: <Part>" sub-entry. Output this instead: {"op": "extend", "name": the existing entry's exact name, "body": only the concrete facts from this TEXT that the entry does not already state, written as cohesive prose that can be added to it, "aliases": [], "keywords": [], "relationships": []}. Leave it out entirely when this TEXT adds nothing new to that entry.
 - Never repeat a fact that an existing entry already states, in an extension or in a new entry; refer to the existing entry by its name.
 - If this TEXT contradicts a fact in an existing entry, output an extension stating the discrepancy with source attribution rather than silently overwriting or repeating the old fact.
-- If this TEXT adds nothing new at all, output [].
+- If this TEXT adds nothing new at all (or only global baseline/meta text), output [].
 
 ENTRIES WRITTEN SO FAR:
 ${ledgerText}`);
@@ -847,13 +861,14 @@ ${ledgerText}`);
  * @param {string} [options.headingPath]
  * @param {string} [options.contentType]
  * @param {{sectionTitle: string}} [options.batchContext] - Set for continuation batches of an oversized section
+ * @param {string} [options.entryPlanText] - Optional Pass 0 canonical entry plan text
  * @param {string} [options.ledgerText] - Entries written from earlier batches (see buildLedgerText)
  * @param {'full'|'names'} [options.ledgerDetail] - The detail ledgerText was built with
  * @returns {string}
  */
-export function buildReformatPrompt(text, { customPrompt = '', headingPath = '', contentType = '', batchContext = null, ledgerText = '', ledgerDetail = 'full' } = {}) {
+export function buildReformatPrompt(text, { customPrompt = '', headingPath = '', contentType = '', batchContext = null, entryPlanText = '', ledgerText = '', ledgerDetail = 'full' } = {}) {
     const template = (customPrompt && customPrompt.trim()) ? customPrompt : DEFAULT_REFORMAT_PROMPT;
-    const notes = _buildNotes({ headingPath, contentType, continuation: batchContext, ledgerText, ledgerDetail });
+    const notes = _buildNotes({ headingPath, contentType, continuation: batchContext, entryPlanText, ledgerText, ledgerDetail });
     return _fillTemplate(template, notes, text);
 }
 
@@ -868,8 +883,8 @@ export function buildReformatPrompt(text, { customPrompt = '', headingPath = '',
  * @param {object} [options]
  * @returns {{ system: string, user: string }}
  */
-export function buildReformatMessages(text, { customPrompt = '', headingPath = '', contentType = '', batchContext = null, ledgerText = '', ledgerDetail = 'full' } = {}) {
-    const notes = _buildNotes({ headingPath, contentType, continuation: batchContext, ledgerText, ledgerDetail });
+export function buildReformatMessages(text, { customPrompt = '', headingPath = '', contentType = '', batchContext = null, entryPlanText = '', ledgerText = '', ledgerDetail = 'full' } = {}) {
+    const notes = _buildNotes({ headingPath, contentType, continuation: batchContext, entryPlanText, ledgerText, ledgerDetail });
     if (customPrompt && customPrompt.trim()) {
         return { system: '', user: _fillTemplate(customPrompt, notes, text) };
     }
@@ -877,6 +892,387 @@ export function buildReformatMessages(text, { customPrompt = '', headingPath = '
         system: DEFAULT_REFORMAT_SYSTEM_PROMPT,
         user: `${notes}TEXT:\n${text}\n\nOutput only the JSON array.`,
     };
+}
+
+// ---------------------------------------------------------------------------
+// Pass 0: Canonical Entry Plan (document skeleton + lightweight planner)
+// ---------------------------------------------------------------------------
+
+/** Hard cap on the document skeleton sent to Pass 0 (keeps the planning call tiny). */
+export const MAX_SKELETON_CHARS = 14000;
+/** Hard cap on the formatted entry plan injected into each extraction batch. */
+export const MAX_ENTRY_PLAN_CHARS = 8000;
+
+/**
+ * Extracts a concise preview of a section: its first 1–2 sentences (up to
+ * `maxPreviewChars`) plus any bolded bullet labels (`- **Term:** ...`) so
+ * named subjects introduced in lists are visible to the Pass 0 planner.
+ * @param {string} body
+ * @param {number} maxPreviewChars
+ * @returns {string}
+ */
+function _sectionSkeletonPreview(body, maxPreviewChars) {
+    const trimmed = String(body || '').trim();
+    if (!trimmed) return '';
+
+    const lines = trimmed.split('\n').map(l => l.trim()).filter(Boolean);
+    const proseLines = [];
+    const bullets = [];
+    for (const line of lines) {
+        if (/^[-*_]{3,}$/.test(line)) continue;
+        if (/^[*_]*(?:see also|related)[*_]*\s*:/i.test(line)) continue;
+        if (/^[-*+]\s+\S/.test(line)) {
+            if (bullets.length < 8) {
+                bullets.push(line.length > 120 ? `${line.slice(0, 120).trimEnd()}…` : line);
+            }
+        } else {
+            proseLines.push(line);
+        }
+    }
+
+    const parts = [];
+    if (proseLines.length > 0) {
+        const prose = proseLines.join(' ').replace(/\s+/g, ' ').trim();
+        const sentences = prose.split(/(?<=[.!?。！？]["”’)]?)\s+/);
+        let lead = sentences[0] || '';
+        if (sentences[1] && (lead.length + sentences[1].length + 1) <= maxPreviewChars) {
+            lead = `${lead} ${sentences[1]}`;
+        }
+        if (lead.length > maxPreviewChars) {
+            const cut = lead.slice(0, maxPreviewChars);
+            const sp = cut.lastIndexOf(' ');
+            lead = `${(sp > 40 ? cut.slice(0, sp) : cut).trimEnd()}…`;
+        }
+        if (lead) parts.push(lead);
+    }
+    if (bullets.length > 0) {
+        parts.push(bullets.join('\n'));
+    }
+    return parts.join('\n');
+}
+
+/**
+ * Builds a compact structural digest of a document for Pass 0 entry planning.
+ * Preserves every Markdown heading plus a brief preview of its opening prose
+ * and bolded list terms. For headerless documents, samples opening snippets
+ * evenly across paragraphs. Always bounded to `maxChars`.
+ *
+ * @param {string} text
+ * @param {object} [options]
+ * @param {number} [options.maxChars=14000]
+ * @param {number} [options.maxSectionPreviewChars=260]
+ * @returns {string}
+ */
+export function buildDocumentSkeleton(text, { maxChars = MAX_SKELETON_CHARS, maxSectionPreviewChars = 260 } = {}) {
+    const raw = String(text || '').trim();
+    if (!raw) return '';
+    if (raw.length <= Math.min(maxChars, 3500)) return raw;
+
+    const hasHeaders = /^#{1,6}\s+\S/m.test(raw);
+    if (!hasHeaders) {
+        const paras = raw.split(/\n\s*\n+/).map(p => p.trim()).filter(Boolean);
+        if (paras.length <= 1) {
+            // Single-line text (e.g., transcript): sample evenly across the text
+            const sliceLen = 350;
+            const maxSlices = Math.max(1, Math.floor(maxChars / (sliceLen + 8)));
+            const step = Math.max(sliceLen, Math.floor(raw.length / maxSlices));
+            const out = [];
+            for (let i = 0; i < raw.length && out.length < maxSlices; i += step) {
+                out.push(raw.slice(i, i + sliceLen).trim());
+            }
+            return out.join('\n[…]\n').slice(0, maxChars);
+        }
+        const out = [];
+        let used = 0;
+        const step = Math.max(1, Math.ceil((paras.length * maxSectionPreviewChars) / maxChars));
+        for (let i = 0; i < paras.length; i += step) {
+            const snippet = _sectionSkeletonPreview(paras[i], maxSectionPreviewChars);
+            if (!snippet) continue;
+            const add = snippet.length + (out.length ? 2 : 0);
+            if (used + add > maxChars) break;
+            out.push(snippet);
+            used += add;
+        }
+        return out.join('\n\n');
+    }
+
+    // Header-delimited document: collect heading + compact preview per section
+    const sections = [];
+    let lastIndex = 0;
+    const headerRe = /^(#{1,6})\s+(.+)$/gm;
+    let m;
+    while ((m = headerRe.exec(raw)) !== null) {
+        if (m.index > lastIndex) {
+            const chunk = raw.slice(lastIndex, m.index).trim();
+            if (chunk) sections.push(chunk);
+        }
+        lastIndex = m.index;
+    }
+    if (lastIndex < raw.length) {
+        const rest = raw.slice(lastIndex).trim();
+        if (rest) sections.push(rest);
+    }
+
+    const blocks = [];
+    for (const sec of sections) {
+        const nl = sec.indexOf('\n');
+        const firstLine = (nl === -1 ? sec : sec.slice(0, nl)).trim();
+        const rest = nl === -1 ? '' : sec.slice(nl + 1).trim();
+        const isHeading = /^#{1,6}\s+/.test(firstLine);
+        if (isHeading) {
+            const preview = _sectionSkeletonPreview(rest, maxSectionPreviewChars);
+            blocks.push(preview ? `${firstLine}\n${preview}` : firstLine);
+        } else {
+            const preview = _sectionSkeletonPreview(sec, maxSectionPreviewChars);
+            if (preview) blocks.push(preview);
+        }
+    }
+
+    const joined = blocks.join('\n\n');
+    if (joined.length <= maxChars) return joined;
+
+    // Still over budget on a huge wiki: keep all headings and shrink previews proportionally
+    const headingsOnly = blocks.map(b => b.split('\n')[0]);
+    const headingsLen = headingsOnly.join('\n').length;
+    if (headingsLen >= maxChars) {
+        return headingsOnly.join('\n').slice(0, maxChars);
+    }
+    const remaining = maxChars - headingsLen - blocks.length * 2;
+    const perBlockPreview = Math.max(0, Math.floor(remaining / Math.max(1, blocks.length)));
+    const compact = blocks.map(b => {
+        const lines = b.split('\n');
+        const head = lines[0];
+        if (perBlockPreview < 30 || lines.length === 1) return head;
+        const body = lines.slice(1).join(' ').slice(0, perBlockPreview).trimEnd();
+        return body ? `${head}\n${body}…` : head;
+    }).join('\n\n');
+    return compact.length <= maxChars ? compact : compact.slice(0, maxChars);
+}
+
+const ENTRY_PLAN_SYSTEM_PROMPT = `You are planning the canonical entry list for an AI roleplay lorebook before full extraction begins.
+
+You will be given a compact outline/skeleton of a lore document, world bible, or wiki. Decide WHICH rich, self-contained entries should be created and WHICH meta or global-baseline sections should be skipped.
+
+Rules:
+- Plan ONE rich, cohesive entry per concrete subject: a character, organization/faction, notable location, named artifact/publication, major event, or substantive in-world system/concept.
+- Do NOT split a single subject into "<Subject>: <Subheading>" sub-entries. All eras, biography sections, abilities, or controversies of one subject belong inside its ONE entry.
+- Do NOT plan entries for document-structure wrappers or index headings (such as "Foundation", "Overview", "Articles", "Speculative tech", "Timeline", "History" overview). Concrete facts in those sections will be routed into the real entries you plan here.
+- Do NOT plan entries for author notes (Settings, Canon log, Open questions, Source registry) or global setting baselines that belong in a system prompt / character card (genre labels, planet-wide scale, "primary focus is X", blanket premise/divergence/reality rules like "no magic" or "humans never existed").
+- Fold minor dependent terms (a character's single song, a local policy/slang term inside a broader system, brief sub-locations inside a technology overview) into their parent entry — note them in that entry's "aliases" or "scope" so extraction knows where to put them.
+- For spoiler/secret sections, plan separate entries named "<Subject>: Hidden truth" with "hidden": true (one per secret subject).
+
+Respond with ONLY a JSON object matching this exact schema:
+{
+  "entries": [
+    {
+      "name": "Canonical entry name",
+      "entry_type": "character" | "organization" | "concept" | "location" | "item" | "event" | "other",
+      "aliases": ["optional alternate names or folded terms"],
+      "hidden": false,
+      "scope": "one concise phrase describing what facts belong in this entry"
+    }
+  ],
+  "skip": ["short note of meta/global-baseline sections to omit (routing any concrete facts into entries above)"]
+}`;
+
+/**
+ * Builds `{ system, user }` messages for Pass 0 (canonical entry planning).
+ * @param {string} skeletonText
+ * @param {object} [options]
+ * @param {string} [options.sourceName]
+ * @param {string} [options.contentType]
+ * @returns {{ system: string, user: string }}
+ */
+export function buildEntryPlanMessages(skeletonText, { sourceName = '', contentType = '' } = {}) {
+    const header = sourceName ? `DOCUMENT: ${sourceName}${contentType ? ` (${contentType})` : ''}\n\n` : '';
+    return {
+        system: ENTRY_PLAN_SYSTEM_PROMPT,
+        user: `${header}OUTLINE:\n${String(skeletonText || '').trim()}\n\nOutput only the JSON object.`,
+    };
+}
+
+/**
+ * Validates and normalizes the Pass 0 entry plan response.
+ * Accepts either `{ entries, skip }` or a bare array of planned entry objects.
+ * @param {unknown} raw
+ * @returns {{ ok: boolean, entries: Array<{name: string, entry_type: string, aliases: string[], hidden: boolean, scope: string}>, skip: string[] }}
+ */
+export function validateEntryPlan(raw) {
+    let rawEntries = null;
+    let rawSkip = [];
+    if (Array.isArray(raw)) {
+        rawEntries = raw;
+    } else if (raw && typeof raw === 'object') {
+        const obj = /** @type {any} */ (raw);
+        if (Array.isArray(obj.entries)) rawEntries = obj.entries;
+        if (Array.isArray(obj.skip)) rawSkip = obj.skip;
+    }
+    if (!Array.isArray(rawEntries)) {
+        return { ok: false, entries: [], skip: [] };
+    }
+
+    const seen = new Set();
+    const entries = [];
+    for (const item of rawEntries) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const r = /** @type {any} */ (item);
+        const name = typeof r.name === 'string' ? r.name.trim() : '';
+        if (!name) continue;
+        const hidden = ensureBoolean(r.hidden);
+        const dedupeKey = `${hidden ? 'H' : 'P'}::${normalizeForMatch(name)}`;
+        if (!dedupeKey || seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        let entry_type = String(r.entry_type ?? '').trim().toLowerCase();
+        if (!REFORMAT_ENTRY_TYPES.includes(entry_type)) entry_type = 'other';
+
+        const aliases = ensureStringArray(r.aliases).filter(a => a.toLowerCase() !== name.toLowerCase());
+        const scope = typeof r.scope === 'string' ? r.scope.trim().replace(/\s+/g, ' ').slice(0, 220) : '';
+        entries.push({ name, entry_type, aliases, hidden, scope });
+    }
+
+    const skip = ensureStringArray(rawSkip).slice(0, 20);
+    return { ok: entries.length > 0, entries, skip };
+}
+
+/**
+ * Formats a validated Pass 0 entry plan into compact prompt text bounded to `maxChars`.
+ * @param {{ entries: Array<{name: string, entry_type: string, aliases?: string[], hidden?: boolean, scope?: string}>, skip?: string[] }} plan
+ * @param {{ maxChars?: number }} [options]
+ * @returns {string}
+ */
+export function formatEntryPlanForPrompt(plan, { maxChars = MAX_ENTRY_PLAN_CHARS } = {}) {
+    if (!plan || !Array.isArray(plan.entries) || plan.entries.length === 0) return '';
+
+    const lines = ['PLANNED ENTRIES:'];
+    for (const e of plan.entries) {
+        const tags = [e.entry_type, e.hidden ? 'hidden' : ''].filter(Boolean).join(', ');
+        const aliasPart = e.aliases?.length ? ` (aliases: ${e.aliases.join(', ')})` : '';
+        const scopePart = e.scope ? ` — ${e.scope}` : '';
+        lines.push(`- ${e.name} [${tags}]${aliasPart}${scopePart}`);
+    }
+    if (Array.isArray(plan.skip) && plan.skip.length > 0) {
+        lines.push('', 'SKIP (meta / global baseline — do not create entries; route any concrete facts to planned entries above):');
+        for (const s of plan.skip) lines.push(`- ${s}`);
+    }
+
+    let text = lines.join('\n');
+    if (text.length <= maxChars) return text;
+
+    // Trim scopes first if over budget
+    const compactLines = ['PLANNED ENTRIES:'];
+    for (const e of plan.entries) {
+        const tags = [e.entry_type, e.hidden ? 'hidden' : ''].filter(Boolean).join(', ');
+        const aliasPart = e.aliases?.length ? ` (aliases: ${e.aliases.join(', ')})` : '';
+        compactLines.push(`- ${e.name} [${tags}]${aliasPart}`);
+    }
+    text = compactLines.join('\n');
+    return text.length <= maxChars ? text : text.slice(0, maxChars);
+}
+
+// ---------------------------------------------------------------------------
+// Selective Consolidation (Polish) Pass for multi-batch entries
+// ---------------------------------------------------------------------------
+
+const CONSOLIDATION_SYSTEM_PROMPT = `You are polishing a single AI roleplay lorebook entry that was assembled from multiple sections of a document (for example, an overview, a main article, and a timeline).
+
+Rewrite the entry's body into one cohesive, well-organized, third-person lore entry.
+
+Strict rules:
+- Preserve 100% of concrete facts: every name, designation, date, number, measurement, rule, mechanic, rumor, and source attribution must remain.
+- Preserve every direct quotation WORD FOR WORD together with who said it or which source it comes from.
+- Preserve any stated contradictions or competing accounts with their attributions.
+- Remove duplicated or restated sentences, smooth abrupt transitions, and arrange paragraphs in logical order (identity/overview first, then history/mechanics/details).
+- Do not add outside knowledge or invent new facts.
+- Clean the "relationships" list: keep only factual, concrete relationships where "<name> <type> <target>" reads truthfully in that exact direction (drop reversed, self-referential, or nonsensical topic links; return [] for abstract topics).
+
+Respond with ONLY a JSON object matching this exact schema:
+{
+  "body": "polished cohesive lore text",
+  "relationships": [{"target": "...", "type": "..."}]
+}`;
+
+/**
+ * Builds `{ system, user }` messages to polish one multi-batch entry into
+ * cohesive lorebook prose without dropping facts or verbatim quotations.
+ * @param {object} entry
+ * @returns {{ system: string, user: string }}
+ */
+export function buildConsolidationMessages(entry) {
+    const name = String(entry?.name || '').trim();
+    const type = String(entry?.entry_type || 'other').trim();
+    const aliases = Array.isArray(entry?.aliases) && entry.aliases.length > 0
+        ? `Aliases: ${entry.aliases.join(', ')}\n`
+        : '';
+    const hiddenNote = entry?.hidden ? 'Visibility: Hidden truth (not public knowledge)\n' : '';
+    const rels = Array.isArray(entry?.relationships) ? entry.relationships : [];
+    const relJson = JSON.stringify(rels);
+
+    return {
+        system: CONSOLIDATION_SYSTEM_PROMPT,
+        user: `ENTRY: ${name} (${type})\n${aliases}${hiddenNote}CURRENT RELATIONSHIPS: ${relJson}\n\nASSEMBLED BODY:\n${String(entry?.body || '').trim()}\n\nOutput only the JSON object.`,
+    };
+}
+
+/**
+ * Extracts substantial verbatim quotations (>= 12 chars) from text for
+ * quote-preservation verification during the polish pass.
+ * @param {string} text
+ * @returns {string[]}
+ */
+function _extractSubstantialQuotes(text) {
+    const quotes = [];
+    const str = String(text || '');
+    for (const m of str.matchAll(/"([^"\n]{12,})"|“([^”\n]{12,})”/g)) {
+        const q = (m[1] || m[2] || '').trim();
+        if (q) quotes.push(q);
+    }
+    return quotes;
+}
+
+/**
+ * Validates a polish-pass response against the original entry, enforcing
+ * non-empty output, quote preservation, and anti-truncation guardrails.
+ *
+ * @param {unknown} raw
+ * @param {object} original
+ * @returns {{ ok: boolean, reason?: string, body?: string, relationships?: {target: string, type: string}[] }}
+ */
+export function validateConsolidatedEntry(raw, original) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return { ok: false, reason: 'not_an_object' };
+    }
+    const r = /** @type {any} */ (raw);
+    const body = typeof r.body === 'string' ? r.body.trim() : '';
+    if (!body) {
+        return { ok: false, reason: 'empty_body' };
+    }
+
+    const origBody = String(original?.body || '').trim();
+    // Guard against catastrophic over-summarization (allow up to ~70% shrinkage
+    // in case an entry had heavy 2–3x duplication, but reject collapsing a long
+    // entry to a tiny stub).
+    if (origBody.length >= 300 && body.length < Math.floor(origBody.length * 0.3)) {
+        return { ok: false, reason: 'over_compressed' };
+    }
+
+    // Every substantial direct quote in the original body must survive verbatim.
+    const origQuotes = _extractSubstantialQuotes(origBody);
+    if (origQuotes.length > 0) {
+        const normBody = normalizeForMatch(body);
+        for (const q of origQuotes) {
+            const normQ = normalizeForMatch(q);
+            if (normQ && !normBody.includes(normQ)) {
+                return { ok: false, reason: 'dropped_quote' };
+            }
+        }
+    }
+
+    const relationships = Array.isArray(r.relationships)
+        ? ensureRelationships(r.relationships)
+        : (Array.isArray(original?.relationships) ? original.relationships : []);
+
+    return { ok: true, body, relationships };
 }
 
 /**
@@ -926,6 +1322,9 @@ const COVERAGE_MAX_REPORTED_FACTS = 20;
 // "Related: A, B, C" lines point at other articles; the prompt tells the
 // model to skip them, so they must not count as dropped content.
 const CROSS_REFERENCE_LINE = /^[*_]*(?:related(?: articles| pages| topics)?|see also)[*_]*\s*:/i;
+// Meta/editorial or global-baseline headings intentionally skipped by the
+// synthesis prompt; do not flag them as missing lore in coverage warnings.
+const COVERAGE_SKIP_HEADINGS = /^(?:settings|canon log|intentional contradictions|open questions|change ?log|to-?do(?: list)?|author'?s? notes?|scale|premise|reality rules|divergence|source registry)$/i;
 
 /** Same header pattern as core/chunking.js's `section` strategy. */
 const COVERAGE_HEADER_REGEX = /^(#{1,6})\s+(.+)$/gm;
@@ -961,7 +1360,9 @@ function _splitCoverageSections(text) {
     for (const section of sections) {
         const firstLine = section.split('\n').map(l => l.trim()).find(Boolean) || 'section';
         const isHeader = /^#{1,6}\s/.test(firstLine);
-        const sectionTitle = shorten(firstLine.replace(/^#{1,6}\s+/, '').replace(/\*+/g, '').trim());
+        const rawTitle = firstLine.replace(/^#{1,6}\s+/, '').replace(/\*+/g, '').trim();
+        if (isHeader && COVERAGE_SKIP_HEADINGS.test(rawTitle)) continue;
+        const sectionTitle = shorten(rawTitle);
         for (const para of section.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean)) {
             if (isHeader && para === firstLine) continue;
             if (CROSS_REFERENCE_LINE.test(para)) continue;
@@ -973,9 +1374,10 @@ function _splitCoverageSections(text) {
 }
 
 /**
- * Extracts the "fact tokens" of a section — the details a faithful extraction
- * cannot drop: figures, quoted terms, proper-noun phrases, and rare long
- * words. Deterministic and language-light by design.
+ * Extracts the hard "fact tokens" of a section — the concrete details a
+ * faithful synthesis cannot drop: figures/dates, quoted terms, and multi-word
+ * proper-noun phrases. Does not check ordinary lowercase prose words so clean
+ * synthesis/paraphrasing is never penalized as missing detail.
  * @param {string} text
  * @returns {string[]} Deduplicated raw tokens (pre-normalization)
  */
@@ -1003,18 +1405,13 @@ function _extractFactTokens(text) {
         tokens.add(m[0].trim());
     }
 
-    // Rare long lowercase words — the signal for prose with few names or numbers.
-    for (const m of text.matchAll(/\b[a-z][a-z'’-]{7,}\b/g)) {
-        tokens.add(m[0].trim());
-    }
-
     return [...tokens];
 }
 
 /**
  * Under-extraction guardrail: measures how much of each source section's
- * distinctive content landed in the extracted entries, and returns the
- * sections below `threshold`.
+ * concrete facts landed in the extracted entries, and returns the sections
+ * below `threshold`.
  *
  * Run once at the end of a reformat over the whole document and every final
  * entry; the result is reported as warnings (no follow-up LLM call).
