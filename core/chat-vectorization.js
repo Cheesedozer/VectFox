@@ -590,7 +590,7 @@ async function expandSummaryChunks(chunks, activeCollections, settings, debugDat
  * @param {object} debugData Debug tracking object
  * @returns {object[]} Filtered chunks
  */
-function applyThresholdFilter(chunks, threshold, debugData) {
+export function applyThresholdFilter(chunks, threshold, debugData) {
     const beforeCount = chunks.length;
     const filtered = chunks.filter(chunk => {
         // When Qdrant enforced dense minSimilarity on the prefetch leg, the chunk
@@ -603,22 +603,32 @@ function applyThresholdFilter(chunks, threshold, debugData) {
             );
             return true;
         }
-        // Backwards compatibility on older Similharity builds without dense prefetch
-        // cosine filtering: raw Qdrant RRF scores sit in ~0.008–0.033; comparing them
-        // against a cosine-scale threshold (>0.1) would drop ranks #1–#10.
-        const isUnfilteredRawRrf = Boolean(chunk.hybridSearch && chunk.metadata?.nativeSparse)
-            && threshold > 0.1
-            && chunk.score > 0
-            && chunk.score <= 0.1;
-        const passes = isUnfilteredRawRrf || chunk.score >= threshold;
+        // Backwards compatibility on older Similharity builds (<3.4.0) without
+        // server-side dense prefetch cosine filtering: Qdrant's built-in RRF
+        // (k=2) returns rank-based scores (0.50 for single-leg rank 1, 0.333 for
+        // rank 2, 0.25 for rank 3, etc.) with no cosine vectorScore. Comparing a
+        // rank-only RRF score against a cosine-scale threshold drops valid
+        // single-leg keyword hits and rank #3+ dual-leg hits.
+        const isUnfilteredNativeRrf = Boolean(chunk.hybridSearch && chunk.metadata?.nativeSparse)
+            && typeof chunk.vectorScore !== 'number'
+            && chunk.score > 0;
+        // On client-side hybrid (Standard/Vectra), RRF compresses vector-only
+        // scores by 0.55x while preserving the raw cosine in `vectorScore`.
+        // Compare against the cosine similarity (matching EventBase and
+        // queryMultipleCollections) so RRF compression never double-drops hits
+        // that already cleared the cosine threshold.
+        const effectiveScore = (chunk.hybridSearch && typeof chunk.vectorScore === 'number' && chunk.vectorScore > 0)
+            ? Math.max(chunk.score, chunk.vectorScore)
+            : chunk.score;
+        const passes = isUnfilteredNativeRrf || effectiveScore >= threshold;
         if (!passes) {
             recordChunkFate(debugData, chunk.hash, 'threshold', 'dropped',
-                `Score ${chunk.score.toFixed(3)} < threshold ${threshold}`,
-                { score: chunk.score, threshold }
+                `Score ${effectiveScore.toFixed(3)} < threshold ${threshold}`,
+                { score: chunk.score, effectiveScore, threshold }
             );
         } else {
             recordChunkFate(debugData, chunk.hash, 'threshold', 'passed', null,
-                { score: chunk.score, threshold }
+                { score: chunk.score, effectiveScore, threshold }
             );
         }
         return passes;
@@ -1453,9 +1463,16 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             currentCharacterId: getCharacterLockKey(stContext),
         };
 
+        // When running a Query Tester dry-run with a synthetic testMessage,
+        // include it in the message list scanned by collection triggers and
+        // chunk conditions so keyword-triggered collections activate accurately.
+        const activationChat = (testMessage && String(testMessage).trim())
+            ? [...chat, { mes: String(testMessage), is_user: true, name: stContext.name1 || 'User' }]
+            : chat;
+
         let activeCollections = [];
         if (hasCollections) {
-            const searchContext = buildSearchContext(chat, Math.max(settings.query || 3, 10), [], conditionRuntimeContext);
+            const searchContext = buildSearchContext(activationChat, Math.max(settings.query || 3, 10), [], conditionRuntimeContext);
             activeCollections = await filterActiveCollections(collectionsToQuery, searchContext);
             const preEmptyFilter = activeCollections.length;
             activeCollections = activeCollections.filter(key => !isCollectionEmpty(key));
@@ -1615,7 +1632,7 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         }
 
         // === STAGE 8: Chunk conditions ===
-        chunks = await applyConditionsStage(chunks, chat, settings, debugData, conditionRuntimeContext);
+        chunks = await applyConditionsStage(chunks, activationChat, settings, debugData, conditionRuntimeContext);
         debugData.stages.afterConditions = [...chunks];
         debugData.stats.afterConditions = chunks.length;
 
@@ -1663,18 +1680,23 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         }
 
         if (chunksToInject.length === 0) {
-            log.lifecycle('ℹ️ VectFox: All retrieved chunks already in context, nothing to inject');
-            log.verbose(`   ${skippedDuplicates.length} chunks were skipped (already in current chat)`);
-            log.lifecycle('[VectFox] Injection blocked: All retrieved chunks are already present in the current chat context. Adjust temporal decay or query depth if you want older messages.');
+            const wasDeduped = skippedDuplicates.length > 0;
+            if (wasDeduped) {
+                log.lifecycle('ℹ️ VectFox: All retrieved chunks already in context, nothing to inject');
+                log.verbose(`   ${skippedDuplicates.length} chunks were skipped (already in current chat)`);
+                log.lifecycle('[VectFox] Injection blocked: All retrieved chunks are already present in the current chat context. Adjust temporal decay or query depth if you want older messages.');
+            } else {
+                log.lifecycle('ℹ️ VectFox: 0 chunks passed retrieval filters, nothing to inject');
+            }
             debugData.stages.injected = [];
             debugData.stats.actuallyInjected = 0;
             debugData.stats.skippedDuplicates = skippedDuplicates.length;
             addTrace(debugData, 'injection', 'PIPELINE COMPLETE - NO INJECTION NEEDED', {
-                reason: 'All chunks already in current context',
+                reason: wasDeduped ? 'All chunks already in current context' : 'No chunks passed retrieval filters',
                 skippedCount: skippedDuplicates.length
             });
             setLastSearchDebug(debugData);
-            return dryRun ? { injectionText: null, chunkCount: 0, allDuplicates: true } : undefined;
+            return dryRun ? { injectionText: null, chunkCount: 0, allDuplicates: wasDeduped } : undefined;
         }
 
         log.verbose(`[VECTFOX Deduplication] ✅ ${chunksToInject.length} chunks will proceed to injection`);
@@ -1682,6 +1704,18 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         // === STAGE 10: Inject into prompt (or return dry-run result) ===
         if (dryRun) {
             const injectionText = buildNestedInjectionText(chunksToInject, settings);
+            debugData.stages.injected = chunksToInject;
+            debugData.stats.actuallyInjected = chunksToInject.length;
+            debugData.stats.skippedDuplicates = skippedDuplicates.length;
+            debugData.injection = {
+                verified: true,
+                text: injectionText,
+                position: settings.position,
+                depth: settings.depth,
+                promptTag: EXTENSION_PROMPT_TAG,
+                charCount: injectionText.length,
+                dryRun: true,
+            };
             setLastSearchDebug(debugData);
             return { injectionText, chunkCount: chunksToInject.length };
         }

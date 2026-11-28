@@ -478,20 +478,6 @@ jQuery(async () => {
         extension_settings.vectfox = structuredClone(defaultSettings);
     }
 
-    // Merge saved settings with defaults
-    settings = {
-        ...structuredClone(defaultSettings),
-        ...extension_settings.vectfox,
-        collections: {
-            ...defaultSettings.collections,
-            ...extension_settings.vectfox.collections
-        },
-        debug_domain: {
-            ...defaultSettings.debug_domain,
-            ...(extension_settings.vectfox.debug_domain || {}),
-        },
-    };
-
     // Migrate old scattered enabled keys to new collections structure
     const migrationResult = migrateOldEnabledKeys();
     if (migrationResult.migrated > 0) {
@@ -592,32 +578,38 @@ jQuery(async () => {
         // Non-fatal — readers fall back to legacy plaintext slots if migration didn't complete.
     }
 
-    // CRITICAL: re-sync the local `settings` from the now-cleaned
-    // extension_settings.vectfox. The spread above captured the PRE-
-    // migration state including any legacy *_api_key empty strings the user
-    // had on disk. Every UI handler does Object.assign(extension_settings.vectfox,
-    // settings) — without this re-sync, the first UI interaction copies the
-    // legacy fields back into extension_settings.vectfox and they get saved
-    // again, defeating the migration. Tracked symptom: settings.json kept the
-    // empty summarize_openrouter_api_key / summarize_vllm_api_key fields even
-    // after migration logged success on every reload.
-    settings = {
-        ...structuredClone(defaultSettings),
-        ...extension_settings.vectfox,
-        collections: {
-            ...defaultSettings.collections,
-            ...extension_settings.vectfox.collections,
-        },
-        debug_domain: {
-            ...defaultSettings.debug_domain,
-            ...(extension_settings.vectfox.debug_domain || {}),
-        },
-    };
+    // Backfill missing default keys directly into extension_settings.vectfox
+    // and alias `settings` to the live object (instead of holding a detached
+    // shallow clone with its own `collections` copy). Previously, cloning
+    // `collections` here meant that any subsequent UI handler calling
+    // `Object.assign(extension_settings.vectfox, settings)` overwrote
+    // `extension_settings.vectfox.collections` (and `vectfox_collection_registry`
+    // after cleanupCollectionRegistry replaced the array) with the stale
+    // startup snapshot, silently wiping locks/metadata of collections
+    // vectorized after page load.
+    const defaults = structuredClone(defaultSettings);
+    for (const [key, value] of Object.entries(defaults)) {
+        if (extension_settings.vectfox[key] === undefined) {
+            extension_settings.vectfox[key] = value;
+        }
+    }
+    if (!extension_settings.vectfox.collections || typeof extension_settings.vectfox.collections !== 'object') {
+        extension_settings.vectfox.collections = {};
+    }
+    if (!extension_settings.vectfox.debug_domain || typeof extension_settings.vectfox.debug_domain !== 'object') {
+        extension_settings.vectfox.debug_domain = { ...defaults.debug_domain };
+    } else {
+        for (const [domain, enabled] of Object.entries(defaults.debug_domain)) {
+            if (extension_settings.vectfox.debug_domain[domain] === undefined) {
+                extension_settings.vectfox.debug_domain[domain] = enabled;
+            }
+        }
+    }
+    settings = extension_settings.vectfox;
 
     // Only default rag_xml_tag when truly unset (preserve explicit '' so users can disable XML wrapping)
     if (settings.rag_xml_tag === undefined) {
         settings.rag_xml_tag = 'VectFoxMemory';
-        extension_settings.vectfox.rag_xml_tag = 'VectFoxMemory';
     }
 
     // Initialize CJK tokenizer mode before any extraction happens.

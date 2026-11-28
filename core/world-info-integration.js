@@ -135,9 +135,18 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
             for (const meta of bestByUid.values()) {
                 const score = meta.score || 0;
                 const resolvedUid = meta.entryUid ?? meta.uid ?? meta.hash;
-                // When Qdrant enforced dense cosine floor server-side, don't drop
-                // valid RRF-fused results against a cosine-scale threshold.
-                const passesThreshold = Boolean(meta.cosineFloorApplied) || score >= threshold;
+                // When Qdrant enforced dense cosine floor server-side (or on older
+                // Similharity <3.4.0 returning rank-only nativeSparse RRF scores),
+                // don't drop valid RRF hits against a cosine-scale threshold.
+                // On client-side hybrid, compare against max(score, vectorScore)
+                // so RRF's 0.55x compression doesn't drop passing cosine matches.
+                const isUnfilteredNativeRrf = Boolean(meta.hybridSearch && meta.nativeSparse)
+                    && typeof meta.vectorScore !== 'number'
+                    && score > 0;
+                const effectiveScore = (meta.hybridSearch && typeof meta.vectorScore === 'number' && meta.vectorScore > 0)
+                    ? Math.max(score, meta.vectorScore)
+                    : score;
+                const passesThreshold = Boolean(meta.cosineFloorApplied) || isUnfilteredNativeRrf || effectiveScore >= threshold;
 
                 if (debugData) {
                     const debugChunk = {
@@ -703,20 +712,24 @@ export async function runLorebookWIDryRun({ chat, testMessage, settings }) {
     if (!settings?.enabled_world_info) return { injectionText: null, entryCount: 0, disabled: true };
 
     const depth = Math.max(1, Number(settings.world_info_query_depth || settings.query) || 3);
-    const recentMessages = chat
+    const recentMessages = (chat || [])
         .filter(m => !m.is_system)
         .slice(-depth)
         .map(m => substituteParams((m.mes || '').toString()));
 
-    if (!recentMessages.length) return { injectionText: null, entryCount: 0 };
+    const trimmedTest = testMessage ? substituteParams(String(testMessage)).trim() : '';
+    if (!recentMessages.length && !trimmedTest) return { injectionText: null, entryCount: 0 };
 
-    const lorebookCollections = await getEnabledLorebookCollections(settings, recentMessages);
+    const triggerMessages = trimmedTest ? [...recentMessages, trimmedTest] : recentMessages;
+    const queryMessages = recentMessages.length ? recentMessages : [trimmedTest];
+
+    const lorebookCollections = await getEnabledLorebookCollections(settings, triggerMessages);
     if (!lorebookCollections.length) return { injectionText: null, entryCount: 0, noCollections: true };
 
     let semanticEntries;
     try {
         semanticEntries = await AsyncUtils.timeout(
-            getSemanticWorldInfoEntries(recentMessages, [], settings, testMessage || null, lorebookCollections),
+            getSemanticWorldInfoEntries(queryMessages, [], settings, trimmedTest || null, lorebookCollections),
             RETRIEVAL_TIMEOUT_MS,
             'Lorebook WI retrieval timed out',
         );

@@ -4432,8 +4432,9 @@ function bindSettingsEvents(settings, callbacks) {
         $('#VectFox_query').val(settings.query ?? 3);
         $('#VectFox_topk').val(settings.top_k ?? 6);
         $('#VectFox_max_injected_chunks').val(settings.max_injected_chunks ?? 12);
-        $('#VectFox_score_threshold').val(settings.score_threshold ?? 0.25);
-        $('#VectFox_score_threshold_value').text(settings.score_threshold ?? 0.25);
+        const scoreThresh = Number(settings.score_threshold ?? 0.25);
+        $('#VectFox_score_threshold').val(scoreThresh);
+        $('#VectFox_threshold_value').text(scoreThresh.toFixed(2));
         $('#VectFox_world_info_top_k').val(settings.world_info_top_k ?? 3);
         $('#VectFox_agentic_enabled').prop('checked', !!settings.agentic_retrieval_enabled);
         $('#VectFox_injection_position').val(settings.position ?? 1);

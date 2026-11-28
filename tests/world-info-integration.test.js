@@ -431,6 +431,47 @@ describe('getSemanticWorldInfoEntries', () => {
         expect(entries[0].uid).toBe(77);
     });
 
+    it('does not drop Qdrant nativeSparse RRF hits (>0.1) on Similharity <3.4.0 without cosineFloorApplied', async () => {
+        const settings = {
+            enabled_world_info: true,
+            vector_backend: 'qdrant',
+            world_info_threshold: 0.58,
+            world_info_top_k: 3,
+            vectfox_collection_registry: ['vf_lorebook_global_test_T0'],
+        };
+        queryCollection.mockResolvedValue({
+            hashes: [78, 79],
+            metadata: [
+                { entryUid: 78, text: 'Single-leg keyword hit', score: 0.333, hybridSearch: true, nativeSparse: true, cosineFloorApplied: false },
+                { entryUid: 79, text: 'Zero-score miss', score: 0, hybridSearch: true, nativeSparse: true, cosineFloorApplied: false },
+            ],
+        });
+
+        const entries = await getSemanticWorldInfoEntries(['Completionists'], [], settings);
+        expect(entries.map(e => e.uid)).toEqual([78]);
+    });
+
+    it('uses cosine vectorScore on Standard client-side hybrid so RRF compression does not drop passing WI hits', async () => {
+        const settings = {
+            enabled_world_info: true,
+            vector_backend: 'standard',
+            keyword_scoring_method: 'hybrid',
+            world_info_threshold: 0.60,
+            world_info_top_k: 3,
+            vectfox_collection_registry: ['vf_lorebook_global_test_T0'],
+        };
+        queryCollection.mockResolvedValue({
+            hashes: [80, 81],
+            metadata: [
+                { entryUid: 80, text: 'Passing cosine hit', score: 0.39, vectorScore: 0.72, hybridSearch: true },
+                { entryUid: 81, text: 'Below floor hit', score: 0.22, vectorScore: 0.38, hybridSearch: true },
+            ],
+        });
+
+        const entries = await getSemanticWorldInfoEntries(['Tell me about lore'], [], settings);
+        expect(entries.map(e => e.uid)).toEqual([80]);
+    });
+
     it('should include lorebook name and collection info in results', async () => {
         const settings = {
             enabled_world_info: true,
