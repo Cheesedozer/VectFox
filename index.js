@@ -655,7 +655,7 @@ jQuery(async () => {
     // Initialize world info integration hooks
     initializeWorldInfoIntegration();
 
-    // Publish the cross-extension lorebook re-index hook (Fatbody 2.5.1+ handshake)
+    // Publish the cross-extension lorebook re-index hook
     installLorebookInvalidationHook();
 
     // Hydrate IndexedDB-backed Auto-Reformat store & lazily migrate legacy settings.json entries

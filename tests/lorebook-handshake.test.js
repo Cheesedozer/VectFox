@@ -3,8 +3,7 @@
  *  - resolveLiveEntries (world-info-integration.js): live content swap,
  *    deleted/disabled filtering
  *  - invalidateLorebook / vectfox_invalidateLorebook (lorebook-invalidation.js):
- *    create-or-refresh scheduling, debounce, settings gate, and the
- *    unconditional hands-off guard for Fatbody-owned campaign books
+ *    create-or-refresh scheduling, debounce, and settings gate
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -103,8 +102,6 @@ beforeEach(() => {
 
 afterEach(() => {
     _clearPendingInvalidations();
-    delete globalThis._rpgGetCurrentPrefix;
-    delete globalThis._rpgGetActivationMode;
     delete globalThis.vectfox_invalidateLorebook;
 });
 
@@ -148,17 +145,6 @@ describe('resolveLiveEntries', () => {
         const out = await resolveLiveEntries([hit('MyWorld', 2, 'b')], { world_info_respect_entry_disable: false });
         expect(out).toHaveLength(1);
         expect(out[0].content).toBe('disabled entry');
-    });
-
-    it('drops disabled Fatbody entries even when Fatbody publishes a legacy activation mode', async () => {
-        // Regression: the semantic-mode dormancy exemption was removed — disabled
-        // entries are filtered regardless of what Fatbody publishes.
-        _state.books['Eldoria_NPCs'] = { entries: { 1: { uid: 1, content: 'dormant lore', disable: true } } };
-        globalThis._rpgGetCurrentPrefix = () => 'Eldoria';
-        globalThis._rpgGetActivationMode = () => 'semantic';
-
-        const out = await resolveLiveEntries([hit('Eldoria_NPCs', 1, 'x')], {});
-        expect(out).toHaveLength(0);
     });
 
     it('falls back to vector text when the book fails to load', async () => {
@@ -231,28 +217,17 @@ describe('lorebook invalidation hook', () => {
         }
     });
 
-    it('never touches Fatbody-owned books, regardless of any published activation mode', async () => {
+    it('schedules initial vectorization for an unindexed book', async () => {
         vi.useFakeTimers();
         try {
-            globalThis._rpgGetCurrentPrefix = () => 'Eldoria';
-
-            // Unindexed Fatbody book: never auto-created, whatever Fatbody publishes
-            globalThis._rpgGetActivationMode = () => 'managed';
-            expect(invalidateLorebook('Eldoria_NPCs', { debounceMs: 50 })).toBe(false);
-            globalThis._rpgGetActivationMode = () => 'semantic';
-            expect(invalidateLorebook('Eldoria_NPCs', { debounceMs: 50 })).toBe(false);
-
-            // A collection left over from the old semantic mode is not re-indexed
-            // or even dirty-marked
-            _state.registry = ['standard:vf_lorebook_eldoria_npcs_1700000000000'];
-            expect(invalidateLorebook('Eldoria_NPCs', { debounceMs: 50 })).toBe(false);
-            await vi.advanceTimersByTimeAsync(100);
-            expect(vectorizeContent).not.toHaveBeenCalled();
-            expect(_state.meta['standard:vf_lorebook_eldoria_npcs_1700000000000']).toBeUndefined();
-
-            // A non-Fatbody unindexed book still goes through the create path
-            // (writer extensions that explicitly ask for vectorization)
             expect(invalidateLorebook('Some_Writer_Book', { debounceMs: 50 })).toBe(true);
+            await vi.advanceTimersByTimeAsync(100);
+            expect(deleteCollection).not.toHaveBeenCalled();
+            expect(vectorizeContent).toHaveBeenCalledTimes(1);
+            expect(vectorizeContent.mock.calls[0][0]).toMatchObject({
+                contentType: 'lorebook',
+                source: { type: 'select', id: 'Some_Writer_Book', name: 'Some_Writer_Book' },
+            });
         } finally {
             vi.useRealTimers();
         }
@@ -280,7 +255,7 @@ describe('lorebook invalidation hook', () => {
     it('installLorebookInvalidationHook publishes a never-throwing global', () => {
         installLorebookInvalidationHook();
         expect(typeof globalThis.vectfox_invalidateLorebook).toBe('function');
-        // invalid input must not throw into the caller (Fatbody's lore write path)
+        // invalid input must not throw into the caller's lore write path
         expect(() => globalThis.vectfox_invalidateLorebook(undefined)).not.toThrow();
         expect(globalThis.vectfox_invalidateLorebook(undefined)).toBe(false);
     });

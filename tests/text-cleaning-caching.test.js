@@ -80,8 +80,7 @@ describe('getActivePatterns caching', () => {
         expect(getActivePatterns()).toHaveLength(1);
 
         // Direct mutation bypassing the public saveCleaningSettings API —
-        // the pattern several sibling test files (text-cleaning-fatbody.test.js,
-        // text-cleaning-wiki.test.js) use for setup.
+        // the pattern sibling test files (e.g. text-cleaning-wiki.test.js) use for setup.
         extension_settings.vectfox.cleaning = customOnlySettings([]);
 
         expect(getActivePatterns()).toHaveLength(0);

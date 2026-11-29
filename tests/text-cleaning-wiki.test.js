@@ -4,7 +4,6 @@
  * post-score number runs, repeated site announcement banners, "Read More"
  * truncation fragments, hidden-post notices, and navigation lines — and the
  * assertions verify that actual wiki prose (tag definitions) survives.
- * Mirrors tests/text-cleaning-fatbody.test.js.
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';

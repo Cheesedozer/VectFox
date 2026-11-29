@@ -17,7 +17,6 @@ import { getCollectionListing, getCollectionRegistry } from './collection-loader
 import { getCollectionMeta, isCollectionEnabled, shouldCollectionActivate, getCharacterLockKey } from './collection-metadata.js';
 import { LOREBOOK_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';
 import { stripKeywordTail } from './chunk-assembly.js';
-import { isFatbodyOwnedBook } from './fatbody-guard.js';
 import { detectLorebookRenames, showLorebookRenameModal, openDatabaseBrowserForRename } from './lorebook-rename-detector.js';
 // Lorebook collection ID lookup uses registry scan (see _findLorebookRegistryEntry below);
 // the builder is intentionally not imported here because lookups can't reconstruct the
@@ -262,10 +261,6 @@ async function getEnabledLorebookCollections(settings, recentMessages = []) {
         if (!(await shouldCollectionActivate(entry.registryKey, context))) continue;
 
         const sourceName = entry.meta?.sourceName || null;
-        if (sourceName && isFatbodyOwnedBook(sourceName)) {
-            log.trace(`VectFox WI: skipping Fatbody-owned lorebook "${sourceName}" (managed by Fatbody DnD)`);
-            continue;
-        }
         const name = sourceName || entry.collectionId;
         collections.push({ id: entry.registryKey, name, sourceName });
     }
@@ -278,8 +273,8 @@ async function getEnabledLorebookCollections(settings, recentMessages = []) {
  * Resolves semantic hits against the LIVE lorebook before injection.
  *
  * The vector store snapshots entry text at vectorization time; injecting that
- * snapshot serves stale content once the lorebook changes (append-only
- * chronicles like Fatbody's campaign books change every few turns). This pass:
+ * snapshot serves stale content once the lorebook changes (dynamic lorebooks
+ * written by extensions can change every few turns). This pass:
  *   1. replaces each hit's content with the entry's current lorebook content,
  *   2. drops hits whose entry no longer exists (deleted),
  *   3. drops hits whose entry is disabled (setting-gated, default on).
