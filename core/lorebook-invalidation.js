@@ -15,8 +15,7 @@
  *
  * Contract (consumed via `globalThis.vectfox_invalidateLorebook`):
  *   - create-or-refresh: unindexed books are vectorized fresh; indexed books
- *     are re-vectorized. Fatbody-owned campaign books are always ignored —
- *     Fatbody alone handles its books.
+ *     are re-vectorized.
  *   - debounced per book (60s, resettable) so a burst of agent writes costs
  *     one re-index.
  *   - the collection is marked dirty immediately, so even with auto re-index
@@ -28,7 +27,6 @@ import { extension_settings } from '../../../../extensions.js';
 import { getCollectionRegistry, deleteCollection } from './collection-loader.js';
 import { getCollectionMeta, setCollectionMeta } from './collection-metadata.js';
 import { resolveBackendForCollection } from './collection-ids.js';
-import { isFatbodyOwnedBook } from './fatbody-guard.js';
 import { log } from './log.js';
 
 const REINDEX_DEBOUNCE_MS = 60_000;
@@ -80,10 +78,6 @@ export function findLorebookRegistryKey(lorebookName) {
 export function invalidateLorebook(bookName, { debounceMs = REINDEX_DEBOUNCE_MS } = {}) {
     if (!bookName || typeof bookName !== 'string') return false;
     const settings = extension_settings.vectfox || {};
-
-    // Fatbody-owned campaign books are always hands-off — never auto-vectorized
-    // or re-indexed, even if a collection exists from an older VectFox version.
-    if (isFatbodyOwnedBook(bookName)) return false;
 
     const registryKey = findLorebookRegistryKey(bookName);
 
@@ -159,7 +153,7 @@ export async function reindexLorebookNow(bookName) {
 /**
  * Publishes the cross-extension global. Called once at extension init.
  * The wrapper never throws into the caller — a broken re-index must not be
- * able to break a Fatbody lore write.
+ * able to break an external extension's lore write.
  */
 export function installLorebookInvalidationHook() {
     globalThis.vectfox_invalidateLorebook = (name) => {
