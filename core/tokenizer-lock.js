@@ -150,16 +150,13 @@ export async function showTokenizerMismatchModal(mismatch, actualCollectionId) {
 export async function applyTokenizerRevert(savedMode, settings) {
     const { setCjkTokenizerMode, ensureJiebaTokenizerLoaded, ensureJiebaTwLoaded, CJK_TOKENIZER_MODES } =
         await import('./bm25-scorer.js');
-    const { saveSettingsDebounced } = await import('../../../../../script.js');
-    const { extension_settings } = await import('../../../../extensions.js');
+    const { setSetting } = await import('./settings-store.js');
 
-    settings.cjk_tokenizer_mode = savedMode;
-    setCjkTokenizerMode(savedMode);
-
-    if (extension_settings?.vectfox) {
-        Object.assign(extension_settings.vectfox, settings);
+    if (settings && typeof settings === 'object') {
+        settings.cjk_tokenizer_mode = savedMode;
     }
-    saveSettingsDebounced();
+    setCjkTokenizerMode(savedMode);
+    setSetting('cjk_tokenizer_mode', savedMode, { immediate: true });
 
     try {
         if (typeof $ !== 'undefined') {

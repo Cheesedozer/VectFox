@@ -10,7 +10,7 @@
  * ============================================================================
  */
 
-import { saveSettingsDebounced, getCurrentChatId, eventSource, event_types, getRequestHeaders } from '../../../../../script.js';
+import { getCurrentChatId, eventSource, event_types, getRequestHeaders } from '../../../../../script.js';
 import { extension_settings, getContext } from '../../../../extensions.js';
 import { writeSecret, SECRET_KEYS, secret_state, readSecretState } from '../../../../secrets.js';
 import {
@@ -45,6 +45,13 @@ import {
     detectRelevanceStrictness,
     getActiveEmbeddingModel,
 } from '../core/presets.js';
+import {
+    getSettings,
+    setSetting,
+    patchSettings,
+    mutateSettings,
+    flushSettings,
+} from '../core/settings-store.js';
 
 /**
  * Renders the VectFox settings UI
@@ -59,9 +66,13 @@ import {
 export function renderSettings(containerId, settings, callbacks) {
     log.lifecycle('VectFox UI: Rendering settings...');
 
-    // Ensure extension_settings.vectfox exists before any UI event handlers fire
-    if (!extension_settings.vectfox) {
-        extension_settings.vectfox = {};
+    // Ensure extension_settings.vectfox exists before any UI event handlers fire.
+    // In production index.js passes extension_settings.vectfox itself; in tests a
+    // standalone object may be passed while extension_settings.vectfox is empty.
+    if (!extension_settings.vectfox || typeof extension_settings.vectfox !== 'object') {
+        extension_settings.vectfox = (settings && typeof settings === 'object') ? settings : {};
+    } else if (settings && settings !== extension_settings.vectfox && Object.keys(extension_settings.vectfox).length === 0) {
+        Object.assign(extension_settings.vectfox, settings);
     }
 
     const html = `
@@ -1835,17 +1846,15 @@ export async function refreshWIStatus() {
     const $status = $('#VectFox_wi_status');
     if (!$status.length) return;
 
-    const settings = extension_settings.vectfox || {};
+    const settings = getSettings();
     const $wiCheckbox = $('#VectFox_enabled_world_info');
 
     // The WI checkbox mirrors the activation state: checked iff at least one own-persona
     // lorebook is active for the current chat. Two helpers to keep the persist/UI sync identical
     // across the three exit paths below.
     const _setWIEnabled = (enabled) => {
-        if (settings.enabled_world_info !== enabled) {
-            settings.enabled_world_info = enabled;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        if (getSettings().enabled_world_info !== enabled) {
+            setSetting('enabled_world_info', enabled, { immediate: true });
         }
         if ($wiCheckbox.length && $wiCheckbox.prop('checked') !== enabled) {
             $wiCheckbox.prop('checked', enabled);
@@ -2188,7 +2197,47 @@ async function showAutoSyncConfirmModal(allMatches, settings) {
  * @param {object} settings - VectFox settings object
  * @param {object} callbacks - Callback functions
  */
-function bindSettingsEvents(settings, callbacks) {
+function bindSettingsEvents(_initialSettings, callbacks) {
+    // Always read/write live extension_settings.vectfox via getSettings() /
+    // setSetting() so handlers can never hold a detached snapshot or overwrite
+    // unrelated keys (like collections/locks) via Object.assign.
+    const settings = getSettings();
+
+    // Shared helper for numeric <input type="number"> controls:
+    //   - `input`: persists valid numbers via debounced save; ignores transient
+    //     empty/NaN states while the user clears the field to type a new value.
+    //   - `change` (blur/commit): clamps & flushes immediately via saveSettings(),
+    //     restoring the last valid value if the field was left blank.
+    const _bindNumberField = (selector, key, {
+        fallback,
+        min = -Infinity,
+        max = Infinity,
+        parse = (raw) => parseInt(raw, 10),
+        initialValue = undefined,
+    }) => {
+        const $el = $(selector);
+        const startVal = initialValue !== undefined ? initialValue : (getSettings()[key] ?? fallback);
+        $el.val(startVal).on('input change', function(e) {
+            const raw = String($(this).val() ?? '').trim();
+            const parsed = raw === '' ? NaN : parse(raw);
+            const isCommit = e.type === 'change';
+            if (isNaN(parsed)) {
+                if (isCommit) {
+                    const restored = getSettings()[key] ?? fallback;
+                    $(this).val(restored);
+                    setSetting(key, restored, { immediate: true });
+                }
+                return;
+            }
+            const clamped = Math.max(min, Math.min(max, parsed));
+            if (isCommit && clamped !== parsed) {
+                $(this).val(clamped);
+            }
+            setSetting(key, clamped, { immediate: isCommit });
+        });
+        return $el;
+    };
+
     // Forward-declared so the vector-backend change handler can call it; the
     // real implementation is assigned later when the EventBase weight inputs
     // are wired up. The optional-call `?.()` at the call site guards against
@@ -2201,16 +2250,17 @@ function bindSettingsEvents(settings, callbacks) {
         .on('input', async function() {
             const enabling = $(this).prop('checked');
             const $checkbox = $(this);
+            const liveSettings = getSettings();
 
             const { getChatAutoSyncStatus } = await import('../core/eventbase-workflow.js');
             const { setCollectionAutoSync, setCollectionLock, removeCollectionLock } = await import('../core/collection-metadata.js');
-            const status = getChatAutoSyncStatus(settings);
+            const status = getChatAutoSyncStatus(liveSettings);
             const chatId = getCurrentChatId();
 
             if (status.state === 'no-chat') {
                 toastr.warning('Open a chat first before enabling auto-sync');
                 $checkbox.prop('checked', false);
-                await refreshAutoSyncCheckbox(settings);
+                await refreshAutoSyncCheckbox(liveSettings);
                 return;
             }
 
@@ -2240,7 +2290,7 @@ function bindSettingsEvents(settings, callbacks) {
                     const { stampAutoSyncMarker } = await import('../core/eventbase-store.js');
                     const { getChatUUID } = await import('../core/collection-ids.js');
                     const uuid = getChatUUID();
-                    if (uuid) await stampAutoSyncMarker(uuid, settings);
+                    if (uuid) await stampAutoSyncMarker(uuid, getSettings());
                 } catch (err) {
                     log.warn('[VectFox] Failed to stamp auto-sync marker on enable:', err?.message || err);
                 }
@@ -2273,7 +2323,7 @@ function bindSettingsEvents(settings, callbacks) {
                 }
             }
 
-            await refreshAutoSyncCheckbox(settings);
+            await refreshAutoSyncCheckbox(getSettings());
             document.dispatchEvent(new CustomEvent('vectfox:collections-updated'));
         });
 
@@ -2294,21 +2344,18 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_summarize_provider')
         .val(settings.summarize_provider || 'openrouter')
         .on('change', function() {
-            settings.summarize_provider = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-            updateSummarizeUI(settings.summarize_provider);
+            const val = String($(this).val());
+            setSetting('summarize_provider', val, { immediate: true });
+            updateSummarizeUI(val);
         });
     updateSummarizeUI(settings.summarize_provider || 'openrouter');
 
     $('#VectFox_summarize_model')
         .val(settings.summarize_model || '')
-        .on('input change', function() {
+        .on('input change', function(e) {
             // Bind 'input' too — 'change' alone only fires on blur, so clicking Vectorize
             // immediately after typing would skip the save.
-            settings.summarize_model = String($(this).val()).trim();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('summarize_model', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
 
     // "Choose" button — fetches model list from the configured provider and populates a dropdown
@@ -2316,7 +2363,7 @@ function bindSettingsEvents(settings, callbacks) {
         const $btn = $(this);
         const $list = $('#VectFox_summarize_model_list');
         const $input = $('#VectFox_summarize_model');
-        const provider = settings.summarize_provider || 'openrouter';
+        const provider = getSettings().summarize_provider || 'openrouter';
 
         const originalHtml = $btn.html();
         $btn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Loading…');
@@ -2331,7 +2378,7 @@ function bindSettingsEvents(settings, callbacks) {
                 const data = await resp.json();
                 models = (data?.data || []).map(m => ({ id: m.id, label: m.name ? `${m.id} — ${m.name}` : m.id }));
             } else if (provider === 'vllm') {
-                const baseUrl = (settings.summarize_vllm_url || '').replace(/\/$/, '').replace(/\/v1$/, '');
+                const baseUrl = (getSettings().summarize_vllm_url || '').replace(/\/$/, '').replace(/\/v1$/, '');
                 if (!baseUrl) {
                     toastr.error('Set the vLLM Base URL first.', 'vLLM not configured');
                     return;
@@ -2418,10 +2465,8 @@ function bindSettingsEvents(settings, callbacks) {
 
     $('#VectFox_summarize_vllm_url')
         .val(settings.summarize_vllm_url || '')
-        .on('change', function() {
-            settings.summarize_vllm_url = String($(this).val()).trim();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('summarize_vllm_url', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
 
     // vLLM API key (summarize input) — writes to SECRET_KEYS.CUSTOM
@@ -2544,27 +2589,22 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_agentic_retrieval_enabled')
         .prop('checked', !!settings.agentic_retrieval_enabled)
         .on('change', function() {
-            settings.agentic_retrieval_enabled = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('agentic_retrieval_enabled', $(this).prop('checked'), { immediate: true });
         });
 
     $('#VectFox_agentic_provider')
         .val(settings.agentic_retrieval_provider || '')
         .on('change', function() {
-            settings.agentic_retrieval_provider = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-            updateAgenticUI(settings.agentic_retrieval_provider);
+            const val = String($(this).val());
+            setSetting('agentic_retrieval_provider', val, { immediate: true });
+            updateAgenticUI(val);
         });
     updateAgenticUI(settings.agentic_retrieval_provider || '');
 
     $('#VectFox_agentic_model')
         .val(settings.agentic_retrieval_model || '')
-        .on('input change', function() {
-            settings.agentic_retrieval_model = String($(this).val()).trim();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('agentic_retrieval_model', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
 
     // AgentMode OpenRouter input — writes to SECRET_KEYS.OPENROUTER
@@ -2603,10 +2643,8 @@ function bindSettingsEvents(settings, callbacks) {
 
     $('#VectFox_agentic_vllm_url')
         .val(settings.agentic_retrieval_vllm_url || '')
-        .on('change', function() {
-            settings.agentic_retrieval_vllm_url = String($(this).val()).trim();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('agentic_retrieval_vllm_url', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
 
     // AgentMode vLLM input — writes to SECRET_KEYS.CUSTOM (shared with
@@ -2663,50 +2701,43 @@ function bindSettingsEvents(settings, callbacks) {
         const startVal = Number(settings[settingKey] ?? defaultVal);
         $(inputId).val(startVal);
         $(valSpanId).text(startVal);
-        $(inputId).on('input', function() {
+        $(inputId).on('input change', function(e) {
             const v = Number($(this).val());
-            settings[settingKey] = v;
             $(valSpanId).text(v);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting(settingKey, v, { immediate: e.type === 'change' });
         });
     };
     bindAgenticSlider('#VectFox_agentic_chat_depth', '#VectFox_agentic_chat_depth_val', 'agentic_retrieval_chat_depth', 3);
     bindAgenticSlider('#VectFox_agentic_candidates', '#VectFox_agentic_candidates_val', 'agentic_retrieval_candidates_to_show', 12);
     bindAgenticSlider('#VectFox_agentic_max_queries', '#VectFox_agentic_max_queries_val', 'agentic_retrieval_max_queries', 4);
 
-    $('#VectFox_agentic_timeout')
-        .val(Number(settings.agentic_retrieval_timeout_ms ?? 30000))
-        .on('change input', function() {
-            const v = Number($(this).val());
-            settings.agentic_retrieval_timeout_ms = Math.max(1000, Math.min(60000, v || 30000));
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_agentic_timeout', 'agentic_retrieval_timeout_ms', {
+        fallback: 30000,
+        min: 1000,
+        max: 60000,
+        initialValue: Number(settings.agentic_retrieval_timeout_ms ?? 30000),
+    });
 
     $('#VectFox_agentic_debug')
         .prop('checked', settings.debug_domain?.agent || false)
         .on('change', function() {
-            if (!settings.debug_domain) settings.debug_domain = {};
-            settings.debug_domain.agent = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            const checked = $(this).prop('checked');
+            mutateSettings((live) => {
+                if (!live.debug_domain || typeof live.debug_domain !== 'object') live.debug_domain = {};
+                live.debug_domain.agent = checked;
+            }, { immediate: true });
         });
 
     $('#VectFox_agentic_filters_enabled')
         .prop('checked', settings.agentic_filters_enabled !== false)
         .on('change', function() {
-            settings.agentic_filters_enabled = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('agentic_filters_enabled', $(this).prop('checked'), { immediate: true });
         });
 
     $('#VectFox_agentic_gate_enabled')
         .prop('checked', settings.agentic_gate_enabled !== false)
         .on('change', function() {
-            settings.agentic_gate_enabled = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('agentic_gate_enabled', $(this).prop('checked'), { immediate: true });
         });
 
     // ─── Auto-Reformat (Document/URL/Wiki/YouTube LLM restructuring) ───────────────
@@ -2720,39 +2751,32 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_reformat_provider')
         .val(settings.reformat_provider || '')
         .on('change', function() {
-            settings.reformat_provider = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-            updateReformatProviderUI(settings.reformat_provider);
+            const val = String($(this).val());
+            setSetting('reformat_provider', val, { immediate: true });
+            updateReformatProviderUI(val);
         });
     updateReformatProviderUI(settings.reformat_provider || '');
 
     $('#VectFox_reformat_model')
         .val(settings.reformat_model || '')
-        .on('input change', function() {
-            settings.reformat_model = String($(this).val()).trim();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('reformat_model', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
 
     $('#VectFox_reformat_vllm_url')
         .val(settings.reformat_vllm_url || '')
-        .on('change', function() {
-            settings.reformat_vllm_url = String($(this).val()).trim();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('reformat_vllm_url', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
 
     const bindReformatSlider = (inputId, valSpanId, settingKey, defaultVal) => {
         const startVal = Number(settings[settingKey] ?? defaultVal);
         $(inputId).val(startVal);
         $(valSpanId).text(startVal);
-        $(inputId).on('input', function() {
+        $(inputId).on('input change', function(e) {
             const v = Number($(this).val());
-            settings[settingKey] = v;
             $(valSpanId).text(v);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting(settingKey, v, { immediate: e.type === 'change' });
         });
     };
     bindReformatSlider('#VectFox_reformat_batch_chars', '#VectFox_reformat_batch_chars_val', 'reformat_batch_chars', 10000);
@@ -2761,97 +2785,76 @@ function bindSettingsEvents(settings, callbacks) {
     bindReformatSlider('#VectFox_reformat_name_fuzzy_threshold', '#VectFox_reformat_name_fuzzy_threshold_val', 'reformat_name_fuzzy_threshold', 0.8);
     bindReformatSlider('#VectFox_reformat_concurrency', '#VectFox_reformat_concurrency_val', 'reformat_concurrency', 2);
 
-    $('#VectFox_reformat_timeout_ms')
-        .val(Number(settings.reformat_timeout_ms ?? 90000))
-        .on('change input', function() {
-            const v = Number($(this).val());
-            settings.reformat_timeout_ms = Math.max(10000, v || 90000);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_reformat_timeout_ms', 'reformat_timeout_ms', {
+        fallback: 90000,
+        min: 10000,
+        initialValue: Number(settings.reformat_timeout_ms ?? 90000),
+    });
 
     $('#VectFox_reformat_reasoning_effort')
         .val(settings.reformat_reasoning_effort || '')
         .on('change', function () {
-            settings.reformat_reasoning_effort = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('reformat_reasoning_effort', String($(this).val()), { immediate: true });
         });
 
     $('#VectFox_reformat_ledger_detail')
         .val(settings.reformat_ledger_detail === 'names' ? 'names' : 'full')
         .on('change', function () {
-            settings.reformat_ledger_detail = $(this).val() === 'names' ? 'names' : 'full';
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('reformat_ledger_detail', $(this).val() === 'names' ? 'names' : 'full', { immediate: true });
         });
 
     $('#VectFox_reformat_single_pass')
         .prop('checked', settings.reformat_single_pass === true)
         .on('change', function () {
-            settings.reformat_single_pass = $(this).prop('checked');
-            $('#VectFox_reformat_single_pass_row').toggle(settings.reformat_single_pass);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            const checked = $(this).prop('checked');
+            $('#VectFox_reformat_single_pass_row').toggle(checked);
+            setSetting('reformat_single_pass', checked, { immediate: true });
         });
     $('#VectFox_reformat_single_pass_row').toggle(settings.reformat_single_pass === true);
 
-    $('#VectFox_reformat_single_pass_timeout_ms')
-        .val(Number(settings.reformat_single_pass_timeout_ms ?? 600000))
-        .on('change', function () {
-            const v = parseInt(String($(this).val()), 10);
-            settings.reformat_single_pass_timeout_ms = Math.max(60000, v || 600000);
-            $(this).val(settings.reformat_single_pass_timeout_ms);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_reformat_single_pass_timeout_ms', 'reformat_single_pass_timeout_ms', {
+        fallback: 600000,
+        min: 60000,
+        initialValue: Number(settings.reformat_single_pass_timeout_ms ?? 600000),
+    });
 
     $('#VectFox_reformat_enable_planning_pass')
         .prop('checked', settings.reformat_enable_planning_pass !== false)
         .on('change', function() {
-            settings.reformat_enable_planning_pass = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('reformat_enable_planning_pass', $(this).prop('checked'), { immediate: true });
         });
 
     $('#VectFox_reformat_enable_polish_pass')
         .prop('checked', settings.reformat_enable_polish_pass !== false)
         .on('change', function() {
-            settings.reformat_enable_polish_pass = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('reformat_enable_polish_pass', $(this).prop('checked'), { immediate: true });
         });
 
     $('#VectFox_reformat_enable_repair_pass')
         .prop('checked', settings.reformat_enable_repair_pass !== false)
         .on('change', function() {
-            settings.reformat_enable_repair_pass = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('reformat_enable_repair_pass', $(this).prop('checked'), { immediate: true });
         });
 
     $('#VectFox_reformat_enable_linking_pass')
         .prop('checked', settings.reformat_enable_linking_pass || false)
         .on('change', function() {
-            settings.reformat_enable_linking_pass = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('reformat_enable_linking_pass', $(this).prop('checked'), { immediate: true });
         });
 
     $('#VectFox_reformat_custom_prompt')
         .val(settings.reformat_custom_prompt || '')
-        .on('change', function() {
-            settings.reformat_custom_prompt = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('reformat_custom_prompt', String($(this).val()), { immediate: e.type === 'change' });
         });
 
     // Helper: update visibility of native-hybrid-dependent UI elements
     function updateNativeHybridUI() {
-        const backend       = settings.vector_backend || 'standard';
-        const method        = settings.keyword_scoring_method || 'hybrid';
+        const s = getSettings();
+        const backend       = s.vector_backend || 'standard';
+        const method        = s.keyword_scoring_method || 'hybrid';
         const supportsNative = backend === 'qdrant';
-        const preferNative  = settings.hybrid_native_prefer !== false;
+        const preferNative  = s.hybrid_native_prefer !== false;
         const nativeActive  = supportsNative && preferNative;        // A3
         const isHybridMode  = !nativeActive && method === 'hybrid';  // A2 (or Qdrant+prefer=false fallback)
         const isBM25Mode    = !nativeActive && method === 'bm25';    // A1
@@ -2880,22 +2883,22 @@ function bindSettingsEvents(settings, callbacks) {
     // Only rewrites settings that make sense for the new backend — does not touch user-tuned values
     // like rrf_k, vector/text weights, or BM25 k1/b.
     function applyBackendHybridDefaults(backend) {
+        const cur = getSettings();
         const isNative = backend === 'qdrant';
-        if (isNative) {
-            // Qdrant: prefer native hybrid, RRF fusion
-            settings.hybrid_native_prefer = true;
-            settings.hybrid_fusion_method = settings.hybrid_fusion_method || 'rrf';
-        } else {
-            // Standard: no native hybrid, BM25 fast re-rank, RRF fusion
-            settings.hybrid_native_prefer = false;
-            settings.keyword_scoring_method = settings.keyword_scoring_method || 'hybrid';
-            settings.hybrid_fusion_method = settings.hybrid_fusion_method || 'rrf';
-        }
+        const patch = isNative
+            ? {
+                hybrid_native_prefer: true,
+                hybrid_fusion_method: cur.hybrid_fusion_method || 'rrf',
+            }
+            : {
+                hybrid_native_prefer: false,
+                keyword_scoring_method: cur.keyword_scoring_method || 'hybrid',
+                hybrid_fusion_method: cur.hybrid_fusion_method || 'rrf',
+            };
+        const live = patchSettings(patch, { immediate: true });
         // Sync UI controls
-        $('#VectFox_keyword_scoring_method').val(settings.keyword_scoring_method || 'hybrid');
-        $('#VectFox_hybrid_fusion_method').val(settings.hybrid_fusion_method || 'rrf');
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
+        $('#VectFox_keyword_scoring_method').val(live.keyword_scoring_method || 'hybrid');
+        $('#VectFox_hybrid_fusion_method').val(live.hybrid_fusion_method || 'rrf');
     }
 
     const _syncQdrantModeVisibility = (useCloud) => {
@@ -2912,10 +2915,11 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_vector_backend')
         .val(settings.vector_backend || 'qdrant')
         .on('change', function() {
-            settings.vector_backend = String($(this).val());
+            const backend = String($(this).val());
+            setSetting('vector_backend', backend, { immediate: true });
 
             // Show/hide Qdrant settings
-            if (settings.vector_backend === 'qdrant') {
+            if (backend === 'qdrant') {
                 $('#VectFox_qdrant_settings').show();
 
                 // Qdrant hard-requires the Similharity server plugin (no native
@@ -2945,9 +2949,9 @@ function bindSettingsEvents(settings, callbacks) {
             // than on Qdrant. But the run no longer crashes, and total wall time
             // is still much better than the legacy batched-POST behavior under
             // OpenRouter timeouts.
-            applyBackendHybridDefaults(settings.vector_backend);
+            applyBackendHybridDefaults(backend);
             updateNativeHybridUI();
-            log.lifecycle(`VectFox: Vector backend changed to ${settings.vector_backend}`);
+            log.lifecycle(`VectFox: Vector backend changed to ${backend}`);
             // Reset health cache so new backend gets properly initialized
             resetBackendHealth();
             // Refresh Cosine weight availability — backend switch may have
@@ -2959,23 +2963,22 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_qdrant_use_cloud')
         .prop('checked', settings.qdrant_use_cloud || false)
         .on('change', async function() {
-            settings.qdrant_use_cloud = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            const useCloud = $(this).prop('checked');
+            const live = setSetting('qdrant_use_cloud', useCloud, { immediate: true });
 
-            _syncQdrantModeVisibility(settings.qdrant_use_cloud);
+            _syncQdrantModeVisibility(useCloud);
 
             // Reset backend health to force re-initialization with new config
             log.lifecycle('VectFox: Qdrant mode changed, forcing re-initialization...');
             resetBackendHealth('qdrant');
 
             // Proactively reinitialize if Qdrant is the current backend
-            if (settings.vector_backend === 'qdrant') {
+            if (live.vector_backend === 'qdrant') {
                 try {
                     const { initializeBackend } = await import('../backends/backend-manager.js');
-                    await initializeBackend('qdrant', settings, false);
+                    await initializeBackend('qdrant', live, false);
                     toastr.success(
-                        `Qdrant re-initialized in ${settings.qdrant_use_cloud ? 'cloud' : 'local'} mode`,
+                        `Qdrant re-initialized in ${useCloud ? 'cloud' : 'local'} mode`,
                         'VectFox'
                     );
                 } catch (e) {
@@ -2989,27 +2992,21 @@ function bindSettingsEvents(settings, callbacks) {
     // Qdrant settings
     $('#VectFox_qdrant_host')
         .val(settings.qdrant_host || 'localhost')
-        .on('input', function() {
-            settings.qdrant_host = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('qdrant_host', String($(this).val()), { immediate: e.type === 'change' });
         });
 
-    $('#VectFox_qdrant_port')
-        .val(settings.qdrant_port || 6333)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            settings.qdrant_port = isNaN(value) ? 6333 : value;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_qdrant_port', 'qdrant_port', {
+        fallback: 6333,
+        min: 1,
+        max: 65535,
+        initialValue: settings.qdrant_port || 6333,
+    });
 
     $('#VectFox_qdrant_url')
         .val(settings.qdrant_url || '')
-        .on('input', function() {
-            settings.qdrant_url = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('qdrant_url', String($(this).val()), { immediate: e.type === 'change' });
         });
 
     // Qdrant API key — stored in ST's secret_state under custom slot
@@ -3019,7 +3016,7 @@ function bindSettingsEvents(settings, callbacks) {
     // Pre-migration users still on plaintext see their value masked from
     // settings.qdrant_api_key during the transition window.
     const updateQdrantKeyDisplay = async () => {
-        const legacyPlaintext = getQdrantApiKey(settings);
+        const legacyPlaintext = getQdrantApiKey(getSettings());
         if (legacyPlaintext) {
             const masked = legacyPlaintext.length > 4
                 ? '*'.repeat(Math.min(legacyPlaintext.length - 4, 8)) + legacyPlaintext.slice(-4)
@@ -3063,9 +3060,7 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_qdrant_multitenancy')
         .prop('checked', settings.qdrant_multitenancy || false)
         .on('change', function() {
-            settings.qdrant_multitenancy = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('qdrant_multitenancy', $(this).prop('checked'), { immediate: true });
         });
 
     // Show Qdrant settings if backend is qdrant
@@ -3077,27 +3072,25 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_source')
         .val(settings.source)
         .on('change', function() {
-            settings.source = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-            toggleProviderSettings(settings.source, settings);
-            log.lifecycle(`VectFox: Embedding provider changed to ${settings.source}`);
+            const source = String($(this).val());
+            const live = setSetting('source', source, { immediate: true });
+            toggleProviderSettings(source, live);
+            log.lifecycle(`VectFox: Embedding provider changed to ${source}`);
             // Reset health cache since provider change may affect backend connectivity
             resetBackendHealth();
         });
 
     // Score threshold
+    const initialScoreThreshold = Number(settings.score_threshold ?? 0.25);
     $('#VectFox_score_threshold')
-        .val(settings.score_threshold)
-        .on('input', function() {
+        .val(isNaN(initialScoreThreshold) ? 0.25 : initialScoreThreshold)
+        .on('input change', function(e) {
             const value = parseFloat($(this).val());
-            const safeValue = isNaN(value) ? 0.3 : value;
+            const safeValue = isNaN(value) ? 0.25 : value;
             $('#VectFox_threshold_value').text(safeValue.toFixed(2));
-            settings.score_threshold = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('score_threshold', safeValue, { immediate: e.type === 'change' });
         });
-    $('#VectFox_threshold_value').text(settings.score_threshold.toFixed(2));
+    $('#VectFox_threshold_value').text((isNaN(initialScoreThreshold) ? 0.25 : initialScoreThreshold).toFixed(2));
 
     // "Skip Already-Visible Events" (legacy key name: deduplication_depth).
     // Default 0 = filter disabled. See settings comment in index.js — the assumption
@@ -3105,13 +3098,11 @@ function bindSettingsEvents(settings, callbacks) {
     // practice), so this is opt-in only.
     $('#VectFox_deduplication_depth')
         .val(settings.deduplication_depth ?? 0)
-        .on('input', function() {
-            const value = parseInt($(this).val());
+        .on('input change', function(e) {
+            const value = parseInt($(this).val(), 10);
             const safeValue = isNaN(value) ? 0 : Math.max(0, value);
             $('#VectFox_deduplication_depth_value').text(safeValue);
-            settings.deduplication_depth = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('deduplication_depth', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_deduplication_depth_value').text(settings.deduplication_depth ?? 0);
 
@@ -3120,13 +3111,11 @@ function bindSettingsEvents(settings, callbacks) {
     // 0 = temporal dedup fully disabled.
     $('#VectFox_eventbase_dedup_window_gap')
         .val(settings.eventbase_dedup_window_gap ?? 10)
-        .on('input', function() {
-            const value = parseInt($(this).val());
+        .on('input change', function(e) {
+            const value = parseInt($(this).val(), 10);
             const safeValue = isNaN(value) ? 10 : Math.max(0, Math.min(200, value));
             $('#VectFox_eventbase_dedup_window_gap_val').text(safeValue);
-            settings.eventbase_dedup_window_gap = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_dedup_window_gap', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_eventbase_dedup_window_gap_val').text(settings.eventbase_dedup_window_gap ?? 10);
 
@@ -3135,13 +3124,11 @@ function bindSettingsEvents(settings, callbacks) {
     // eventbase-retrieval.js (around the `_finalScore` formula).
     $('#VectFox_eventbase_anchor_boost')
         .val(settings.eventbase_anchor_boost ?? 0.20)
-        .on('input', function() {
+        .on('input change', function(e) {
             const value = parseFloat($(this).val());
             const safeValue = isNaN(value) ? 0.20 : Math.max(0, Math.min(0.5, value));
             $('#VectFox_eventbase_anchor_boost_val').text(safeValue.toFixed(2));
-            settings.eventbase_anchor_boost = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_anchor_boost', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_eventbase_anchor_boost_val').text(
         (typeof settings.eventbase_anchor_boost === 'number' ? settings.eventbase_anchor_boost : 0.20).toFixed(2)
@@ -3151,10 +3138,9 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_keyword_scoring_method')
         .val(settings.keyword_scoring_method || 'hybrid')
         .on('change', function() {
-            settings.keyword_scoring_method = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-            log.lifecycle(`VectFox: Keyword scoring method changed to ${settings.keyword_scoring_method}`);
+            const method = String($(this).val());
+            setSetting('keyword_scoring_method', method, { immediate: true });
+            log.lifecycle(`VectFox: Keyword scoring method changed to ${method}`);
             updateNativeHybridUI();
         });
 
@@ -3162,35 +3148,30 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_hybrid_keyword_level')
         .val(settings.hybrid_keyword_level || 'balance')
         .on('change', function() {
-            settings.hybrid_keyword_level = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-            log.lifecycle(`VectFox: Hybrid keyword level changed to ${settings.hybrid_keyword_level}`);
+            const level = String($(this).val());
+            setSetting('hybrid_keyword_level', level, { immediate: true });
+            log.lifecycle(`VectFox: Hybrid keyword level changed to ${level}`);
         });
 
     // BM25 k1 parameter
     $('#VectFox_bm25_k1')
         .val(settings.bm25_k1 || 1.5)
-        .on('input', function() {
+        .on('input change', function(e) {
             const value = parseFloat($(this).val());
             const safeValue = isNaN(value) ? 1.5 : value;
             $('#VectFox_bm25_k1_value').text(safeValue.toFixed(1));
-            settings.bm25_k1 = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('bm25_k1', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_bm25_k1_value').text((settings.bm25_k1 || 1.5).toFixed(1));
 
     // BM25 b parameter
     $('#VectFox_bm25_b')
         .val(settings.bm25_b || 0.75)
-        .on('input', function() {
+        .on('input change', function(e) {
             const value = parseFloat($(this).val());
             const safeValue = isNaN(value) ? 0.75 : value;
             $('#VectFox_bm25_b_value').text(safeValue.toFixed(2));
-            settings.bm25_b = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('bm25_b', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_bm25_b_value').text((settings.bm25_b || 0.75).toFixed(2));
 
@@ -3198,9 +3179,7 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_bm25_use_corpus_idf')
         .prop('checked', settings.bm25_use_corpus_idf === true)
         .on('change', function() {
-            settings.bm25_use_corpus_idf = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('bm25_use_corpus_idf', $(this).prop('checked'), { immediate: true });
         });
 
     // ========== Hybrid Search Settings ==========
@@ -3209,14 +3188,13 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_hybrid_fusion_method')
         .val(settings.hybrid_fusion_method || 'rrf')
         .on('change', function() {
-            settings.hybrid_fusion_method = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            const method = String($(this).val());
+            setSetting('hybrid_fusion_method', method, { immediate: true });
             // Show weights only for weighted method, RRF settings for RRF
-            const isWeighted = settings.hybrid_fusion_method === 'weighted';
+            const isWeighted = method === 'weighted';
             $('#VectFox_hybrid_weights').toggle(isWeighted);
             $('#VectFox_hybrid_rrf_settings').toggle(!isWeighted);
-            log.lifecycle(`VectFox: Hybrid fusion method changed to ${settings.hybrid_fusion_method}`);
+            log.lifecycle(`VectFox: Hybrid fusion method changed to ${method}`);
         });
     // Initialize visibility based on current method
     const isWeightedMethod = (settings.hybrid_fusion_method || 'rrf') === 'weighted';
@@ -3226,39 +3204,33 @@ function bindSettingsEvents(settings, callbacks) {
     // Vector weight slider
     $('#VectFox_hybrid_vector_weight')
         .val(settings.hybrid_vector_weight ?? 0.5)
-        .on('input', function() {
+        .on('input change', function(e) {
             const value = parseFloat($(this).val());
             const safeValue = isNaN(value) ? 0.5 : value;
             $('#VectFox_hybrid_vector_weight_value').text(safeValue.toFixed(1));
-            settings.hybrid_vector_weight = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('hybrid_vector_weight', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_hybrid_vector_weight_value').text((settings.hybrid_vector_weight ?? 0.5).toFixed(1));
 
     // Text weight slider
     $('#VectFox_hybrid_text_weight')
         .val(settings.hybrid_text_weight ?? 0.5)
-        .on('input', function() {
+        .on('input change', function(e) {
             const value = parseFloat($(this).val());
             const safeValue = isNaN(value) ? 0.5 : value;
             $('#VectFox_hybrid_text_weight_value').text(safeValue.toFixed(1));
-            settings.hybrid_text_weight = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('hybrid_text_weight', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_hybrid_text_weight_value').text((settings.hybrid_text_weight ?? 0.5).toFixed(1));
 
     // RRF K constant slider
     $('#VectFox_hybrid_rrf_k')
         .val(settings.hybrid_rrf_k || 60)
-        .on('input', function() {
-            const value = parseInt($(this).val());
+        .on('input change', function(e) {
+            const value = parseInt($(this).val(), 10);
             const safeValue = isNaN(value) ? 60 : value;
             $('#VectFox_hybrid_rrf_k_value').text(safeValue);
-            settings.hybrid_rrf_k = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('hybrid_rrf_k', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_hybrid_rrf_k_value').text(settings.hybrid_rrf_k || 60);
 
@@ -3267,37 +3239,28 @@ function bindSettingsEvents(settings, callbacks) {
 
     // Query depth (how many recent messages to include in search query)
     $('#VectFox_query_depth')
-        .val(settings.query || 2)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            const safeValue = isNaN(value) ? 2 : value;
+        .val(settings.query || 3)
+        .on('input change', function(e) {
+            const value = parseInt($(this).val(), 10);
+            const safeValue = isNaN(value) ? 3 : value;
             $('#VectFox_query_depth_value').text(safeValue);
-            settings.query = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('query', safeValue, { immediate: e.type === 'change' });
         });
-    $('#VectFox_query_depth_value').text(settings.query || 2);
+    $('#VectFox_query_depth_value').text(settings.query || 3);
 
     // Top K - number of results retrieved per collection (top-K)
-    $('#VectFox_topk')
-        .val((settings.top_k ?? settings.insert) || 3)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            const safeValue = isNaN(value) ? (settings.insert || 3) : value;
-            settings.top_k = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_topk', 'top_k', {
+        fallback: 6,
+        min: 1,
+        initialValue: (settings.top_k ?? 6) || 6,
+    });
 
     // Max Injected - overall limit on injected ChunkBase chunks (0 = no limit)
-    $('#VectFox_max_injected_chunks')
-        .val(settings.max_injected_chunks ?? 20)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            settings.max_injected_chunks = isNaN(value) || value < 0 ? 20 : value;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_max_injected_chunks', 'max_injected_chunks', {
+        fallback: 12,
+        min: 0,
+        initialValue: settings.max_injected_chunks ?? 12,
+    });
 
     // Auto-Sync independent window turns + Inject Last N Turn Summary
     const _renderAutoSyncWindowLabels = (turns) => {
@@ -3309,17 +3272,15 @@ function bindSettingsEvents(settings, callbacks) {
         const $slider = $('#VectFox_eventbase_autosync_window_turns');
         $('#VectFox_eventbase_inject_last_n_count_row').toggle(!!enabled);
         if (enabled) {
-            if (settings.eventbase_autosync_window_turns !== 1) {
-                settings.eventbase_autosync_window_turns = 1;
-                Object.assign(extension_settings.vectfox, settings);
-                saveSettingsDebounced();
+            if (getSettings().eventbase_autosync_window_turns !== 1) {
+                setSetting('eventbase_autosync_window_turns', 1, { immediate: true });
             }
             $slider.val(1).prop('disabled', true);
             _renderAutoSyncWindowLabels(1);
             $('#VectFox_autosync_window_hint').text('Locked to 1 turn (= 2 messages) while "Inject Last N Turn Summary" is enabled so every turn produces a summary.');
         } else {
             $slider.prop('disabled', false);
-            const turns = Math.max(1, Math.min(20, Number(settings.eventbase_autosync_window_turns) || 1));
+            const turns = Math.max(1, Math.min(20, Number(getSettings().eventbase_autosync_window_turns) || 1));
             $slider.val(turns);
             _renderAutoSyncWindowLabels(turns);
             $('#VectFox_autosync_window_hint').text('How many user+AI turns accumulate before Auto-Sync runs an EventBase extraction (always 0 overlap). Independent of Content Vectorizer backfill window size.');
@@ -3334,18 +3295,16 @@ function bindSettingsEvents(settings, callbacks) {
             _renderAutoSyncWindowLabels(val);
         })
         .on('change', async function() {
-            const prev = Math.max(1, Math.min(20, Number(settings.eventbase_autosync_window_turns) || 1));
+            const prev = Math.max(1, Math.min(20, Number(getSettings().eventbase_autosync_window_turns) || 1));
             const val = Math.max(1, Math.min(20, parseInt($(this).val(), 10) || 1));
-            settings.eventbase_autosync_window_turns = val;
+            const live = setSetting('eventbase_autosync_window_turns', val, { immediate: true });
             _renderAutoSyncWindowLabels(val);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
             if (prev !== val) {
                 try {
                     const { stampAutoSyncMarker } = await import('../core/eventbase-store.js');
                     const { getChatUUID } = await import('../core/collection-ids.js');
                     const uuid = getChatUUID();
-                    if (uuid) await stampAutoSyncMarker(uuid, settings);
+                    if (uuid) await stampAutoSyncMarker(uuid, live);
                 } catch (err) {
                     log.warn('VectFox: Failed to re-stamp auto-sync marker on window change:', err?.message || err);
                 }
@@ -3356,12 +3315,10 @@ function bindSettingsEvents(settings, callbacks) {
     const _initLastNCount = Math.max(1, Math.min(30, Number(settings.eventbase_inject_last_n_count) || 10));
     $('#VectFox_eventbase_inject_last_n_count')
         .val(_initLastNCount)
-        .on('input', function() {
+        .on('input change', function(e) {
             const val = Math.max(1, Math.min(30, parseInt($(this).val(), 10) || 10));
-            settings.eventbase_inject_last_n_count = val;
             $('#VectFox_eventbase_inject_last_n_count_val').text(val);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_inject_last_n_count', val, { immediate: e.type === 'change' });
         });
     $('#VectFox_eventbase_inject_last_n_count_val').text(_initLastNCount);
 
@@ -3369,9 +3326,7 @@ function bindSettingsEvents(settings, callbacks) {
         .prop('checked', settings.eventbase_inject_last_n_enabled === true)
         .on('change', function() {
             const enabled = $(this).prop('checked');
-            settings.eventbase_inject_last_n_enabled = enabled;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_inject_last_n_enabled', enabled, { immediate: true });
             _applyLastNLock(enabled);
         });
     _applyLastNLock(settings.eventbase_inject_last_n_enabled === true);
@@ -3380,35 +3335,27 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_autosync_popup')
         .prop('checked', settings.eventbase_autosync_popup !== false)
         .on('change', function() {
-            settings.eventbase_autosync_popup = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_autosync_popup', $(this).prop('checked'), { immediate: true });
         });
 
     // Auto-sync progress modal toggle (default: hidden)
     $('#VectFox_autosync_show_progress_modal')
         .prop('checked', settings.autosync_show_progress_modal === true)
         .on('change', function() {
-            settings.autosync_show_progress_modal = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('autosync_show_progress_modal', $(this).prop('checked'), { immediate: true });
         });
 
     // Retrieval popups
     $('#VectFox_retrieval_popup_on_start')
         .prop('checked', settings.retrieval_popup_on_start || false)
         .on('change', function() {
-            settings.retrieval_popup_on_start = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('retrieval_popup_on_start', $(this).prop('checked'), { immediate: true });
         });
 
     $('#VectFox_retrieval_popup_on_result')
         .prop('checked', settings.retrieval_popup_on_result || false)
         .on('change', function() {
-            settings.retrieval_popup_on_result = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('retrieval_popup_on_result', $(this).prop('checked'), { immediate: true });
         });
 
     // World Info Integration settings
@@ -3420,7 +3367,7 @@ function bindSettingsEvents(settings, callbacks) {
 
             // Single source of truth — getCollectionListing handles superadmin
             // bypass + creatorHandle ownership + isActive lock-state check.
-            const ownLorebookEntries = getCollectionListing(settings)
+            const ownLorebookEntries = getCollectionListing(getSettings())
                 .filter(e => e.isOwn && e.collectionId.startsWith('vf_lorebook_'));
 
             const chatId = getCurrentChatId();
@@ -3463,57 +3410,43 @@ function bindSettingsEvents(settings, callbacks) {
                 }
             }
 
-            settings.enabled_world_info = enabled;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('enabled_world_info', enabled, { immediate: true });
             $('#VectFox_world_info_settings').toggle(enabled);
         });
 
-    $('#VectFox_world_info_threshold')
-        .val(settings.world_info_threshold ?? 0.3)
-        .on('input', function() {
-            const value = parseFloat($(this).val());
-            const safeValue = isNaN(value) ? 0.3 : Math.max(0, Math.min(1, value));
-            settings.world_info_threshold = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_world_info_threshold', 'world_info_threshold', {
+        fallback: 0.3,
+        min: 0,
+        max: 1,
+        parse: (raw) => parseFloat(raw),
+        initialValue: settings.world_info_threshold ?? 0.3,
+    });
 
-    $('#VectFox_world_info_top_k')
-        .val(settings.world_info_top_k ?? 3)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            const safeValue = isNaN(value) ? 3 : Math.max(1, Math.min(20, value));
-            settings.world_info_top_k = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_world_info_top_k', 'world_info_top_k', {
+        fallback: 3,
+        min: 1,
+        max: 20,
+        initialValue: settings.world_info_top_k ?? 3,
+    });
 
-    $('#VectFox_world_info_query_depth')
-        .val(settings.world_info_query_depth ?? 3)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            const safeValue = isNaN(value) ? 3 : Math.max(1, Math.min(10, value));
-            settings.world_info_query_depth = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_world_info_query_depth', 'world_info_query_depth', {
+        fallback: 3,
+        min: 1,
+        max: 10,
+        initialValue: settings.world_info_query_depth ?? 3,
+    });
 
     $('#VectFox_world_info_retrieval_popup')
         .prop('checked', settings.world_info_retrieval_popup === true)
         .on('change', function() {
-            settings.world_info_retrieval_popup = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('world_info_retrieval_popup', $(this).prop('checked'), { immediate: true });
         });
 
     // Custom stopwords
     $('#VectFox_custom_stopwords')
         .val(settings.custom_stopwords || '')
-        .on('input', function() {
-            settings.custom_stopwords = $(this).val();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('custom_stopwords', $(this).val(), { immediate: e.type === 'change' });
         });
 
     // CJK tokenizer mode selector
@@ -3521,10 +3454,8 @@ function bindSettingsEvents(settings, callbacks) {
         .val(settings.cjk_tokenizer_mode || CJK_TOKENIZER_MODES.intl)
         .on('change', async function() {
             const mode = String($(this).val());
-            settings.cjk_tokenizer_mode = mode;
             setCjkTokenizerMode(mode);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('cjk_tokenizer_mode', mode, { immediate: true });
 
             if (mode === CJK_TOKENIZER_MODES.jieba) {
                 const ok = await ensureJiebaTokenizerLoaded();
@@ -3552,7 +3483,7 @@ function bindSettingsEvents(settings, callbacks) {
 
     // Chat auto-sync UI also follows the same events: collection list changes
     // (e.g. chat just got vectorized) and chat-changed shift the state.
-    const _refreshAutoSync = () => refreshAutoSyncCheckbox(extension_settings.vectfox);
+    const _refreshAutoSync = () => refreshAutoSyncCheckbox(getSettings());
     document.addEventListener('vectfox:collections-updated', _refreshAutoSync);
     document.addEventListener('vectfox:eventbase-synced', _refreshAutoSync);
 
@@ -3747,10 +3678,8 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_injection_position')
         .val(settings.position ?? 0)
         .on('change', function() {
-            const value = parseInt($(this).val());
-            settings.position = value;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            const value = parseInt($(this).val(), 10);
+            setSetting('position', value, { immediate: true });
             // Show/hide depth slider based on position
             $('#VectFox_injection_depth_row').toggle(value === 1);
         });
@@ -3760,34 +3689,28 @@ function bindSettingsEvents(settings, callbacks) {
     // Injection depth (for in-chat position)
     $('#VectFox_injection_depth')
         .val(settings.depth ?? 2)
-        .on('input', function() {
-            const value = parseInt($(this).val());
+        .on('input change', function(e) {
+            const value = parseInt($(this).val(), 10);
             const safeValue = isNaN(value) ? 2 : value;
             $('#VectFox_injection_depth_value').text(safeValue);
-            settings.depth = safeValue;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('depth', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_injection_depth_value').text(settings.depth ?? 2);
 
     // RAG Context settings
     $('#VectFox_rag_context')
         .val(settings.rag_context || '')
-        .on('input', function() {
-            settings.rag_context = $(this).val();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('rag_context', $(this).val(), { immediate: e.type === 'change' });
         });
 
     $('#VectFox_rag_xml_tag')
         .val(settings.rag_xml_tag || '')
-        .on('input', function() {
+        .on('input change', function(e) {
             // Sanitize: only allow alphanumeric, underscore, hyphen
             const sanitized = $(this).val().replace(/[^a-zA-Z0-9_-]/g, '');
             $(this).val(sanitized);
-            settings.rag_xml_tag = sanitized;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('rag_xml_tag', sanitized, { immediate: e.type === 'change' });
         });
 
     // Provider-specific settings
@@ -3795,20 +3718,17 @@ function bindSettingsEvents(settings, callbacks) {
     // Ollama alternative endpoint
     $('#VectFox_ollama_use_alt_endpoint')
         .prop('checked', settings.ollama_use_alt_endpoint)
-        .on('input', function() {
-            settings.ollama_use_alt_endpoint = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-            $('#VectFox_ollama_alt_endpoint_url').toggle(settings.ollama_use_alt_endpoint);
+        .on('input change', function() {
+            const checked = $(this).prop('checked');
+            setSetting('ollama_use_alt_endpoint', checked, { immediate: true });
+            $('#VectFox_ollama_alt_endpoint_url').toggle(checked);
         });
 
     $('#VectFox_ollama_alt_endpoint_url')
         .val(settings.ollama_alt_endpoint_url)
         .toggle(settings.ollama_use_alt_endpoint)
-        .on('input', function() {
-            settings.ollama_alt_endpoint_url = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('ollama_alt_endpoint_url', String($(this).val()), { immediate: e.type === 'change' });
         });
 
     // Ollama API key input removed 2026-05-26: ST itself has no SECRET_KEYS.OLLAMA
@@ -3824,37 +3744,30 @@ function bindSettingsEvents(settings, callbacks) {
     // vLLM alternative endpoint
     $('#VectFox_vllm_use_alt_endpoint')
         .prop('checked', settings.vllm_use_alt_endpoint)
-        .on('input', function() {
-            settings.vllm_use_alt_endpoint = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-            $('#VectFox_vllm_alt_endpoint_url').toggle(settings.vllm_use_alt_endpoint);
+        .on('input change', function() {
+            const checked = $(this).prop('checked');
+            setSetting('vllm_use_alt_endpoint', checked, { immediate: true });
+            $('#VectFox_vllm_alt_endpoint_url').toggle(checked);
         });
 
     $('#VectFox_vllm_alt_endpoint_url')
         .val(settings.vllm_alt_endpoint_url)
         .toggle(settings.vllm_use_alt_endpoint)
-        .on('input', function() {
-            settings.vllm_alt_endpoint_url = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('vllm_alt_endpoint_url', String($(this).val()), { immediate: e.type === 'change' });
         });
 
     // Ollama model
     $('#VectFox_ollama_model')
         .val(settings.ollama_model)
-        .on('input', function() {
-            settings.ollama_model = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('ollama_model', String($(this).val()), { immediate: e.type === 'change' });
         });
 
     $('#VectFox_ollama_keep')
         .prop('checked', settings.ollama_keep)
-        .on('input', function() {
-            settings.ollama_keep = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function() {
+            setSetting('ollama_keep', $(this).prop('checked'), { immediate: true });
         });
 
     // ─── Logging (core/log.js) ──────────────────────────────────────────
@@ -3866,28 +3779,27 @@ function bindSettingsEvents(settings, callbacks) {
     // ship in Phase 2 when their read sites migrate — until then their old
     // checkboxes below (Injection / Qdrant / Compare re-rank) stay on the old
     // flags so they keep working. See plans/logging-levels-and-classification.md.
-    const _ensureDebugDomain = () => {
-        if (!settings.debug_domain || typeof settings.debug_domain !== 'object') {
-            settings.debug_domain = {};
+    const _ensureDebugDomain = (target = getSettings()) => {
+        if (!target.debug_domain || typeof target.debug_domain !== 'object') {
+            target.debug_domain = {};
         }
-        return settings.debug_domain;
+        return target.debug_domain;
     };
 
     $('#VectFox_debug_verbosity')
         .val(settings.debug_verbosity || 'off')
         .on('change', function() {
-            settings.debug_verbosity = $(this).val();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('debug_verbosity', $(this).val(), { immediate: true });
         });
 
     // Raw LLM reply domain deep-dive → settings.debug_domain.raw_llm
     $('#VectFox_debug_domain_raw_llm')
-        .prop('checked', _ensureDebugDomain().raw_llm === true)
+        .prop('checked', _ensureDebugDomain(settings).raw_llm === true)
         .on('change', function() {
-            _ensureDebugDomain().raw_llm = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            const checked = $(this).prop('checked');
+            mutateSettings((live) => {
+                _ensureDebugDomain(live).raw_llm = checked;
+            }, { immediate: true });
         });
 
     // Injection debug toggle — drives debug_domain.injection, the unified
@@ -3896,10 +3808,10 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_injection_debug_logging')
         .prop('checked', settings.debug_domain?.injection || false)
         .on('change', function() {
-            if (!settings.debug_domain) settings.debug_domain = {};
-            settings.debug_domain.injection = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            const checked = $(this).prop('checked');
+            mutateSettings((live) => {
+                _ensureDebugDomain(live).injection = checked;
+            }, { immediate: true });
         });
 
     // Serial / pipelined toggle. Checkbox CHECKED == disable_pipeline == serial.
@@ -3909,9 +3821,7 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_eventbase_disable_pipeline')
         .prop('checked', settings.eventbase_disable_pipeline ?? false)
         .on('change', function() {
-            settings.eventbase_disable_pipeline = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_disable_pipeline', $(this).prop('checked'), { immediate: true });
         });
 
     // Group embedding-call toggle (default unchecked = parallel-split per item).
@@ -3923,9 +3833,7 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_vector_group_embedding_call')
         .prop('checked', !!settings.vector_group_embedding_call)
         .on('change', function() {
-            settings.vector_group_embedding_call = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('vector_group_embedding_call', $(this).prop('checked'), { immediate: true });
         });
 
     // Hedge toggle — boolean UI maps to a millisecond threshold so power users can tune
@@ -3937,31 +3845,27 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_vector_hedge_enabled')
         .prop('checked', (Number(settings.vector_hedge_after_ms) || 0) > 0)
         .on('change', function() {
-            settings.vector_hedge_after_ms = $(this).prop('checked') ? HEDGE_DEFAULT_THRESHOLD_MS : 0;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('vector_hedge_after_ms', $(this).prop('checked') ? HEDGE_DEFAULT_THRESHOLD_MS : 0, { immediate: true });
         });
 
     // EventBase native rerank toggle (A3 / Qdrant only).
     $('#VectFox_eventbase_native_rerank')
         .prop('checked', !!settings.eventbase_native_rerank)
         .on('change', function() {
-            settings.eventbase_native_rerank = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_native_rerank', $(this).prop('checked'), { immediate: true });
         });
 
     // ── EventBase settings ──────────────────────────────────────────────────
 
     // Helper: normalize re-rank weights to sum = 1.0
-    const _normalizeRerankWeights = () => {
+    const _normalizeRerankWeights = (target = getSettings()) => {
         const keys = ['rerank_w_cosine', 'rerank_w_importance', 'rerank_w_persist', 'rerank_w_recency'];
-        const values = keys.map(k => parseFloat(settings[`eventbase_${k}`]) || 0);
+        const values = keys.map(k => parseFloat(target[`eventbase_${k}`]) || 0);
         const total = values.reduce((a, b) => a + b, 0);
         if (total === 0) return;
         keys.forEach((k, i) => {
-            settings[`eventbase_${k}`] = Math.round((values[i] / total) * 1000) / 1000;
-            $(`#VectFox_eventbase_${k}`).val(settings[`eventbase_${k}`]);
+            target[`eventbase_${k}`] = Math.round((values[i] / total) * 1000) / 1000;
+            $(`#VectFox_eventbase_${k}`).val(target[`eventbase_${k}`]);
         });
     };
 
@@ -3969,12 +3873,10 @@ function bindSettingsEvents(settings, callbacks) {
     const _bindEventBaseRange = (id, settingKey, labelId) => {
         const $el = $(`#VectFox_eventbase_${id}`);
         $el.val(settings[settingKey] ?? $el.attr('min') ?? 0)
-            .on('input', function() {
+            .on('input change', function(e) {
                 const v = parseInt($(this).val(), 10);
-                settings[settingKey] = v;
                 if (labelId) $(`#VectFox_eventbase_${labelId}_val`).text(v);
-                Object.assign(extension_settings.vectfox, settings);
-                saveSettingsDebounced();
+                setSetting(settingKey, v, { immediate: e.type === 'change' });
             });
         if (labelId) $(`#VectFox_eventbase_${labelId}_val`).text(settings[settingKey] ?? $el.val());
     };
@@ -3988,33 +3890,29 @@ function bindSettingsEvents(settings, callbacks) {
     const _showMinSimilarity = v => $('#VectFox_eventbase_min_similarity_val').text(v > 0 ? v.toFixed(2) : 'Off');
     $('#VectFox_eventbase_min_similarity')
         .val(Number(settings.eventbase_min_similarity) || 0)
-        .on('input', function() {
+        .on('input change', function(e) {
             const v = Math.max(0, Math.min(0.9, parseFloat($(this).val()) || 0));
-            settings.eventbase_min_similarity = v;
             _showMinSimilarity(v);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_min_similarity', v, { immediate: e.type === 'change' });
         });
     _showMinSimilarity(Number(settings.eventbase_min_similarity) || 0);
 
     $('#VectFox_eventbase_injection_format')
         .val(settings.eventbase_injection_format || 'compact')
         .on('change', function() {
-            settings.eventbase_injection_format = String($(this).val() || 'compact').toLowerCase();
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('eventbase_injection_format', String($(this).val() || 'compact').toLowerCase(), { immediate: true });
         });
 
     // Number inputs (temperature, max_tokens, timeout_ms)
     const _bindEventBaseNumber = (id, settingKey) => {
         $(`#VectFox_eventbase_${id}`)
             .val(settings[settingKey] ?? '')
-            .on('change', function() {
-                const v = parseFloat($(this).val());
+            .on('input change', function(e) {
+                const raw = String($(this).val() ?? '').trim();
+                if (raw === '') return;
+                const v = parseFloat(raw);
                 if (!isNaN(v)) {
-                    settings[settingKey] = v;
-                    Object.assign(extension_settings.vectfox, settings);
-                    saveSettingsDebounced();
+                    setSetting(settingKey, v, { immediate: e.type === 'change' });
                 }
             });
     };
@@ -4030,10 +3928,10 @@ function bindSettingsEvents(settings, callbacks) {
             .on('change', function() {
                 const v = parseFloat($(this).val());
                 if (!isNaN(v) && v >= 0) {
-                    settings[`eventbase_${k}`] = v;
-                    _normalizeRerankWeights();
-                    Object.assign(extension_settings.vectfox, settings);
-                    saveSettingsDebounced();
+                    mutateSettings((live) => {
+                        live[`eventbase_${k}`] = v;
+                        _normalizeRerankWeights(live);
+                    }, { immediate: true });
                 }
             });
     });
@@ -4050,7 +3948,7 @@ function bindSettingsEvents(settings, callbacks) {
         const $group = $('#VectFox_eventbase_cosine_group');
         const $warn  = $('#VectFox_eventbase_cosine_plugin_warning');
         if ($input.length === 0) return;
-        const backend = settings.vector_backend || 'standard';
+        const backend = getSettings().vector_backend || 'standard';
         const pluginUp = await checkPluginAvailable();
         const inactive = backend === 'standard' && !pluginUp;
         $input.prop('disabled', inactive);
@@ -4060,15 +3958,15 @@ function bindSettingsEvents(settings, callbacks) {
     _refreshCosineWeightAvailability();
 
     $('#VectFox_eventbase_reset_weights').on('click', function() {
-        settings.eventbase_rerank_w_cosine    = 0.55;
-        settings.eventbase_rerank_w_importance = 0.20;
-        settings.eventbase_rerank_w_persist   = 0.15;
-        settings.eventbase_rerank_w_recency   = 0.10;
+        const live = patchSettings({
+            eventbase_rerank_w_cosine: 0.55,
+            eventbase_rerank_w_importance: 0.20,
+            eventbase_rerank_w_persist: 0.15,
+            eventbase_rerank_w_recency: 0.10,
+        }, { immediate: true });
         ['rerank_w_cosine', 'rerank_w_importance', 'rerank_w_persist', 'rerank_w_recency'].forEach(k => {
-            $(`#VectFox_eventbase_${k}`).val(settings[`eventbase_${k}`]);
+            $(`#VectFox_eventbase_${k}`).val(live[`eventbase_${k}`]);
         });
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
         toastr.success('Re-rank weights reset to defaults');
     });
 
@@ -4079,25 +3977,22 @@ function bindSettingsEvents(settings, callbacks) {
     // that will actually be sent at extraction time.
     (async () => {
         const { getEventBaseExtractionPrompt } = await import('../core/prompts-i18n.js');
-        const saved = settings.eventbase_custom_prompt || '';
-        const mode = settings.cjk_tokenizer_mode || 'intl';
+        const live = getSettings();
+        const saved = live.eventbase_custom_prompt || '';
+        const mode = live.cjk_tokenizer_mode || 'intl';
         $('#VectFox_eventbase_custom_prompt').val(saved || getEventBaseExtractionPrompt(mode));
     })();
 
-    $('#VectFox_eventbase_custom_prompt').on('input', function() {
-        settings.eventbase_custom_prompt = $(this).val();
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
+    $('#VectFox_eventbase_custom_prompt').on('input change', function(e) {
+        setSetting('eventbase_custom_prompt', $(this).val(), { immediate: e.type === 'change' });
     });
 
     // Reset prompt to built-in default for the current CJK Tokenizer Mode.
     $('#VectFox_eventbase_prompt_reset').on('click', async function() {
         const { getEventBaseExtractionPrompt } = await import('../core/prompts-i18n.js');
-        const mode = settings.cjk_tokenizer_mode || 'intl';
-        settings.eventbase_custom_prompt = '';
+        const mode = getSettings().cjk_tokenizer_mode || 'intl';
+        setSetting('eventbase_custom_prompt', '', { immediate: true });
         $('#VectFox_eventbase_custom_prompt').val(getEventBaseExtractionPrompt(mode));
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
         toastr.success(`Extraction prompt reset to ${mode} default`, 'EventBase');
     });
 
@@ -4106,7 +4001,8 @@ function bindSettingsEvents(settings, callbacks) {
     // displayed text matches what extraction will actually use. If the user
     // has a custom prompt, leave it alone — they explicitly customized it.
     $('#VectFox_cjk_tokenizer_mode').on('change.eventbasePromptSync', async function() {
-        if (settings.eventbase_custom_prompt && settings.eventbase_custom_prompt.trim()) return;
+        const live = getSettings();
+        if (live.eventbase_custom_prompt && live.eventbase_custom_prompt.trim()) return;
         const { getEventBaseExtractionPrompt } = await import('../core/prompts-i18n.js');
         const mode = $(this).val() || 'intl';
         $('#VectFox_eventbase_custom_prompt').val(getEventBaseExtractionPrompt(mode));
@@ -4117,10 +4013,8 @@ function bindSettingsEvents(settings, callbacks) {
     // vLLM model
     $('#VectFox_vllm_model')
         .val(settings.vllm_model)
-        .on('input', function() {
-            settings.vllm_model = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('vllm_model', String($(this).val()), { immediate: e.type === 'change' });
         });
 
     // vLLM API key (embedding input) — dual-write to SECRET_KEYS.CUSTOM
@@ -4173,10 +4067,8 @@ function bindSettingsEvents(settings, callbacks) {
     // OpenRouter model
     $('#VectFox_openrouter_model')
         .val(settings.openrouter_model)
-        .on('input', function() {
-            settings.openrouter_model = String($(this).val());
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            setSetting('openrouter_model', String($(this).val()), { immediate: e.type === 'change' });
         });
 
     // "Choose" button — fetches OpenRouter model list, filters to embedding-likely models
@@ -4314,46 +4206,39 @@ function bindSettingsEvents(settings, callbacks) {
         });
 
     // Rate Limiting
-    $('#VectFox_rate_limit_calls')
-        .val(settings.rate_limit_calls || 0)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            settings.rate_limit_calls = isNaN(value) ? 0 : value;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_rate_limit_calls', 'rate_limit_calls', {
+        fallback: 0,
+        min: 0,
+        initialValue: settings.rate_limit_calls || 0,
+    });
 
-    $('#VectFox_rate_limit_interval')
-        .val(settings.rate_limit_interval || 60)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            settings.rate_limit_interval = isNaN(value) ? 60 : value;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_rate_limit_interval', 'rate_limit_interval', {
+        fallback: 60,
+        min: 1,
+        initialValue: settings.rate_limit_interval || 60,
+    });
 
     $('#VectFox_eventbase_debug_qdrant_backend')
         .prop('checked', !!(settings.debug_domain?.qdrant || settings.eventbase_debug_qdrant_backend))
         .on('change', function() {
-            if (!settings.debug_domain || typeof settings.debug_domain !== 'object') {
-                settings.debug_domain = {};
-            }
-            settings.debug_domain.qdrant = !!$(this).prop('checked');
-            delete settings.eventbase_debug_qdrant_backend;
-            Object.assign(extension_settings.vectfox, settings);
-            delete extension_settings.vectfox.eventbase_debug_qdrant_backend;
-            saveSettingsDebounced();
+            const checked = !!$(this).prop('checked');
+            mutateSettings((live) => {
+                if (!live.debug_domain || typeof live.debug_domain !== 'object') {
+                    live.debug_domain = {};
+                }
+                live.debug_domain.qdrant = checked;
+                delete live.eventbase_debug_qdrant_backend;
+            }, { immediate: true });
         });
 
     // VEC-6: Insert Batch Size
     $('#VectFox_insert_batch_size')
         .val(settings.insert_batch_size || 32)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            $('#VectFox_insert_batch_size_value').text(value);
-            settings.insert_batch_size = value;
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+        .on('input change', function(e) {
+            const value = parseInt($(this).val(), 10);
+            const safeValue = isNaN(value) ? 32 : value;
+            $('#VectFox_insert_batch_size_value').text(safeValue);
+            setSetting('insert_batch_size', safeValue, { immediate: e.type === 'change' });
         });
     $('#VectFox_insert_batch_size_value').text(settings.insert_batch_size || 32);
 
@@ -4361,20 +4246,15 @@ function bindSettingsEvents(settings, callbacks) {
     $('#VectFox_document_glossary_injection')
         .prop('checked', settings.document_glossary_injection !== false)
         .on('change', function() {
-            settings.document_glossary_injection = $(this).prop('checked');
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
+            setSetting('document_glossary_injection', $(this).prop('checked'), { immediate: true });
         });
 
     // Minimum chat length before injection starts
-    $('#VectFox_min_chat_length')
-        .val(settings.min_chat_length ?? 0)
-        .on('input', function() {
-            const value = parseInt($(this).val());
-            settings.min_chat_length = isNaN(value) ? 0 : Math.max(0, value);
-            Object.assign(extension_settings.vectfox, settings);
-            saveSettingsDebounced();
-        });
+    _bindNumberField('#VectFox_min_chat_length', 'min_chat_length', {
+        fallback: 0,
+        min: 0,
+        initialValue: settings.min_chat_length ?? 0,
+    });
 
     // Action buttons
     $('#VectFox_vectorize_content').on('click', () => {
@@ -4414,38 +4294,44 @@ function bindSettingsEvents(settings, callbacks) {
     // SIMPLE VIEW & PRESETS (Step 4.2) — Two-way synced with Advanced tabs
     // ═══════════════════════════════════════════════════════════════════════
     const _syncAdvancedControlsFromSettings = () => {
-        $('#VectFox_eventbase_min_importance_store').val(settings.eventbase_min_importance_store ?? 4);
-        $('#VectFox_eventbase_min_importance_store_val').text(settings.eventbase_min_importance_store ?? 4);
-        $('#VectFox_eventbase_retrieval_top_k').val(settings.eventbase_retrieval_top_k ?? 8);
-        $('#VectFox_eventbase_retrieval_top_k_val').text(settings.eventbase_retrieval_top_k ?? 8);
-        const minSim = Number(settings.eventbase_min_similarity) || 0;
+        const s = getSettings();
+        $('#VectFox_eventbase_min_importance_store').val(s.eventbase_min_importance_store ?? 4);
+        $('#VectFox_eventbase_min_importance_store_val').text(s.eventbase_min_importance_store ?? 4);
+        $('#VectFox_eventbase_retrieval_top_k').val(s.eventbase_retrieval_top_k ?? 8);
+        $('#VectFox_eventbase_retrieval_top_k_val').text(s.eventbase_retrieval_top_k ?? 8);
+        const minSim = Number(s.eventbase_min_similarity) || 0;
         $('#VectFox_eventbase_min_similarity').val(minSim);
         $('#VectFox_eventbase_min_similarity_val').text(minSim > 0 ? minSim.toFixed(2) : 'Off');
-        $('#VectFox_eventbase_injection_format').val(settings.eventbase_injection_format || 'compact');
-        $('#VectFox_eventbase_rerank_w_cosine').val(settings.eventbase_rerank_w_cosine ?? 0.65);
-        $('#VectFox_eventbase_rerank_w_importance').val(settings.eventbase_rerank_w_importance ?? 0.20);
-        $('#VectFox_eventbase_rerank_w_persist').val(settings.eventbase_rerank_w_persist ?? 0.00);
-        $('#VectFox_eventbase_rerank_w_recency').val(settings.eventbase_rerank_w_recency ?? 0.15);
-        $('#VectFox_eventbase_anchor_boost').val(settings.eventbase_anchor_boost ?? 0.15);
-        $('#VectFox_eventbase_anchor_boost_val').text(Number(settings.eventbase_anchor_boost ?? 0.15).toFixed(2));
-        $('#VectFox_dedup_depth').val(settings.deduplication_depth ?? 6);
-        $('#VectFox_query').val(settings.query ?? 3);
-        $('#VectFox_topk').val(settings.top_k ?? 6);
-        $('#VectFox_max_injected_chunks').val(settings.max_injected_chunks ?? 12);
-        const scoreThresh = Number(settings.score_threshold ?? 0.25);
+        $('#VectFox_eventbase_injection_format').val(s.eventbase_injection_format || 'compact');
+        $('#VectFox_eventbase_rerank_w_cosine').val(s.eventbase_rerank_w_cosine ?? 0.65);
+        $('#VectFox_eventbase_rerank_w_importance').val(s.eventbase_rerank_w_importance ?? 0.20);
+        $('#VectFox_eventbase_rerank_w_persist').val(s.eventbase_rerank_w_persist ?? 0.00);
+        $('#VectFox_eventbase_rerank_w_recency').val(s.eventbase_rerank_w_recency ?? 0.15);
+        $('#VectFox_eventbase_anchor_boost').val(s.eventbase_anchor_boost ?? 0.15);
+        $('#VectFox_eventbase_anchor_boost_val').text(Number(s.eventbase_anchor_boost ?? 0.15).toFixed(2));
+        const dedupDepth = s.deduplication_depth ?? 6;
+        $('#VectFox_deduplication_depth').val(dedupDepth);
+        $('#VectFox_deduplication_depth_value').text(dedupDepth);
+        const queryDepth = s.query ?? 3;
+        $('#VectFox_query_depth').val(queryDepth);
+        $('#VectFox_query_depth_value').text(queryDepth);
+        $('#VectFox_topk').val(s.top_k ?? 6);
+        $('#VectFox_max_injected_chunks').val(s.max_injected_chunks ?? 12);
+        const scoreThresh = Number(s.score_threshold ?? 0.25);
         $('#VectFox_score_threshold').val(scoreThresh);
         $('#VectFox_threshold_value').text(scoreThresh.toFixed(2));
-        $('#VectFox_world_info_top_k').val(settings.world_info_top_k ?? 3);
-        $('#VectFox_agentic_enabled').prop('checked', !!settings.agentic_retrieval_enabled);
-        $('#VectFox_injection_position').val(settings.position ?? 1);
-        $('#VectFox_injection_depth').val(settings.depth ?? 4);
-        $('#VectFox_injection_depth_value').text(settings.depth ?? 4);
-        $('#VectFox_injection_depth_row').toggle((settings.position ?? 1) === 1);
+        $('#VectFox_world_info_top_k').val(s.world_info_top_k ?? 3);
+        $('#VectFox_agentic_retrieval_enabled').prop('checked', !!s.agentic_retrieval_enabled);
+        $('#VectFox_injection_position').val(s.position ?? 1);
+        $('#VectFox_injection_depth').val(s.depth ?? 4);
+        $('#VectFox_injection_depth_value').text(s.depth ?? 4);
+        $('#VectFox_injection_depth_row').toggle((s.position ?? 1) === 1);
     };
 
     const _refreshSimpleViewFromSettings = () => {
+        const s = getSettings();
         // Preset pills + description
-        const activePreset = detectActivePreset(settings);
+        const activePreset = detectActivePreset(s);
         $('#VectFox_simple_presets .vectfox-pill-btn').removeClass('active');
         if (activePreset !== 'custom') {
             $(`#VectFox_simple_presets .vectfox-pill-btn[data-preset="${activePreset}"]`).addClass('active');
@@ -4457,39 +4343,41 @@ function bindSettingsEvents(settings, callbacks) {
         }
 
         // Backend combo (Qdrant Cloud / Local Qdrant / Standard Basic Mode)
-        const simpleBackend = settings.vector_backend === 'standard'
+        const simpleBackend = s.vector_backend === 'standard'
             ? 'standard'
-            : (settings.qdrant_use_cloud ? 'qdrant_cloud' : 'qdrant_local');
+            : (s.qdrant_use_cloud ? 'qdrant_cloud' : 'qdrant_local');
         $('#VectFox_simple_backend').val(simpleBackend);
 
         // Story language
-        $('#VectFox_simple_language').val(settings.cjk_tokenizer_mode || CJK_TOKENIZER_MODES.intl);
+        $('#VectFox_simple_language').val(s.cjk_tokenizer_mode || CJK_TOKENIZER_MODES.intl);
 
         // Embedding provider + active model
-        const src = settings.source || 'transformers';
+        const src = s.source || 'transformers';
         $('#VectFox_simple_embed_provider').val(src);
         const showEmbedModel = src !== 'transformers';
         $('#VectFox_simple_embed_model_wrap').toggle(showEmbedModel);
         if (showEmbedModel) {
-            $('#VectFox_simple_embed_model').val(getActiveEmbeddingModel(settings));
+            $('#VectFox_simple_embed_model').val(getActiveEmbeddingModel(s));
         }
 
         // Extraction / Reformat LLM
-        $('#VectFox_simple_llm_provider').val(settings.summarize_provider || 'openrouter');
-        $('#VectFox_simple_llm_model').val(settings.summarize_model || '');
+        $('#VectFox_simple_llm_provider').val(s.summarize_provider || 'openrouter');
+        $('#VectFox_simple_llm_model').val(s.summarize_model || '');
 
         // Memory Amount & Relevance Strictness pills
-        const memTier = detectMemoryAmount(settings);
+        const memTier = detectMemoryAmount(s);
         $('#VectFox_simple_memory_amount .vectfox-pill-btn').removeClass('active');
-        $(`#VectFox_simple_memory_amount .vectfox-pill-btn[data-amount="${memTier}"]`).addClass('active');
+        if (memTier !== 'custom') {
+            $(`#VectFox_simple_memory_amount .vectfox-pill-btn[data-amount="${memTier}"]`).addClass('active');
+        }
 
-        const strictTier = detectRelevanceStrictness(settings);
+        const strictTier = detectRelevanceStrictness(s);
         $('#VectFox_simple_strictness .vectfox-pill-btn').removeClass('active');
         $(`#VectFox_simple_strictness .vectfox-pill-btn[data-strictness="${strictTier}"]`).addClass('active');
 
         // Injection placement
-        const pos = Number(settings.position ?? 1);
-        const depth = Number(settings.depth ?? 4);
+        const pos = Number(s.position ?? 1);
+        const depth = Number(s.depth ?? 4);
         $('#VectFox_simple_position').val(pos);
         $('#VectFox_simple_depth').val(depth);
         $('#VectFox_simple_depth_val').text(depth);
@@ -4514,10 +4402,9 @@ function bindSettingsEvents(settings, callbacks) {
     // Preset pill clicks
     $('#VectFox_simple_presets').on('click', '.vectfox-pill-btn', function() {
         const presetId = String($(this).data('preset') || '');
-        const patch = applyPreset(presetId, settings);
+        const patch = applyPreset(presetId, getSettings());
         if (!patch) return;
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
+        void flushSettings();
         _syncAdvancedControlsFromSettings();
         _refreshSimpleViewFromSettings();
         toastr.success(`Applied "${PRESET_DEFINITIONS[presetId].label}" preset`, 'VectFox');
@@ -4526,18 +4413,16 @@ function bindSettingsEvents(settings, callbacks) {
     // Memory Amount & Relevance Strictness pills
     $('#VectFox_simple_memory_amount').on('click', '.vectfox-pill-btn', function() {
         const level = String($(this).data('amount') || 'balanced');
-        applyMemoryAmount(level, settings);
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
+        applyMemoryAmount(level, getSettings());
+        void flushSettings();
         _syncAdvancedControlsFromSettings();
         _refreshSimpleViewFromSettings();
     });
 
     $('#VectFox_simple_strictness').on('click', '.vectfox-pill-btn', function() {
         const level = String($(this).data('strictness') || 'balanced');
-        applyRelevanceStrictness(level, settings);
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
+        applyRelevanceStrictness(level, getSettings());
+        void flushSettings();
         _syncAdvancedControlsFromSettings();
         _refreshSimpleViewFromSettings();
     });
@@ -4545,14 +4430,15 @@ function bindSettingsEvents(settings, callbacks) {
     // Simple connection & model selectors -> forward to canonical Advanced controls
     $('#VectFox_simple_backend').on('change', function() {
         const mode = String($(this).val());
+        const live = getSettings();
         if (mode === 'standard') {
             $('#VectFox_vector_backend').val('standard').trigger('change');
         } else {
             const wantCloud = mode === 'qdrant_cloud';
-            if (settings.vector_backend !== 'qdrant') {
+            if (live.vector_backend !== 'qdrant') {
                 $('#VectFox_vector_backend').val('qdrant').trigger('change');
             }
-            if (Boolean(settings.qdrant_use_cloud) !== wantCloud) {
+            if (Boolean(getSettings().qdrant_use_cloud) !== wantCloud) {
                 $('#VectFox_qdrant_use_cloud').prop('checked', wantCloud).trigger('change');
             }
         }
@@ -4568,21 +4454,20 @@ function bindSettingsEvents(settings, callbacks) {
         _refreshSimpleViewFromSettings();
     });
 
-    $('#VectFox_simple_embed_model').on('input', function() {
+    $('#VectFox_simple_embed_model').on('input change', function(e) {
         const val = String($(this).val());
-        const src = settings.source || 'transformers';
+        const src = getSettings().source || 'transformers';
+        const immediate = e.type === 'change';
         if (src === 'openrouter') {
-            settings.openrouter_model = val;
+            setSetting('openrouter_model', val, { immediate });
             $('#VectFox_openrouter_model').val(val);
         } else if (src === 'ollama') {
-            settings.ollama_model = val;
+            setSetting('ollama_model', val, { immediate });
             $('#VectFox_ollama_model').val(val);
         } else if (src === 'vllm') {
-            settings.vllm_model = val;
+            setSetting('vllm_model', val, { immediate });
             $('#VectFox_vllm_model').val(val);
         }
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
         _refreshSimpleViewFromSettings();
     });
 
@@ -4590,12 +4475,10 @@ function bindSettingsEvents(settings, callbacks) {
         $('#VectFox_summarize_provider').val($(this).val()).trigger('change');
     });
 
-    $('#VectFox_simple_llm_model').on('input', function() {
+    $('#VectFox_simple_llm_model').on('input change', function(e) {
         const val = String($(this).val());
-        settings.summarize_model = val;
+        setSetting('summarize_model', val, { immediate: e.type === 'change' });
         $('#VectFox_summarize_model').val(val);
-        Object.assign(extension_settings.vectfox, settings);
-        saveSettingsDebounced();
     });
 
     $('#VectFox_simple_position').on('change', function() {
@@ -4604,15 +4487,27 @@ function bindSettingsEvents(settings, callbacks) {
         $('#VectFox_simple_depth_wrap').toggle(pos === 1);
     });
 
-    $('#VectFox_simple_depth').on('input', function() {
+    $('#VectFox_simple_depth').on('input change', function(e) {
         const depth = parseInt($(this).val(), 10);
         $('#VectFox_simple_depth_val').text(depth);
-        $('#VectFox_injection_depth').val(depth).trigger('input');
+        $('#VectFox_injection_depth').val(depth).trigger(e.type);
     });
 
     // Any edit inside Advanced tabs keeps Simple View pills & inputs synced
     $('#VectFox_advanced_container').on('change input', 'input, select, textarea', () => {
         _refreshSimpleViewFromSettings();
+    });
+
+    // Re-sync visible controls from live extension_settings.vectfox whenever
+    // the VectFox drawer is reopened, so external updates (diagnostics, console,
+    // modals) never leave stale inputs on screen.
+    $('#VectFox_settings .inline-drawer-toggle').first().on('click', function() {
+        const isOpening = $(this).closest('.inline-drawer').find('.inline-drawer-content').is(':hidden')
+            || $(this).find('.inline-drawer-icon').hasClass('down');
+        if (isOpening) {
+            _syncAdvancedControlsFromSettings();
+            _refreshSimpleViewFromSettings();
+        }
     });
 
     // Collapsible Advanced Settings disclosure (persisted in localStorage)
@@ -5088,7 +4983,7 @@ async function handleFixAll(checks) {
  * @param {boolean} silent - If true, suppress toast notifications and don't close modal
  */
 async function handleDiagnosticFix(action, silent = false) {
-    const settings = extension_settings.vectfox;
+    const settings = getSettings();
 
     switch (action) {
         case 'enable_chats':
@@ -5117,22 +5012,21 @@ async function handleDiagnosticFix(action, silent = false) {
             break;
 
         case 'fix_threshold':
-            settings.score_threshold = 0.25;
-            $('#VectFox_score_threshold').val(0.25).trigger('input');
-            saveSettingsDebounced();
+            setSetting('score_threshold', 0.25, { immediate: true });
+            $('#VectFox_score_threshold').val(0.25).trigger('change');
             if (!silent) toastr.success('Score threshold reset to 0.25');
             break;
 
         case 'fix_counts':
             if (!(settings.top_k >= 1)) {
-                settings.top_k = 6;
-                $('#VectFox_topk').val(6).trigger('input');
+                setSetting('top_k', 6, { immediate: true });
+                $('#VectFox_topk').val(6).trigger('change');
             }
             if (!(settings.query >= 1)) {
-                settings.query = 3;
-                $('#VectFox_query').val(3).trigger('input');
+                setSetting('query', 3, { immediate: true });
+                $('#VectFox_query_depth').val(3).trigger('change');
             }
-            saveSettingsDebounced();
+            void flushSettings();
             if (!silent) toastr.success('Retrieval / Query counts fixed');
             break;
 

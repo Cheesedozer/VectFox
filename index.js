@@ -43,6 +43,7 @@ import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, e
 // VectFox modules - Cotton-Tales Integration
 import './core/emotion-classifier.js'; // Exposes window.VectFoxEmotionClassifier
 import { log } from './core/log.js';
+import { getSettings, installSettingsUnloadFlush } from './core/settings-store.js';
 import { confirmDialog } from './ui/popup-dialogs.js';
 
 // SillyTavern display label — NOT the settings key. For settings, use 'vectfox' (lowercase).
@@ -343,7 +344,7 @@ const defaultSettings = {
 let settings = { ...defaultSettings };
 
 // Module worker for automatic syncing
-const moduleWorker = new ModuleWorkerWrapper(() => synchronizeChat(settings, _lastChatTriggerEvent));
+const moduleWorker = new ModuleWorkerWrapper(() => synchronizeChat(getSettings(), _lastChatTriggerEvent));
 
 // Most recent SillyTavern event that triggered the debounced chat-event handler.
 // Read by synchronizeChat to suppress the auto-sync popup on MESSAGE_SENT (so the
@@ -359,7 +360,7 @@ const onChatEvent = debounce(async () => await moduleWorker.update(), debounce_t
  * Generation interceptor - searches and injects relevant messages
  */
 async function vectfox_rearrangeChat(chat, _contextSize, _abort, type) {
-    await rearrangeChat(chat, settings, type);
+    await rearrangeChat(chat, getSettings(), type);
 }
 
 // Export to window for ST to call
@@ -372,7 +373,7 @@ async function onVectorizeAllClick() {
     const controller = new AbortController();
     progressTracker.setCancelHandler(() => controller.abort('user-stop'));
     try {
-        await vectorizeAll(settings, controller.signal);
+        await vectorizeAll(getSettings(), controller.signal);
     } finally {
         progressTracker.clearCancelHandler();
     }
@@ -606,6 +607,7 @@ jQuery(async () => {
         }
     }
     settings = extension_settings.vectfox;
+    installSettingsUnloadFlush();
 
     // Only default rag_xml_tag when truly unset (preserve explicit '' so users can disable XML wrapping)
     if (settings.rag_xml_tag === undefined) {
@@ -745,7 +747,7 @@ jQuery(async () => {
         } catch (err) {
             console.warn('VectFox: Character lock migration failed', err);
         }
-        refreshAutoSyncCheckbox(settings);
+        refreshAutoSyncCheckbox(getSettings());
     });
 
     console.log('VectFox: ✅ Initialized successfully');

@@ -258,16 +258,36 @@ export function applyMemoryAmount(level, settings) {
 }
 
 /**
- * Detects the closest Memory Amount tier ('low' | 'balanced' | 'high') from settings.
+ * Detects the active Memory Amount tier ('low' | 'balanced' | 'high') from settings,
+ * or `'custom'` when `top_k` / budgets have been customized outside the three tiers.
  * @param {object} settings
- * @returns {'low'|'balanced'|'high'}
+ * @returns {'low'|'balanced'|'high'|'custom'}
  */
 export function detectMemoryAmount(settings) {
     const ebK = Number(settings?.eventbase_retrieval_top_k ?? 8);
     const cbMax = Number(settings?.max_injected_chunks ?? 12);
-    if (ebK <= 6 && cbMax <= 9) return 'low';
-    if (ebK >= 11 || cbMax >= 15) return 'high';
-    return 'balanced';
+    const topK = settings?.top_k !== undefined && settings?.top_k !== null
+        ? Number(settings.top_k)
+        : null;
+
+    if (topK !== null && !Number.isNaN(topK)) {
+        if (topK !== MEMORY_AMOUNT_LEVELS.low.top_k
+            && topK !== MEMORY_AMOUNT_LEVELS.balanced.top_k
+            && topK !== MEMORY_AMOUNT_LEVELS.high.top_k) {
+            return 'custom';
+        }
+    }
+
+    if (ebK <= 6 && cbMax <= 9 && (topK === null || topK === MEMORY_AMOUNT_LEVELS.low.top_k)) {
+        return 'low';
+    }
+    if ((ebK >= 11 || cbMax >= 15) && (topK === null || topK === MEMORY_AMOUNT_LEVELS.high.top_k)) {
+        return 'high';
+    }
+    if (topK === null || topK === MEMORY_AMOUNT_LEVELS.balanced.top_k) {
+        return 'balanced';
+    }
+    return 'custom';
 }
 
 /**
