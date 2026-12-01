@@ -1,48 +1,61 @@
 /**
  * ============================================================================
- * WIKI LIBRARY MODAL
+ * WIKI PICKER MODAL (formerly Wiki Library)
  * ============================================================================
- * The browsing/curation surface over everything the wiki scraper has ever
- * retrieved: search and facet-filter indexed pages, select single pages or
- * whole categories, fetch content on demand, build the cross-wiki selection
- * basket that feeds vectorization/Auto-Reformat, and manage storage.
+ * Unified browser-side wiki picking experience for Fandom, MediaWiki, and
+ * e621/e926:
+ *   - Connect any wiki by pasting its URL (auto-detected, zero dropdowns)
+ *   - Search page titles live via MediaWiki prefixsearch+search or e621 API
+ *   - Browse live categories and pick whole categories (MediaWiki/Fandom)
+ *   - Tick pages directly into the persistent Selected pane (cross-wiki)
+ *   - Click "Continue with N pages" to download only the uncached pages via
+ *     rendered HTML (`action=parse`) and hand them to Auto-Reformat/Vectorize
+ *   - Manage cached wikis & refresh legacy v1 pages (Cache tab)
+ *   - Optionally build a fast local title index for `/regex/` (Advanced tab)
  *
- * Follows the database-browser modal pattern: module-level state with an
- * isOpen guard, modal built once, fadeIn/fadeOut, mousedown/touchstart
- * stopPropagation (SillyTavern closes drawers on those events).
- *
- * All page titles/categories are remote-controlled strings — every dynamic
- * node is built with .text(), never string-concatenated HTML.
+ * All remote strings (wiki names, page titles, categories, error messages)
+ * are rendered strictly via `.text()`, never interpolated into `.html()`.
+ * All confirmations use `confirmDialog` from `./popup-dialogs.js` so they
+ * work identically in SillyTavern and SillyBunny.
  *
  * @module wikiLibraryUI
  */
 
-import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
 import * as wikiLibrary from '../core/wiki-library-service.js';
-import { SIZE_BUCKETS } from '../core/wiki-search-index.js';
+import { WikiScrapeError } from '../core/wiki-scraper.js';
+import { confirmDialog } from './popup-dialogs.js';
 
 // ============================================================================
 // STATE
 // ============================================================================
 
-const libraryState = {
+const pickerState = {
     isOpen: false,
-    activeTab: 'pages',
-    libraryFilter: 'all',
-    query: '',
-    mode: 'title',          // 'title' | 'fulltext'
-    categories: new Set(),
-    sizeBuckets: new Set(),
-    fetched: undefined,     // undefined | true | false
-    shownLimit: 200,
-    selected: new Set(),    // page keys ticked in the Pages tab
-    categoriesExpanded: false,
+    activeTab: 'search',          // 'search' | 'categories' | 'cache' | 'advanced'
+    activeLibraryId: null,        // currently selected wiki id
+    libraries: [],                // cached list of WikiLibrary rows
+    suggestedTitle: null,         // article title extracted from pasted URL
+    searchQuery: '',
+    searchResults: [],            // current Search tab results
+    searchLoading: false,
+    searchError: '',
+    searchAbort: null,
+    catPrefix: '',
+    catList: [],                  // live category list
+    catSelected: null,            // currently open category name (null = list view)
+    catMembers: [],               // pages in catSelected
+    catTruncated: false,
+    catLoading: false,
+    catError: '',
+    catAbort: null,
+    basketRows: [],               // BasketRow[]
+    basketMetas: new Map(),       // key -> WikiPageMeta
     basketKeys: new Set(),
+    connectOpen: false,
+    connectBusy: false,
     unsubs: [],
     refreshQueued: false,
 };
-
-const PAGE_SLICE = 200;
 
 function formatBytes(n) {
     const value = Number(n) || 0;
@@ -51,83 +64,156 @@ function formatBytes(n) {
     return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function isSafeHttpUrl(url) {
+    try {
+        const parsed = new URL(String(url ?? ''));
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
+function getActiveLibrary() {
+    return pickerState.libraries.find(l => l.id === pickerState.activeLibraryId) ?? null;
+}
+
+function isRegexQuery(q) {
+    return /^\/.+\/[a-z]*$/i.test(String(q ?? '').trim());
+}
+
 // ============================================================================
 // OPEN / CLOSE
 // ============================================================================
 
-export async function openWikiLibrary() {
-    if (libraryState.isOpen) {
+/**
+ * Opens the unified Wiki Picker modal.
+ *
+ * @param {object} [options]
+ * @param {string|null} [options.libraryId] - Pre-select this wiki
+ * @param {string|null} [options.suggestedTitle] - Pre-fill search with an article title from a pasted URL
+ */
+export async function openWikiPicker({ libraryId = null, suggestedTitle = null } = {}) {
+    if (pickerState.isOpen) {
+        if (libraryId) {
+            pickerState.activeLibraryId = libraryId;
+            await refreshLibraries();
+            await onActiveLibraryChanged({ suggestedTitle });
+        }
         return;
     }
-    libraryState.isOpen = true;
+    pickerState.isOpen = true;
     try {
         if ($('#vectfox_wiki_library_modal').length === 0) {
-            createLibraryModal();
+            createPickerModal();
             bindModalEvents();
         }
         subscribeServiceEvents();
 
-        // Stop mousedown propagation (ST closes drawers on mousedown/touchstart)
-        $('#vectfox_wiki_library_modal').on('mousedown touchstart', function(e) {
-            e.stopPropagation();
-        });
+        await refreshLibraries();
+        if (libraryId && pickerState.libraries.some(l => l.id === libraryId)) {
+            pickerState.activeLibraryId = libraryId;
+        } else if (!pickerState.activeLibraryId || !pickerState.libraries.some(l => l.id === pickerState.activeLibraryId)) {
+            pickerState.activeLibraryId = pickerState.libraries[0]?.id ?? null;
+        }
 
-        await refreshBasketKeys();
-        await refreshLibraryDropdown();
+        // Open the inline Connect bar automatically when no wikis exist yet
+        pickerState.connectOpen = pickerState.libraries.length === 0;
+        updateConnectBarVisibility();
+
+        $('#vectfox_wl_ephemeral_banner').toggle(wikiLibrary.isUsingMemoryFallback());
         renderTaskStrip(wikiLibrary.getActiveTask());
-        await renderActiveTab();
 
-        $('#vectfox_wiki_library_modal').fadeIn(200);
+        await refreshBasketState();
+        switchTab('search');
+
+        if (suggestedTitle) {
+            pickerState.suggestedTitle = suggestedTitle;
+            pickerState.searchQuery = suggestedTitle;
+            $('#vectfox_wl_query').val(suggestedTitle);
+        } else {
+            pickerState.suggestedTitle = null;
+        }
+
+        await onActiveLibraryChanged({ suggestedTitle });
+        $('#vectfox_wiki_library_modal').fadeIn(200, () => {
+            if (pickerState.connectOpen) {
+                $('#vectfox_wl_connect_url').trigger('focus');
+            } else {
+                $('#vectfox_wl_query').trigger('focus');
+            }
+        });
     } catch (err) {
-        libraryState.isOpen = false;
+        pickerState.isOpen = false;
         throw err;
     }
 }
 
+/** Backward-compatible alias for openWikiPicker. */
+export const openWikiLibrary = openWikiPicker;
+
 export function closeWikiLibrary() {
+    abortPendingFetches();
     $('#vectfox_wiki_library_modal').fadeOut(200);
-    libraryState.isOpen = false;
-    for (const unsub of libraryState.unsubs) {
-        try { unsub(); } catch { /* gone */ }
+    pickerState.isOpen = false;
+    for (const unsub of pickerState.unsubs) {
+        try { unsub(); } catch { /* already gone */ }
     }
-    libraryState.unsubs = [];
+    pickerState.unsubs = [];
+}
+
+export const closeWikiPicker = closeWikiLibrary;
+
+function abortPendingFetches() {
+    if (pickerState.searchAbort) {
+        pickerState.searchAbort.abort();
+        pickerState.searchAbort = null;
+    }
+    if (pickerState.catAbort) {
+        pickerState.catAbort.abort();
+        pickerState.catAbort = null;
+    }
 }
 
 function subscribeServiceEvents() {
     const scheduleRefresh = () => {
-        if (libraryState.refreshQueued || !libraryState.isOpen) {
-            return;
-        }
-        libraryState.refreshQueued = true;
+        if (pickerState.refreshQueued || !pickerState.isOpen) return;
+        pickerState.refreshQueued = true;
         setTimeout(async () => {
-            libraryState.refreshQueued = false;
-            if (libraryState.isOpen) {
-                await renderActiveTab();
+            pickerState.refreshQueued = false;
+            if (!pickerState.isOpen) return;
+            await refreshLibraries();
+            await refreshBasketState();
+            if (pickerState.activeTab === 'cache') {
+                await renderCacheTab();
+            } else if (pickerState.activeTab === 'advanced') {
+                await renderAdvancedTab();
+            } else if (pickerState.activeTab === 'search') {
+                renderSearchResults();
+            } else if (pickerState.activeTab === 'categories') {
+                renderCategoriesView();
             }
-        }, 500);
+        }, 350);
     };
-    libraryState.unsubs.push(wikiLibrary.on('pages-added', scheduleRefresh));
-    libraryState.unsubs.push(wikiLibrary.on('pages-fetched', scheduleRefresh));
-    libraryState.unsubs.push(wikiLibrary.on('library-updated', async () => {
-        if (libraryState.isOpen) {
-            await refreshLibraryDropdown();
+
+    pickerState.unsubs.push(wikiLibrary.on('pages-added', scheduleRefresh));
+    pickerState.unsubs.push(wikiLibrary.on('pages-fetched', scheduleRefresh));
+    pickerState.unsubs.push(wikiLibrary.on('library-updated', async () => {
+        if (pickerState.isOpen) {
+            await refreshLibraries();
             scheduleRefresh();
         }
     }));
-    libraryState.unsubs.push(wikiLibrary.on('basket-changed', async () => {
-        if (libraryState.isOpen) {
-            await refreshBasketKeys();
-            updateBasketTabLabel();
-            if (libraryState.activeTab !== 'pages') {
-                scheduleRefresh();
-            } else {
-                await renderActiveTab();
-            }
+    pickerState.unsubs.push(wikiLibrary.on('basket-changed', async () => {
+        if (pickerState.isOpen) {
+            await refreshBasketState();
+            renderSearchResults();
+            renderCategoriesView();
         }
     }));
-    libraryState.unsubs.push(wikiLibrary.on('task-status', ({ task }) => {
-        if (libraryState.isOpen) {
+    pickerState.unsubs.push(wikiLibrary.on('task-status', ({ task }) => {
+        if (pickerState.isOpen) {
             renderTaskStrip(task);
+            updateFooterSummary();
             if (!task) {
                 scheduleRefresh();
             }
@@ -136,99 +222,157 @@ function subscribeServiceEvents() {
 }
 
 // ============================================================================
-// MODAL SHELL
+// MODAL SHELL (built once; stopPropagation bound once!)
 // ============================================================================
 
-function createLibraryModal() {
+function createPickerModal() {
     const modalHtml = `
         <div id="vectfox_wiki_library_modal" class="vectfox-modal">
             <div class="vectfox-modal-content vectfox-wl-content">
                 <div class="vectfox-modal-header">
-                    <h3><i class="fa-solid fa-book-open"></i> Wiki Library</h3>
-                    <button class="vectfox-btn-icon" id="vectfox_wl_close">✕</button>
+                    <h3><i class="fa-solid fa-book-open"></i> Wiki Picker</h3>
+                    <button class="vectfox-btn-icon" id="vectfox_wl_close" title="Close">✕</button>
+                </div>
+
+                <!-- Wiki Selector + Connect URL Header Bar -->
+                <div class="vectfox-wl-header-bar">
+                    <div class="vectfox-wl-wiki-bar">
+                        <label for="vectfox_wl_wiki_select" class="vectfox-wl-sr-label">Wiki</label>
+                        <select id="vectfox_wl_wiki_select" class="vectfox-select vectfox-wl-wiki-select" title="Active wiki"></select>
+                        <button id="vectfox_wl_toggle_connect" class="vectfox-btn-sm" title="Connect another wiki by URL">
+                            <i class="fa-solid fa-plus"></i> Add Wiki
+                        </button>
+                    </div>
+                    <div class="vectfox-wl-connect-row" id="vectfox_wl_connect_row" style="display: none;">
+                        <input type="text" id="vectfox_wl_connect_url" class="vectfox-input"
+                               placeholder="Paste any wiki URL (Fandom, MediaWiki, bg3.wiki, e621.net…)" autocomplete="off">
+                        <button id="vectfox_wl_connect_btn" class="vectfox-btn-primary vectfox-btn-sm">
+                            <i class="fa-solid fa-plug"></i> Connect
+                        </button>
+                    </div>
+                    <div class="vectfox-wl-connect-error" id="vectfox_wl_connect_error" style="display: none;"></div>
+                </div>
+
+                <!-- Ephemeral fallback notice (only if IndexedDB unavailable) -->
+                <div class="vectfox-wl-notice" id="vectfox_wl_ephemeral_banner" style="display: none;">
+                    <i class="fa-solid fa-triangle-exclamation"></i>
+                    <span>Browser storage is restricted — your cache will reset when you close this tab, but searching and vectorizing work normally.</span>
                 </div>
 
                 <!-- Running-task strip -->
                 <div class="vectfox-wl-task-strip" id="vectfox_wl_task_strip" style="display: none;">
                     <span id="vectfox_wl_task_text"></span>
                     <span class="vectfox-wl-task-actions">
-                        <button id="vectfox_wl_stop_keep" class="vectfox-btn-secondary" title="Stop now but keep everything retrieved so far.">
+                        <button id="vectfox_wl_stop_keep" class="vectfox-btn-secondary vectfox-btn-sm" title="Stop now and keep everything downloaded so far.">
                             <i class="fa-solid fa-hand"></i> Stop &amp; Keep
                         </button>
-                        <button id="vectfox_wl_cancel" class="vectfox-btn-danger" title="Abort the current request. Saved pages are kept.">
+                        <button id="vectfox_wl_cancel" class="vectfox-btn-danger vectfox-btn-sm" title="Abort the current request. Saved pages are kept.">
                             <i class="fa-solid fa-stop"></i> Cancel
                         </button>
                     </span>
                 </div>
 
+                <!-- 4 Tabs -->
                 <div class="vectfox-wl-tabs">
-                    <button class="vectfox-wl-tab-btn active" data-wl-tab="pages">
-                        <i class="fa-solid fa-file-lines"></i> Pages
+                    <button class="vectfox-wl-tab-btn active" data-wl-tab="search">
+                        <i class="fa-solid fa-magnifying-glass"></i> Search
                     </button>
-                    <button class="vectfox-wl-tab-btn" data-wl-tab="basket" id="vectfox_wl_basket_tab">
-                        <i class="fa-solid fa-basket-shopping"></i> Basket
+                    <button class="vectfox-wl-tab-btn" data-wl-tab="categories" id="vectfox_wl_categories_tab">
+                        <i class="fa-solid fa-folder-tree"></i> Categories
                     </button>
-                    <button class="vectfox-wl-tab-btn" data-wl-tab="storage">
-                        <i class="fa-solid fa-database"></i> Storage
+                    <button class="vectfox-wl-tab-btn" data-wl-tab="cache" id="vectfox_wl_cache_tab">
+                        <i class="fa-solid fa-database"></i> Cache
+                    </button>
+                    <button class="vectfox-wl-tab-btn" data-wl-tab="advanced">
+                        <i class="fa-solid fa-gear"></i> Advanced
                     </button>
                 </div>
 
+                <!-- Modal Body -->
                 <div class="vectfox-modal-body vectfox-wl-body">
-                    <!-- Pages tab -->
-                    <div class="vectfox-wl-tab-content active" data-wl-panel="pages">
-                        <div class="vectfox-wl-filter-row">
-                            <select id="vectfox_wl_library_filter" class="vectfox-select" title="Limit the list to one wiki"></select>
-                            <input type="text" id="vectfox_wl_query" class="vectfox-input"
-                                   placeholder="Search titles… (wrap in /slashes/ for regex)" autocomplete="off">
-                            <label class="vectfox-wl-mode-toggle" title="Full-text searches inside page content — only pages whose content has been fetched are in scope.">
-                                <input type="checkbox" id="vectfox_wl_fulltext_toggle"> Full-text
-                            </label>
+                    <!-- Split layout for Search & Categories -->
+                    <div class="vectfox-wl-split" id="vectfox_wl_split_view">
+                        <!-- Left pane: Search or Categories -->
+                        <div class="vectfox-wl-pane-main">
+                            <!-- Search panel -->
+                            <div class="vectfox-wl-panel active" data-wl-panel="search">
+                                <div class="vectfox-wl-search-row">
+                                    <input type="text" id="vectfox_wl_query" class="vectfox-input"
+                                           placeholder="Search page titles live…" autocomplete="off">
+                                    <button id="vectfox_wl_query_clear" class="vectfox-btn-icon" title="Clear search" style="display: none;">✕</button>
+                                </div>
+                                <div class="vectfox-wl-suggested-banner" id="vectfox_wl_suggested_banner" style="display: none;"></div>
+                                <div class="vectfox-wl-toolbar">
+                                    <span class="vectfox-wl-status-text" id="vectfox_wl_search_status"></span>
+                                    <button id="vectfox_wl_search_select_all" class="vectfox-btn-sm" style="display: none;">
+                                        <i class="fa-solid fa-check-double"></i> Select all shown
+                                    </button>
+                                </div>
+                                <div class="vectfox-wl-list" id="vectfox_wl_search_list"></div>
+                            </div>
+
+                            <!-- Categories panel -->
+                            <div class="vectfox-wl-panel" data-wl-panel="categories">
+                                <div class="vectfox-wl-search-row" id="vectfox_wl_cat_filter_row">
+                                    <input type="text" id="vectfox_wl_cat_prefix" class="vectfox-input"
+                                           placeholder="Filter categories by prefix (e.g. Characters, Quests)…" autocomplete="off">
+                                    <button id="vectfox_wl_cat_reload" class="vectfox-btn-sm" title="Load categories">
+                                        <i class="fa-solid fa-arrows-rotate"></i>
+                                    </button>
+                                </div>
+                                <div class="vectfox-wl-toolbar" id="vectfox_wl_cat_toolbar">
+                                    <button id="vectfox_wl_cat_back" class="vectfox-btn-sm" style="display: none;">
+                                        <i class="fa-solid fa-arrow-left"></i> Categories
+                                    </button>
+                                    <span class="vectfox-wl-status-text" id="vectfox_wl_cat_status"></span>
+                                    <button id="vectfox_wl_cat_select_all" class="vectfox-btn-sm" style="display: none;">
+                                        <i class="fa-solid fa-check-double"></i> Select all in category
+                                    </button>
+                                </div>
+                                <div class="vectfox-wl-list" id="vectfox_wl_cat_list"></div>
+                            </div>
                         </div>
-                        <div class="vectfox-wl-facets" id="vectfox_wl_facets"></div>
-                        <div class="vectfox-wl-toolbar">
-                            <button id="vectfox_wl_select_all" class="vectfox-btn-sm" title="Select every page matching the current search + filters">Select all (filtered)</button>
-                            <button id="vectfox_wl_select_none" class="vectfox-btn-sm">None</button>
-                            <span class="vectfox-wl-toolbar-sep"></span>
-                            <button id="vectfox_wl_basket_add" class="vectfox-btn-sm" title="Add the selected pages to the basket"><i class="fa-solid fa-basket-shopping"></i> Add selected to basket</button>
-                            <button id="vectfox_wl_fetch_selected" class="vectfox-btn-sm" title="Download content for the selected pages"><i class="fa-solid fa-download"></i> Fetch content for selected</button>
-                            <span class="vectfox-wl-toolbar-sep"></span>
-                            <button id="vectfox_wl_fetch_everything" class="vectfox-btn-sm" title="Download content for every unfetched page of the selected wiki"><i class="fa-solid fa-cloud-arrow-down"></i> Fetch everything</button>
-                        </div>
-                        <div class="vectfox-wl-quick-lookup" id="vectfox_wl_quick_lookup_row">
-                            <i class="fa-solid fa-bolt"></i>
-                            <input type="text" id="vectfox_wl_quick_lookup" class="vectfox-input"
-                                   placeholder="e621 quick lookup — exact tag title (no full walk needed)" autocomplete="off">
-                            <button id="vectfox_wl_quick_lookup_btn" class="vectfox-btn-sm">Look up</button>
-                        </div>
-                        <div class="vectfox-wl-list" id="vectfox_wl_pages_list"></div>
-                        <div class="vectfox-wl-list-footer">
-                            <span id="vectfox_wl_pages_stats"></span>
-                            <button id="vectfox_wl_show_more" class="vectfox-btn-sm" style="display: none;">Show more</button>
+
+                        <!-- Right pane: Selected pages (backed by basket) -->
+                        <div class="vectfox-wl-pane-selected">
+                            <div class="vectfox-wl-selected-head">
+                                <span id="vectfox_wl_selected_title"><strong>Selected (0)</strong></span>
+                                <button id="vectfox_wl_basket_clear" class="vectfox-btn-sm vectfox-btn-danger-outline" style="display: none;">
+                                    Clear all
+                                </button>
+                            </div>
+                            <div class="vectfox-wl-list vectfox-wl-selected-list" id="vectfox_wl_selected_list"></div>
                         </div>
                     </div>
 
-                    <!-- Basket tab -->
-                    <div class="vectfox-wl-tab-content" data-wl-panel="basket">
-                        <div class="vectfox-wl-toolbar">
-                            <button id="vectfox_wl_basket_use" class="vectfox-btn-primary" title="Hand the basket to the Content Vectorizer as the wiki source"><i class="fa-solid fa-bolt"></i> Use basket in Vectorizer</button>
-                            <button id="vectfox_wl_basket_fetch_missing" class="vectfox-btn-sm"><i class="fa-solid fa-download"></i> Fetch missing content</button>
-                            <span class="vectfox-wl-toolbar-sep"></span>
-                            <button id="vectfox_wl_basket_clear" class="vectfox-btn-sm vectfox-btn-danger-outline">Clear basket</button>
-                        </div>
-                        <div class="vectfox-wl-basket-totals" id="vectfox_wl_basket_totals"></div>
-                        <div class="vectfox-wl-list" id="vectfox_wl_basket_list"></div>
-                    </div>
-
-                    <!-- Storage tab -->
-                    <div class="vectfox-wl-tab-content" data-wl-panel="storage">
-                        <div class="vectfox-wl-list" id="vectfox_wl_storage_list"></div>
+                    <!-- Full-width Cache panel -->
+                    <div class="vectfox-wl-full-panel" data-wl-panel="cache" style="display: none;">
+                        <div class="vectfox-wl-list" id="vectfox_wl_cache_list"></div>
                         <div class="vectfox-wl-storage-footer" id="vectfox_wl_storage_footer"></div>
                     </div>
+
+                    <!-- Full-width Advanced panel -->
+                    <div class="vectfox-wl-full-panel" data-wl-panel="advanced" style="display: none;">
+                        <div id="vectfox_wl_advanced_content" class="vectfox-wl-advanced"></div>
+                    </div>
+                </div>
+
+                <!-- Sticky Footer -->
+                <div class="vectfox-wl-footer">
+                    <span class="vectfox-wl-footer-summary" id="vectfox_wl_footer_summary">No pages selected yet.</span>
+                    <button id="vectfox_wl_continue" class="vectfox-btn-primary" disabled>
+                        Continue with 0 pages <i class="fa-solid fa-arrow-right"></i>
+                    </button>
                 </div>
             </div>
         </div>
     `;
     $('body').append(modalHtml);
+
+    // Bind ONCE (SillyTavern / SillyBunny close drawers on mousedown/touchstart)
+    $('#vectfox_wiki_library_modal').on('mousedown touchstart', function (e) {
+        e.stopPropagation();
+    });
 }
 
 function bindModalEvents() {
@@ -236,176 +380,279 @@ function bindModalEvents() {
     $('#vectfox_wl_stop_keep').on('click', () => wikiLibrary.stopAndKeep());
     $('#vectfox_wl_cancel').on('click', () => wikiLibrary.cancelHard());
 
-    $('.vectfox-wl-tab-btn').on('click', async function() {
-        $('.vectfox-wl-tab-btn').removeClass('active');
-        $(this).addClass('active');
-        libraryState.activeTab = $(this).data('wl-tab');
-        $('.vectfox-wl-tab-content').removeClass('active');
-        $(`.vectfox-wl-tab-content[data-wl-panel="${libraryState.activeTab}"]`).addClass('active');
+    // Header wiki switcher & connect bar
+    $('#vectfox_wl_wiki_select').on('change', async function () {
+        const val = $(this).val();
+        if (val && val !== pickerState.activeLibraryId) {
+            pickerState.activeLibraryId = val;
+            pickerState.suggestedTitle = null;
+            await onActiveLibraryChanged();
+        }
+    });
+
+    $('#vectfox_wl_toggle_connect').on('click', () => {
+        pickerState.connectOpen = !pickerState.connectOpen;
+        updateConnectBarVisibility();
+        if (pickerState.connectOpen) {
+            $('#vectfox_wl_connect_url').trigger('focus');
+        }
+    });
+
+    $('#vectfox_wl_connect_btn').on('click', handleConnectWiki);
+    $('#vectfox_wl_connect_url').on('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            handleConnectWiki();
+        }
+    });
+
+    // Tabs
+    $('.vectfox-wl-tab-btn').on('click', async function () {
+        const tab = $(this).data('wl-tab');
+        switchTab(tab);
         await renderActiveTab();
     });
 
-    // Pages tab controls
-    let queryDebounce;
-    $('#vectfox_wl_query').on('input', function() {
-        clearTimeout(queryDebounce);
-        queryDebounce = setTimeout(async () => {
-            libraryState.query = $(this).val();
-            libraryState.shownLimit = PAGE_SLICE;
-            await renderPagesTab();
-        }, 200);
+    // Live search input (debounced 300ms)
+    let searchTimer;
+    $('#vectfox_wl_query').on('input', function () {
+        const val = $(this).val();
+        pickerState.searchQuery = val;
+        $('#vectfox_wl_query_clear').toggle(Boolean(val.trim()));
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => runSearch(), 300);
     });
-    $('#vectfox_wl_fulltext_toggle').on('change', async function() {
-        libraryState.mode = this.checked ? 'fulltext' : 'title';
-        libraryState.shownLimit = PAGE_SLICE;
-        await renderPagesTab();
-    });
-    $('#vectfox_wl_library_filter').on('change', async function() {
-        libraryState.libraryFilter = $(this).val();
-        libraryState.shownLimit = PAGE_SLICE;
-        await renderPagesTab();
-    });
-    $('#vectfox_wl_show_more').on('click', async () => {
-        libraryState.shownLimit += PAGE_SLICE;
-        await renderPagesTab();
-    });
-
-    $('#vectfox_wl_select_all').on('click', async () => {
-        const { keys } = await wikiLibrary.search({ ...currentSearchOptions(), limit: undefined, offset: 0 });
-        for (const key of keys) {
-            libraryState.selected.add(key);
-        }
-        await renderPagesTab();
-    });
-    $('#vectfox_wl_select_none').on('click', async () => {
-        libraryState.selected.clear();
-        await renderPagesTab();
-    });
-    $('#vectfox_wl_basket_add').on('click', async () => {
-        if (libraryState.selected.size === 0) {
-            toastr.info('Select some pages first');
-            return;
-        }
-        await wikiLibrary.addToBasket([...libraryState.selected]);
-        toastr.success(`Added ${libraryState.selected.size} page(s) to the basket`, 'VectFox');
-    });
-    $('#vectfox_wl_fetch_selected').on('click', async () => {
-        if (libraryState.selected.size === 0) {
-            toastr.info('Select some pages first');
-            return;
-        }
-        await runGuarded(() => wikiLibrary.fetchContentForKeys([...libraryState.selected]),
-            (r) => `Fetched content for ${r.fetched} page(s)${r.stopped ? ' (stopped early — everything fetched so far is kept)' : ''}`);
-    });
-    $('#vectfox_wl_fetch_everything').on('click', async () => {
-        const libraryId = libraryState.libraryFilter;
-        if (libraryId === 'all') {
-            toastr.info('Pick a specific wiki in the dropdown first');
-            return;
-        }
-        const estimate = await wikiLibrary.estimateFullWalk(libraryId);
-        // requests, not unfetchedCount: an e621 wiki not yet walked reports
-        // unfetchedCount=0 (its cost is in the corpus WALK, not per-page
-        // fetches) but still needs the confirm — requests covers both cases.
-        if (estimate.requests > 4) {
-            const detail = estimate.unfetchedCount > 0
-                ? `content for <b>${estimate.unfetchedCount.toLocaleString()}</b> pages (~${estimate.requests} requests)`
-                : `the full wiki corpus (~${estimate.requests} requests, several minutes)`;
-            const confirmed = await callGenericPopup(
-                `<p>This will download ${detail}.</p><p>You can Stop &amp; Keep at any time. Continue?</p>`,
-                POPUP_TYPE.CONFIRM);
-            if (!confirmed) {
-                return;
-            }
-        }
-        await runGuarded(() => wikiLibrary.fetchEverything(libraryId),
-            (r) => `Fetched ${r.fetched} page(s)${r.stopped ? ' (stopped early)' : ''}`);
-    });
-
-    $('#vectfox_wl_quick_lookup_btn').on('click', runQuickLookup);
-    $('#vectfox_wl_quick_lookup').on('keydown', (e) => {
+    $('#vectfox_wl_query').on('keydown', (e) => {
         if (e.key === 'Enter') {
-            runQuickLookup();
+            e.preventDefault();
+            clearTimeout(searchTimer);
+            runSearch();
         }
     });
+    $('#vectfox_wl_query_clear').on('click', () => {
+        pickerState.searchQuery = '';
+        pickerState.suggestedTitle = null;
+        $('#vectfox_wl_query').val('').trigger('focus');
+        $('#vectfox_wl_query_clear').hide();
+        $('#vectfox_wl_suggested_banner').hide();
+        runSearch();
+    });
 
-    // Basket tab controls
+    $('#vectfox_wl_search_select_all').on('click', async () => {
+        const lib = getActiveLibrary();
+        if (!lib || pickerState.searchResults.length === 0) return;
+        await wikiLibrary.saveAndAddToBasket(lib.id, pickerState.searchResults);
+    });
+
+    // Categories tab
+    let catTimer;
+    $('#vectfox_wl_cat_prefix').on('input', function () {
+        pickerState.catPrefix = $(this).val();
+        clearTimeout(catTimer);
+        catTimer = setTimeout(() => loadCategoryList(), 300);
+    });
+    $('#vectfox_wl_cat_prefix').on('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            clearTimeout(catTimer);
+            loadCategoryList();
+        }
+    });
+    $('#vectfox_wl_cat_reload').on('click', () => loadCategoryList());
+    $('#vectfox_wl_cat_back').on('click', () => {
+        pickerState.catSelected = null;
+        pickerState.catMembers = [];
+        pickerState.catTruncated = false;
+        renderCategoriesView();
+    });
+    $('#vectfox_wl_cat_select_all').on('click', async () => {
+        const lib = getActiveLibrary();
+        if (!lib || pickerState.catMembers.length === 0) return;
+        await wikiLibrary.saveAndAddToBasket(lib.id, pickerState.catMembers);
+    });
+
+    // Selected pane Clear all
     $('#vectfox_wl_basket_clear').on('click', async () => {
-        const confirmed = await callGenericPopup('Remove every page from the basket? (The pages stay in the library.)', POPUP_TYPE.CONFIRM);
+        if (pickerState.basketRows.length === 0) return;
+        const confirmed = await confirmDialog(
+            `Remove all ${pickerState.basketRows.length} selected page(s)?\nCached page text stays in your local cache.`,
+            { okButton: 'Clear selection', cancelButton: 'Keep' },
+        );
         if (confirmed) {
             await wikiLibrary.clearBasket();
         }
     });
-    $('#vectfox_wl_basket_fetch_missing').on('click', async () => {
-        const basket = await wikiLibrary.materializeBasket();
-        if (basket.unfetchedKeys.length === 0) {
-            toastr.info('Every basket page already has content');
-            return;
-        }
-        await runGuarded(() => wikiLibrary.fetchContentForKeys(basket.unfetchedKeys),
-            (r) => `Fetched content for ${r.fetched} page(s)`);
-    });
-    $('#vectfox_wl_basket_use').on('click', async () => {
-        const basket = await wikiLibrary.materializeBasket();
-        if (basket.pageCount === 0 && basket.unfetchedKeys.length === 0) {
-            toastr.info('The basket is empty — add pages from the Pages tab first');
-            return;
-        }
-        const cv = await import('./content-vectorizer.js');
-        if (typeof cv.useBasketAsWikiSource === 'function') {
-            closeWikiLibrary();
-            await cv.useBasketAsWikiSource();
-        } else {
-            cv.openContentVectorizer('wiki');
-            toastr.info('Basket ready — choose "Selection basket" as the wiki source');
-        }
-    });
-}
 
-/** Wraps a service task with busy/error handling and a completion toast. */
-async function runGuarded(task, successMessage) {
-    if (wikiLibrary.isBusy()) {
-        toastr.warning('A Wiki Library task is already running — stop it first.');
-        return;
-    }
-    try {
-        const result = await task();
-        toastr.success(successMessage(result), 'VectFox');
-    } catch (e) {
-        if (e?.code === 'aborted') {
-            toastr.info('Cancelled — pages already saved were kept');
-        } else {
-            console.error('VectFox: Wiki Library task failed:', e);
-            toastr.error(e.message ?? String(e), 'VectFox');
-        }
-    }
-}
-
-async function runQuickLookup() {
-    const title = $('#vectfox_wl_quick_lookup').val().trim();
-    if (!title) {
-        return;
-    }
-    try {
-        const { records } = await wikiLibrary.quickLookupE621('', title);
-        if (records.length === 0) {
-            toastr.info(`No e621 wiki page titled "${title}" (exact match, lowercase_with_underscores)`, 'VectFox');
-            return;
-        }
-        toastr.success(`Found and saved ${records.length} page(s)`, 'VectFox');
-        $('#vectfox_wl_quick_lookup').val('');
-        libraryState.query = records[0].title;
-        $('#vectfox_wl_query').val(records[0].title);
-        await refreshLibraryDropdown();
-        await renderPagesTab();
-    } catch (e) {
-        toastr.error(e.message ?? String(e), 'VectFox');
-    }
+    // Primary Footer CTA: Continue with N pages
+    $('#vectfox_wl_continue').on('click', handleContinue);
 }
 
 // ============================================================================
-// TASK STRIP
+// HEADER / CONNECT WIKI
 // ============================================================================
+
+function updateConnectBarVisibility() {
+    $('#vectfox_wl_connect_row').toggle(pickerState.connectOpen);
+    if (!pickerState.connectOpen) {
+        $('#vectfox_wl_connect_error').hide().empty();
+    }
+}
+
+async function refreshLibraries() {
+    pickerState.libraries = await wikiLibrary.listLibraries();
+    const select = $('#vectfox_wl_wiki_select').empty();
+    if (pickerState.libraries.length === 0) {
+        select.append($('<option value="">').text('No wiki connected yet — paste a URL below'));
+        pickerState.activeLibraryId = null;
+    } else {
+        for (const lib of pickerState.libraries) {
+            const countHint = lib.articleCount > 0
+                ? ` (${lib.articleCount.toLocaleString()} articles)`
+                : (lib.titleCount > 0 ? ` (${lib.titleCount.toLocaleString()} indexed)` : '');
+            select.append($('<option>').val(lib.id).text(`${lib.name}${countHint}`));
+        }
+        if (pickerState.activeLibraryId && pickerState.libraries.some(l => l.id === pickerState.activeLibraryId)) {
+            select.val(pickerState.activeLibraryId);
+        } else {
+            pickerState.activeLibraryId = pickerState.libraries[0].id;
+            select.val(pickerState.activeLibraryId);
+        }
+    }
+
+    // Show legacy badge on Cache tab if any wiki has v1 pages
+    const totalLegacy = pickerState.libraries.reduce((sum, l) => sum + (l.legacyCount ?? 0), 0);
+    const cacheTab = $('#vectfox_wl_cache_tab').empty();
+    cacheTab.append($('<i class="fa-solid fa-database"></i>')).append(document.createTextNode(' Cache'));
+    if (totalLegacy > 0) {
+        cacheTab.append($('<span class="vectfox-wl-tab-pill">').text(String(totalLegacy)));
+    }
+
+    updateCategoryTabVisibility();
+}
+
+function updateCategoryTabVisibility() {
+    const lib = getActiveLibrary();
+    const isE621 = lib?.wikiType === 'e621';
+    $('#vectfox_wl_categories_tab').toggle(!isE621);
+    if (isE621 && pickerState.activeTab === 'categories') {
+        switchTab('search');
+    }
+}
+
+async function handleConnectWiki() {
+    if (pickerState.connectBusy) return;
+    const input = $('#vectfox_wl_connect_url').val().trim();
+    const errEl = $('#vectfox_wl_connect_error').hide().empty();
+    if (!input) {
+        errEl.text('Please paste a wiki URL first.').show();
+        return;
+    }
+
+    pickerState.connectBusy = true;
+    const btn = $('#vectfox_wl_connect_btn');
+    btn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Connecting…');
+    try {
+        const { library, suggestedTitle } = await wikiLibrary.connectWiki(input);
+        pickerState.activeLibraryId = library.id;
+        pickerState.connectOpen = false;
+        $('#vectfox_wl_connect_url').val('');
+        updateConnectBarVisibility();
+        await refreshLibraries();
+
+        if (suggestedTitle) {
+            pickerState.suggestedTitle = suggestedTitle;
+            pickerState.searchQuery = suggestedTitle;
+            $('#vectfox_wl_query').val(suggestedTitle);
+            $('#vectfox_wl_query_clear').show();
+        }
+        switchTab('search');
+        await onActiveLibraryChanged({ suggestedTitle });
+        toastr.success(`Connected to ${library.name}`, 'VectFox');
+    } catch (err) {
+        errEl.empty().append($('<span>').text(err?.message || 'Could not connect to this wiki.'));
+        if (err instanceof WikiScrapeError && err.suggestion) {
+            errEl.append(document.createTextNode(' '));
+            errEl.append($('<button type="button" class="vectfox-wl-link-btn">')
+                .text(`Use ${err.suggestion}`)
+                .on('click', () => {
+                    $('#vectfox_wl_connect_url').val(err.suggestion);
+                    handleConnectWiki();
+                }));
+        }
+        errEl.show();
+    } finally {
+        pickerState.connectBusy = false;
+        btn.prop('disabled', false).html('<i class="fa-solid fa-plug"></i> Connect');
+    }
+}
+
+async function onActiveLibraryChanged({ suggestedTitle = null } = {}) {
+    abortPendingFetches();
+    updateCategoryTabVisibility();
+    pickerState.catSelected = null;
+    pickerState.catList = [];
+    pickerState.catMembers = [];
+    pickerState.catPrefix = '';
+    $('#vectfox_wl_cat_prefix').val('');
+
+    const lib = getActiveLibrary();
+    const placeholder = lib
+        ? (lib.wikiType === 'e621'
+            ? `Search tags on ${lib.name}… (spaces become underscores)`
+            : `Search titles on ${lib.name}…${lib.titleCount > 0 ? ' (or /regex/)' : ''}`)
+        : 'Connect a wiki URL above to start searching…';
+    $('#vectfox_wl_query').attr('placeholder', placeholder);
+
+    const banner = $('#vectfox_wl_suggested_banner');
+    if (suggestedTitle && lib) {
+        banner.empty()
+            .append($('<i class="fa-solid fa-link"></i>'))
+            .append(document.createTextNode(' Searching for page from your URL: '))
+            .append($('<strong>').text(suggestedTitle))
+            .show();
+    } else {
+        banner.hide().empty();
+    }
+
+    await renderActiveTab();
+}
+
+// ============================================================================
+// TABS & TASK STRIP
+// ============================================================================
+
+function switchTab(tab) {
+    pickerState.activeTab = tab;
+    $('.vectfox-wl-tab-btn').removeClass('active');
+    $(`.vectfox-wl-tab-btn[data-wl-tab="${tab}"]`).addClass('active');
+
+    const isSplit = tab === 'search' || tab === 'categories';
+    $('#vectfox_wl_split_view').toggle(isSplit);
+    $('.vectfox-wl-full-panel').hide();
+
+    if (isSplit) {
+        $('.vectfox-wl-panel').removeClass('active');
+        $(`.vectfox-wl-panel[data-wl-panel="${tab}"]`).addClass('active');
+    } else {
+        $(`.vectfox-wl-full-panel[data-wl-panel="${tab}"]`).show();
+    }
+}
+
+async function renderActiveTab() {
+    if (pickerState.activeTab === 'search') {
+        await runSearch();
+    } else if (pickerState.activeTab === 'categories') {
+        if (pickerState.catSelected) {
+            renderCategoriesView();
+        } else {
+            await loadCategoryList();
+        }
+    } else if (pickerState.activeTab === 'cache') {
+        await renderCacheTab();
+    } else if (pickerState.activeTab === 'advanced') {
+        await renderAdvancedTab();
+    }
+}
 
 function renderTaskStrip(task) {
     const strip = $('#vectfox_wl_task_strip');
@@ -413,350 +660,555 @@ function renderTaskStrip(task) {
         strip.hide();
         return;
     }
-    const label = task.phase === 'content'
-        ? `Fetching content ${task.done}/${task.total ?? '?'}…`
-        : `Indexing pages… ${task.done} found`;
-    $('#vectfox_wl_task_text').html('<i class="fa-solid fa-spinner fa-spin"></i> ');
-    $('#vectfox_wl_task_text').append(document.createTextNode(label));
-    strip.css('display', 'flex');
-}
-
-// ============================================================================
-// PAGES TAB
-// ============================================================================
-
-function currentSearchOptions() {
-    return {
-        query: libraryState.query,
-        mode: libraryState.mode,
-        categories: libraryState.categories.size ? [...libraryState.categories] : undefined,
-        sizeBuckets: libraryState.sizeBuckets.size ? [...libraryState.sizeBuckets] : undefined,
-        fetched: libraryState.fetched,
-        libraryIds: libraryState.libraryFilter === 'all' ? undefined : [libraryState.libraryFilter],
-    };
-}
-
-async function renderActiveTab() {
-    if (libraryState.activeTab === 'pages') {
-        await renderPagesTab();
-    } else if (libraryState.activeTab === 'basket') {
-        await renderBasketTab();
+    let text;
+    if (task.phase === 'titles') {
+        const total = task.total ? ` / ~${task.total.toLocaleString()}` : '';
+        text = `Indexing titles… ${task.done.toLocaleString()}${total}`;
+    } else if (task.phase === 'content') {
+        text = `Downloading pages… ${task.done}/${task.total ?? '?'}`;
     } else {
-        await renderStorageTab();
+        text = 'Working…';
     }
-    updateBasketTabLabel();
+    $('#vectfox_wl_task_text').text(text);
+    strip.show();
 }
 
-async function refreshBasketKeys() {
-    const rows = await wikiLibrary.getBasket();
-    libraryState.basketKeys = new Set(rows.map(r => r.pageKey));
-}
+// ============================================================================
+// SEARCH TAB (LIVE SERVER SEARCH + LOCAL /REGEX/ WHEN INDEXED)
+// ============================================================================
 
-function updateBasketTabLabel() {
-    const btn = $('#vectfox_wl_basket_tab');
-    btn.empty()
-        .append($('<i class="fa-solid fa-basket-shopping"></i>'))
-        .append(document.createTextNode(` Basket (${libraryState.basketKeys.size})`));
-}
-
-async function refreshLibraryDropdown() {
-    const libraries = await wikiLibrary.listLibraries();
-    const select = $('#vectfox_wl_library_filter');
-    const current = libraryState.libraryFilter;
-    select.empty();
-    select.append($('<option>').val('all').text('All wikis'));
-    for (const library of libraries) {
-        select.append($('<option>').val(library.id).text(
-            `${library.name} (${(library.titleCount ?? 0).toLocaleString()})`));
+async function runSearch() {
+    if (pickerState.searchAbort) {
+        pickerState.searchAbort.abort();
+        pickerState.searchAbort = null;
     }
-    if (current !== 'all' && !libraries.some(l => l.id === current)) {
-        libraryState.libraryFilter = 'all';
-    }
-    select.val(libraryState.libraryFilter);
-}
+    const lib = getActiveLibrary();
+    const query = pickerState.searchQuery.trim();
+    pickerState.searchError = '';
 
-async function renderPagesTab() {
-    const options = currentSearchOptions();
-    const { keys, total, facets } = await wikiLibrary.search({
-        ...options,
-        limit: libraryState.shownLimit,
-        offset: 0,
-    });
-    renderFacets(facets);
-
-    const records = await wikiLibrary.getPages(keys);
-    const list = $('#vectfox_wl_pages_list').empty();
-    if (records.length === 0) {
-        list.append($('<div class="vectfox-wl-empty">').text(
-            total === 0 && !libraryState.query
-                ? 'Nothing indexed yet — use Index Titles or Fetch Everything in the Content Vectorizer\'s wiki section.'
-                : 'No pages match the current search/filters.'));
-    }
-    for (const record of records) {
-        list.append(buildPageRow(record));
+    if (!lib) {
+        pickerState.searchResults = [];
+        pickerState.searchLoading = false;
+        renderSearchResults();
+        return;
     }
 
-    $('#vectfox_wl_pages_stats').text(
-        `${total.toLocaleString()} page(s) · ${libraryState.selected.size} selected · showing ${Math.min(libraryState.shownLimit, total).toLocaleString()}`);
-    $('#vectfox_wl_show_more').toggle(total > libraryState.shownLimit);
-}
+    // Empty query: show recently cached pages in this wiki (metadata-only, fast)
+    if (!query) {
+        pickerState.searchLoading = false;
+        const metas = await wikiLibrary.getPageMetaByLibrary(lib.id, { fetchedOnly: true });
+        metas.sort((a, b) => (b.fetchedAt ?? 0) - (a.fetchedAt ?? 0));
+        pickerState.searchResults = metas.slice(0, 50);
+        renderSearchResults({ recentMode: true });
+        return;
+    }
 
-function buildPageRow(record) {
-    const row = $('<div class="vectfox-wl-row">');
-
-    const checkbox = $('<input type="checkbox" class="vectfox-wl-row-check">')
-        .prop('checked', libraryState.selected.has(record.key))
-        .on('change', function() {
-            if (this.checked) {
-                libraryState.selected.add(record.key);
-            } else {
-                libraryState.selected.delete(record.key);
-            }
-            $('#vectfox_wl_pages_stats').text(function(_, old) {
-                return old.replace(/· \d+ selected/, `· ${libraryState.selected.size} selected`);
+    // Local /regex/ mode when user wraps query in /.../
+    if (isRegexQuery(query)) {
+        if ((lib.titleCount ?? 0) === 0) {
+            pickerState.searchResults = [];
+            pickerState.searchLoading = false;
+            pickerState.searchError = 'Regex search uses a local title index. Open the Advanced tab and click "Index all titles locally" first.';
+            renderSearchResults();
+            return;
+        }
+        pickerState.searchLoading = true;
+        renderSearchResults();
+        try {
+            const { keys } = await wikiLibrary.search({
+                libraryId: lib.id,
+                query,
+                mode: 'title',
+                limit: 200,
             });
+            pickerState.searchResults = await wikiLibrary.getPages(keys, { includeBody: false });
+        } catch (err) {
+            pickerState.searchResults = [];
+            pickerState.searchError = err?.message || 'Regex search failed.';
+        } finally {
+            pickerState.searchLoading = false;
+            renderSearchResults();
+        }
+        return;
+    }
+
+    // Live server search
+    const controller = new AbortController();
+    pickerState.searchAbort = controller;
+    pickerState.searchLoading = true;
+    renderSearchResults();
+
+    try {
+        const hits = await wikiLibrary.searchLive(lib.id, query, {
+            limit: 30,
+            signal: controller.signal,
         });
-    row.append($('<span class="vectfox-wl-cell-check">').append(checkbox));
-
-    const dot = $('<span class="vectfox-wl-fetched-dot">')
-        .addClass(record.contentFetched ? 'is-fetched' : 'is-unfetched')
-        .attr('title', record.contentFetched ? 'Content fetched' : 'Title only — content not fetched yet');
-    row.append(dot);
-
-    const title = record.url
-        ? $('<a class="vectfox-wl-title" target="_blank" rel="noopener noreferrer">').attr('href', record.url).text(record.title)
-        : $('<span class="vectfox-wl-title">').text(record.title);
-    row.append(title);
-
-    const badges = $('<span class="vectfox-wl-badges">');
-    const shown = record.categories.slice(0, 3);
-    for (const category of shown) {
-        badges.append($('<span class="vectfox-wl-badge">').text(category).on('click', async () => {
-            libraryState.categories.add(category);
-            libraryState.shownLimit = PAGE_SLICE;
-            await renderPagesTab();
-        }));
+        if (controller.signal.aborted) return;
+        pickerState.searchResults = hits;
+    } catch (err) {
+        if (controller.signal.aborted || err?.code === 'aborted') return;
+        pickerState.searchResults = [];
+        pickerState.searchError = err?.message || 'Live search failed.';
+    } finally {
+        if (pickerState.searchAbort === controller) {
+            pickerState.searchAbort = null;
+        }
+        pickerState.searchLoading = false;
+        renderSearchResults();
     }
-    if (record.categories.length > 3) {
-        badges.append($('<span class="vectfox-wl-badge vectfox-wl-badge-more">')
-            .text(`+${record.categories.length - 3}`)
-            .attr('title', record.categories.join(', ')));
+}
+
+function renderSearchResults({ recentMode = false } = {}) {
+    const lib = getActiveLibrary();
+    const list = $('#vectfox_wl_search_list').empty();
+    const status = $('#vectfox_wl_search_status');
+    const selectAllBtn = $('#vectfox_wl_search_select_all');
+
+    if (!lib) {
+        status.text('');
+        selectAllBtn.hide();
+        list.append($('<div class="vectfox-wl-empty">').text('Paste a wiki URL above and click Connect to search pages.'));
+        return;
     }
-    row.append(badges);
 
-    row.append($('<span class="vectfox-wl-size">').text(formatBytes(record.sizeBytes)));
+    if (pickerState.searchLoading) {
+        status.text('Searching…');
+        selectAllBtn.hide();
+        list.append($('<div class="vectfox-wl-empty">').html('<i class="fa-solid fa-spinner fa-spin"></i> Searching…'));
+        return;
+    }
 
-    const actions = $('<span class="vectfox-wl-row-actions">');
-    const inBasket = libraryState.basketKeys.has(record.key);
-    actions.append($('<button class="vectfox-btn-icon">')
-        .attr('title', inBasket ? 'Remove from basket' : 'Add to basket')
-        .html(inBasket ? '<i class="fa-solid fa-basket-shopping" style="color: var(--vectfox-success);"></i>' : '<i class="fa-solid fa-basket-shopping"></i>')
-        .on('click', async () => {
-            if (libraryState.basketKeys.has(record.key)) {
-                await wikiLibrary.removeFromBasket([record.key]);
+    if (pickerState.searchError) {
+        status.text('');
+        selectAllBtn.hide();
+        list.append($('<div class="vectfox-wl-empty vectfox-wl-error-msg">').text(pickerState.searchError));
+        return;
+    }
+
+    const results = pickerState.searchResults;
+    if (results.length === 0) {
+        selectAllBtn.hide();
+        if (!pickerState.searchQuery.trim()) {
+            status.text('');
+            list.append($('<div class="vectfox-wl-empty">').text(
+                `Type a page title above to search ${lib.name} live — no full index needed.`));
+        } else {
+            status.text('0 matches');
+            list.append($('<div class="vectfox-wl-empty">').text(`No pages matched "${pickerState.searchQuery.trim()}".`));
+        }
+        return;
+    }
+
+    status.text(recentMode
+        ? `Recently cached on ${lib.name} (${results.length})`
+        : `${results.length} result${results.length === 1 ? '' : 's'}`);
+    selectAllBtn.show();
+
+    for (const page of results) {
+        list.append(buildSelectablePageRow(lib.id, page));
+    }
+}
+
+function buildSelectablePageRow(libraryId, page) {
+    const key = page.key ?? wikiLibrary.pageKey(libraryId, page.title);
+    const isChecked = pickerState.basketKeys.has(key);
+    const row = $('<div class="vectfox-wl-row">').toggleClass('is-selected', isChecked);
+
+    const checkbox = $('<input type="checkbox">')
+        .prop('checked', isChecked)
+        .on('change', async function () {
+            const wantSelected = this.checked;
+            if (wantSelected) {
+                await wikiLibrary.saveAndAddToBasket(libraryId, [page]);
             } else {
-                await wikiLibrary.addToBasket([record.key]);
+                await wikiLibrary.removeFromBasket([key]);
             }
-        }));
-    if (!record.contentFetched) {
-        actions.append($('<button class="vectfox-btn-icon" title="Fetch this page\'s content now">')
-            .html('<i class="fa-solid fa-download"></i>')
-            .on('click', () => runGuarded(
-                () => wikiLibrary.fetchContentForKeys([record.key]),
-                () => `Fetched "${record.title}"`)));
+        });
+    row.append(checkbox);
+
+    row.append(buildStatusDot(page));
+
+    const titleEl = isSafeHttpUrl(page.url)
+        ? $('<a class="vectfox-wl-title" target="_blank" rel="noopener noreferrer">').attr('href', page.url).text(page.title)
+        : $('<span class="vectfox-wl-title">').text(page.title);
+    row.append(titleEl);
+
+    if (page.sizeBytes > 0) {
+        row.append($('<span class="vectfox-wl-size">').text(formatBytes(page.sizeBytes)));
     }
-    row.append(actions);
     return row;
 }
 
-function renderFacets(facets) {
-    const container = $('#vectfox_wl_facets').empty();
-
-    // Fetched-status chips
-    const statusGroup = $('<span class="vectfox-wl-facet-group">');
-    for (const [label, value] of [['All', undefined], [`Fetched (${facets.fetched.fetched})`, true], [`Not fetched (${facets.fetched.unfetched})`, false]]) {
-        statusGroup.append($('<span class="vectfox-wl-chip">')
-            .toggleClass('active', libraryState.fetched === value)
-            .text(label)
-            .on('click', async () => {
-                libraryState.fetched = value;
-                libraryState.shownLimit = PAGE_SLICE;
-                await renderPagesTab();
-            }));
-    }
-    container.append(statusGroup);
-
-    // Size buckets
-    const sizeGroup = $('<span class="vectfox-wl-facet-group">');
-    for (const bucket of SIZE_BUCKETS) {
-        const count = facets.sizeBuckets[bucket.id] ?? 0;
-        if (count === 0 && !libraryState.sizeBuckets.has(bucket.id)) {
-            continue;
+function buildStatusDot(meta) {
+    const dot = $('<span class="vectfox-wl-fetched-dot">');
+    if (meta?.fetchStatus === 'missing') {
+        dot.addClass('is-missing').attr('title', 'Page not found on wiki');
+    } else if (meta?.contentFetched) {
+        if ((meta.converterVersion ?? 1) === 1) {
+            dot.addClass('is-legacy').attr('title', 'Cached (older format — use Refresh in Cache tab for improved tables/infoboxes)');
+        } else {
+            dot.addClass('is-fetched').attr('title', 'Cached locally (ready)');
         }
-        sizeGroup.append($('<span class="vectfox-wl-chip">')
-            .toggleClass('active', libraryState.sizeBuckets.has(bucket.id))
-            .text(`${bucket.label} (${count})`)
-            .on('click', async () => {
-                if (libraryState.sizeBuckets.has(bucket.id)) {
-                    libraryState.sizeBuckets.delete(bucket.id);
-                } else {
-                    libraryState.sizeBuckets.add(bucket.id);
-                }
-                libraryState.shownLimit = PAGE_SLICE;
-                await renderPagesTab();
-            }));
+    } else {
+        dot.addClass('is-unfetched').attr('title', 'Will download when you click Continue');
     }
-    container.append(sizeGroup);
+    return dot;
+}
 
-    // Category chips: active ones first, then top counts
-    const entries = Object.entries(facets.categories).sort((a, b) => b[1] - a[1]);
-    const catGroup = $('<span class="vectfox-wl-facet-group vectfox-wl-facet-categories">');
-    const maxShown = libraryState.categoriesExpanded ? entries.length : 20;
-    const active = entries.filter(([name]) => libraryState.categories.has(name));
-    const inactive = entries.filter(([name]) => !libraryState.categories.has(name));
-    const shown = [...active, ...inactive.slice(0, Math.max(0, maxShown - active.length))];
-    for (const [name, count] of shown) {
-        catGroup.append($('<span class="vectfox-wl-chip vectfox-wl-chip-category">')
-            .toggleClass('active', libraryState.categories.has(name))
-            .text(`${name} (${count})`)
-            .on('click', async () => {
-                if (libraryState.categories.has(name)) {
-                    libraryState.categories.delete(name);
-                } else {
-                    libraryState.categories.add(name);
-                }
-                libraryState.shownLimit = PAGE_SLICE;
-                await renderPagesTab();
-            }));
+// ============================================================================
+// CATEGORIES TAB (LIVE CATEGORY BROWSING — MEDIAWIKI / FANDOM)
+// ============================================================================
+
+async function loadCategoryList() {
+    if (pickerState.catAbort) {
+        pickerState.catAbort.abort();
+        pickerState.catAbort = null;
     }
-    if (entries.length > shown.length || libraryState.categoriesExpanded) {
-        catGroup.append($('<span class="vectfox-wl-chip vectfox-wl-chip-more">')
-            .text(libraryState.categoriesExpanded ? 'Show fewer' : `+${entries.length - shown.length} more categories`)
-            .on('click', async () => {
-                libraryState.categoriesExpanded = !libraryState.categoriesExpanded;
-                await renderPagesTab();
-            }));
+    const lib = getActiveLibrary();
+    pickerState.catError = '';
+    if (!lib || lib.wikiType === 'e621') {
+        pickerState.catList = [];
+        pickerState.catLoading = false;
+        renderCategoriesView();
+        return;
     }
-    if (entries.length > 0) {
-        container.append(catGroup);
+
+    const controller = new AbortController();
+    pickerState.catAbort = controller;
+    pickerState.catLoading = true;
+    renderCategoriesView();
+
+    try {
+        pickerState.catList = await wikiLibrary.browseCategories(lib.id, pickerState.catPrefix, {
+            limit: 60,
+            signal: controller.signal,
+        });
+    } catch (err) {
+        if (controller.signal.aborted || err?.code === 'aborted') return;
+        pickerState.catList = [];
+        pickerState.catError = err?.message || 'Could not load categories.';
+    } finally {
+        if (pickerState.catAbort === controller) {
+            pickerState.catAbort = null;
+        }
+        pickerState.catLoading = false;
+        renderCategoriesView();
+    }
+}
+
+async function openCategory(categoryName) {
+    if (pickerState.catAbort) {
+        pickerState.catAbort.abort();
+        pickerState.catAbort = null;
+    }
+    const lib = getActiveLibrary();
+    if (!lib) return;
+
+    const controller = new AbortController();
+    pickerState.catAbort = controller;
+    pickerState.catSelected = categoryName;
+    pickerState.catMembers = [];
+    pickerState.catTruncated = false;
+    pickerState.catError = '';
+    pickerState.catLoading = true;
+    renderCategoriesView();
+
+    try {
+        const res = await wikiLibrary.getCategoryPages(lib.id, categoryName, {
+            maxPages: 500,
+            signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        pickerState.catMembers = res.pages;
+        pickerState.catTruncated = res.truncated;
+    } catch (err) {
+        if (controller.signal.aborted || err?.code === 'aborted') return;
+        pickerState.catError = err?.message || 'Could not load category pages.';
+    } finally {
+        if (pickerState.catAbort === controller) {
+            pickerState.catAbort = null;
+        }
+        pickerState.catLoading = false;
+        renderCategoriesView();
+    }
+}
+
+function renderCategoriesView() {
+    const lib = getActiveLibrary();
+    const list = $('#vectfox_wl_cat_list').empty();
+    const status = $('#vectfox_wl_cat_status');
+    const backBtn = $('#vectfox_wl_cat_back');
+    const selectAllBtn = $('#vectfox_wl_cat_select_all');
+    const filterRow = $('#vectfox_wl_cat_filter_row');
+
+    if (!lib) {
+        filterRow.hide();
+        backBtn.hide();
+        selectAllBtn.hide();
+        status.text('');
+        list.append($('<div class="vectfox-wl-empty">').text('Connect a wiki URL above to browse categories.'));
+        return;
+    }
+
+    const inCategory = Boolean(pickerState.catSelected);
+    filterRow.toggle(!inCategory);
+    backBtn.toggle(inCategory);
+
+    if (pickerState.catLoading) {
+        selectAllBtn.hide();
+        status.text(inCategory ? `Loading "${pickerState.catSelected}"…` : 'Loading categories…');
+        list.append($('<div class="vectfox-wl-empty">').html('<i class="fa-solid fa-spinner fa-spin"></i> Loading…'));
+        return;
+    }
+
+    if (pickerState.catError) {
+        selectAllBtn.hide();
+        status.text('');
+        list.append($('<div class="vectfox-wl-empty vectfox-wl-error-msg">').text(pickerState.catError));
+        return;
+    }
+
+    if (!inCategory) {
+        selectAllBtn.hide();
+        if (pickerState.catList.length === 0) {
+            status.text('0 categories');
+            list.append($('<div class="vectfox-wl-empty">').text('No matching categories found.'));
+            return;
+        }
+        status.text(`${pickerState.catList.length} categories`);
+        for (const cat of pickerState.catList) {
+            const row = $('<div class="vectfox-wl-row vectfox-wl-cat-row">')
+                .on('click', () => openCategory(cat.name));
+            row.append($('<i class="fa-solid fa-folder vectfox-wl-cat-icon"></i>'));
+            row.append($('<span class="vectfox-wl-title">').text(cat.name));
+            row.append($('<span class="vectfox-wl-size">').text(`${cat.pages.toLocaleString()} pg`));
+            list.append(row);
+        }
+        return;
+    }
+
+    // Category members view
+    const members = pickerState.catMembers;
+    const truncNote = pickerState.catTruncated ? ' (first 500)' : '';
+    status.text(`${pickerState.catSelected}: ${members.length} page${members.length === 1 ? '' : 's'}${truncNote}`);
+    selectAllBtn.toggle(members.length > 0);
+
+    if (members.length === 0) {
+        list.append($('<div class="vectfox-wl-empty">').text('No article pages in this category.'));
+        return;
+    }
+    for (const page of members) {
+        list.append(buildSelectablePageRow(lib.id, page));
     }
 }
 
 // ============================================================================
-// BASKET TAB
+// SELECTED PANE & FOOTER (BACKED BY BASKET)
 // ============================================================================
 
-async function renderBasketTab() {
-    const rows = await wikiLibrary.getBasket();
-    const records = await wikiLibrary.getPages(rows.map(r => r.pageKey));
-    const libraries = await wikiLibrary.listLibraries();
-    const nameOf = new Map(libraries.map(l => [l.id, l.name]));
+async function refreshBasketState() {
+    pickerState.basketRows = await wikiLibrary.getBasket();
+    pickerState.basketKeys = new Set(pickerState.basketRows.map(r => r.pageKey));
+    const metas = await wikiLibrary.getPages(pickerState.basketRows.map(r => r.pageKey), { includeBody: false });
+    pickerState.basketMetas = new Map(metas.map(m => [m.key, m]));
+    renderSelectedPane();
+    updateFooterSummary();
+}
 
-    const totals = {
-        pages: records.length,
-        unfetched: records.filter(r => !r.contentFetched).length,
-        chars: records.reduce((sum, r) => sum + (r.plaintext?.length ?? 0), 0),
-    };
-    $('#vectfox_wl_basket_totals').text(records.length === 0
-        ? 'The basket is empty — tick pages in the Pages tab and press "Add selected to basket".'
-        : `${totals.pages} page(s) from ${new Set(records.map(r => r.libraryId)).size} wiki(s) · ${totals.unfetched} without content yet · ~${totals.chars.toLocaleString()} chars`);
+function renderSelectedPane() {
+    const rows = pickerState.basketRows;
+    $('#vectfox_wl_selected_title').empty().append($('<strong>').text(`Selected (${rows.length})`));
+    $('#vectfox_wl_basket_clear').toggle(rows.length > 0);
 
-    const list = $('#vectfox_wl_basket_list').empty();
-    const byLibrary = new Map();
-    for (const record of records) {
-        if (!byLibrary.has(record.libraryId)) {
-            byLibrary.set(record.libraryId, []);
-        }
-        byLibrary.get(record.libraryId).push(record);
+    const list = $('#vectfox_wl_selected_list').empty();
+    if (rows.length === 0) {
+        list.append($('<div class="vectfox-wl-empty">').text('Tick pages on the left to add them here. You can pick from multiple wikis.'));
+        return;
     }
 
-    for (const [libraryId, group] of byLibrary) {
+    const nameOf = new Map(pickerState.libraries.map(l => [l.id, l.name]));
+    const byLib = new Map();
+    for (const row of rows) {
+        if (!byLib.has(row.libraryId)) byLib.set(row.libraryId, []);
+        byLib.get(row.libraryId).push(row);
+    }
+
+    for (const [libraryId, group] of byLib) {
         const details = $('<details class="vectfox-wl-basket-group" open>');
         const summary = $('<summary>');
         summary.append($('<span class="vectfox-wl-basket-group-name">').text(nameOf.get(libraryId) ?? libraryId));
-        summary.append($('<span class="vectfox-wl-basket-group-count">').text(` ${group.length} page(s)`));
-        summary.append($('<button class="vectfox-btn-icon" title="Remove this wiki\'s pages from the basket">')
+        summary.append($('<span class="vectfox-wl-basket-group-count">').text(` (${group.length})`));
+        summary.append($('<button type="button" class="vectfox-btn-icon" title="Remove all pages from this wiki">')
             .html('<i class="fa-solid fa-xmark"></i>')
             .on('click', async (e) => {
                 e.preventDefault();
-                await wikiLibrary.removeFromBasket(group.map(r => r.key));
+                await wikiLibrary.removeFromBasket(group.map(r => r.pageKey));
             }));
         details.append(summary);
 
-        for (const record of group) {
-            const row = $('<div class="vectfox-wl-row">');
-            row.append($('<span class="vectfox-wl-fetched-dot">')
-                .addClass(record.contentFetched ? 'is-fetched' : 'is-unfetched')
-                .attr('title', record.contentFetched ? 'Content fetched' : 'Content not fetched yet'));
-            row.append($('<span class="vectfox-wl-title">').text(record.title));
-            row.append($('<span class="vectfox-wl-size">').text(formatBytes(record.plaintext?.length ?? record.sizeBytes)));
-            row.append($('<span class="vectfox-wl-row-actions">').append(
-                $('<button class="vectfox-btn-icon" title="Remove from basket">')
-                    .html('<i class="fa-solid fa-xmark"></i>')
-                    .on('click', () => wikiLibrary.removeFromBasket([record.key]))));
+        for (const entry of group) {
+            const meta = pickerState.basketMetas.get(entry.pageKey);
+            const row = $('<div class="vectfox-wl-row vectfox-wl-selected-row">');
+            row.append(buildStatusDot(meta));
+            row.append($('<span class="vectfox-wl-title">').text(entry.title));
+            row.append($('<button type="button" class="vectfox-btn-icon" title="Remove">')
+                .html('<i class="fa-solid fa-xmark"></i>')
+                .on('click', () => wikiLibrary.removeFromBasket([entry.pageKey])));
             details.append(row);
         }
         list.append(details);
     }
 }
 
+function updateFooterSummary() {
+    const rows = pickerState.basketRows;
+    const count = rows.length;
+    let cached = 0;
+    let toFetch = 0;
+    let legacy = 0;
+
+    for (const row of rows) {
+        const meta = pickerState.basketMetas.get(row.pageKey);
+        if (meta?.contentFetched) {
+            cached++;
+            if ((meta.converterVersion ?? 1) === 1) legacy++;
+        } else if (meta?.fetchStatus !== 'missing') {
+            toFetch++;
+        }
+    }
+
+    const summary = $('#vectfox_wl_footer_summary');
+    if (count === 0) {
+        summary.text('No pages selected yet.');
+    } else {
+        const parts = [`${count} selected`];
+        if (cached > 0) parts.push(`${cached} cached`);
+        if (toFetch > 0) parts.push(`${toFetch} will download`);
+        if (legacy > 0) parts.push(`${legacy} older format`);
+        summary.text(parts.join(' · '));
+    }
+
+    const btn = $('#vectfox_wl_continue');
+    const busy = wikiLibrary.isBusy();
+    btn.prop('disabled', count === 0 || busy);
+    btn.empty()
+        .append(document.createTextNode(
+            toFetch > 0
+                ? `Download ${toFetch} & Continue (${count}) `
+                : `Continue with ${count} page${count === 1 ? '' : 's'} `,
+        ))
+        .append($('<i class="fa-solid fa-arrow-right"></i>'));
+}
+
+async function handleContinue() {
+    if (wikiLibrary.isBusy()) {
+        toastr.warning('A wiki download is already running — wait or click Stop & Keep.', 'VectFox');
+        return;
+    }
+
+    let basket = await wikiLibrary.materializeBasket();
+    if (basket.pageCount === 0 && basket.unfetchedKeys.length === 0) {
+        toastr.info('Select at least one page first.', 'VectFox');
+        return;
+    }
+
+    if (basket.unfetchedKeys.length > 0) {
+        try {
+            const res = await wikiLibrary.fetchContentForKeys(basket.unfetchedKeys);
+            if (res.stopped) {
+                toastr.info(`Stopped — kept ${res.fetched} newly downloaded page(s).`, 'VectFox');
+            }
+        } catch (err) {
+            if (err instanceof WikiScrapeError && err.code === 'aborted') {
+                toastr.info('Download cancelled — pages already fetched were kept.', 'VectFox');
+            } else {
+                toastr.error(`Download failed: ${err?.message || err}`, 'VectFox');
+                return;
+            }
+        }
+        basket = await wikiLibrary.materializeBasket();
+        await refreshBasketState();
+    }
+
+    if (basket.pageCount === 0) {
+        toastr.warning('None of the selected pages had usable text to vectorize.', 'VectFox');
+        return;
+    }
+
+    if (basket.skippedMissingCount > 0) {
+        toastr.info(`Skipped ${basket.skippedMissingCount} missing page(s).`, 'VectFox');
+    }
+
+    const cv = await import('./content-vectorizer.js');
+    if (typeof cv.useBasketAsWikiSource === 'function') {
+        closeWikiLibrary();
+        await cv.useBasketAsWikiSource();
+    }
+}
+
 // ============================================================================
-// STORAGE TAB
+// CACHE TAB
 // ============================================================================
 
-async function renderStorageTab() {
+async function renderCacheTab() {
     const usage = await wikiLibrary.estimateUsage();
     const libraries = await wikiLibrary.listLibraries();
 
-    const list = $('#vectfox_wl_storage_list').empty();
+    const list = $('#vectfox_wl_cache_list').empty();
     if (libraries.length === 0) {
-        list.append($('<div class="vectfox-wl-empty">').text('No wikis stored yet.'));
+        list.append($('<div class="vectfox-wl-empty">').text('No wikis cached yet.'));
     }
+
     for (const library of libraries) {
         const card = $('<div class="vectfox-wl-storage-card">');
         const head = $('<div class="vectfox-wl-storage-head">');
         head.append($('<span class="vectfox-wl-storage-name">').text(library.name));
         head.append($('<span class="vectfox-wl-badge">').text(library.wikiType));
-        if (library.origin === 'plugin') {
-            head.append($('<span class="vectfox-wl-badge">').text('via plugin'));
+        if ((library.legacyCount ?? 0) > 0) {
+            head.append($('<span class="vectfox-wl-badge vectfox-wl-badge-warn">').text(`${library.legacyCount} older format`));
         }
         card.append(head);
 
         const stats = $('<div class="vectfox-wl-storage-stats">');
-        stats.append($('<span>').text(`${(library.titleCount ?? 0).toLocaleString()} titles`));
-        stats.append($('<span>').text(`${(library.fetchedCount ?? 0).toLocaleString()} fetched`));
+        stats.append($('<span>').text(`${(library.fetchedCount ?? 0).toLocaleString()} cached pages`));
+        if ((library.titleCount ?? 0) > 0) {
+            stats.append($('<span>').text(`${library.titleCount.toLocaleString()} titles indexed`));
+        }
         stats.append($('<span>').text(`~${formatBytes(library.bytesApprox ?? 0)} text`));
-        const resumable = wikiLibrary.isResumable(library);
-        stats.append($('<span>').text(library.enumComplete
-            ? 'fully indexed'
-            : (resumable ? 'paused — checkpoint saved' : 'not indexed yet')));
         card.append(stats);
+
         if (library.lastError) {
             card.append($('<div class="vectfox-wl-storage-error">').text(`Last error: ${library.lastError}`));
         }
 
         const actions = $('<div class="vectfox-wl-storage-actions">');
-        if (resumable) {
-            actions.append($('<button class="vectfox-btn-sm">')
-                .html('<i class="fa-solid fa-play"></i> Resume indexing')
+        if ((library.legacyCount ?? 0) > 0) {
+            actions.append($('<button type="button" class="vectfox-btn-sm">')
+                .html(`<i class="fa-solid fa-arrows-rotate"></i> Refresh ${library.legacyCount} older page${library.legacyCount === 1 ? '' : 's'}`)
                 .on('click', () => runGuarded(
-                    () => wikiLibrary.resumeEnumeration(library.id),
-                    (r) => r.stopped ? 'Stopped — progress kept' : `Indexing complete (${r.count} new pages)`)));
+                    () => wikiLibrary.refreshLegacyPages(library.id),
+                    (r) => r.stopped
+                        ? `Stopped — refreshed ${r.fetched} page(s)`
+                        : `Refreshed ${r.fetched} page(s) with improved parser`,
+                )));
         }
-        actions.append($('<button class="vectfox-btn-sm vectfox-btn-danger-outline">')
-            .html('<i class="fa-solid fa-trash"></i> Delete library')
+
+        actions.append($('<button type="button" class="vectfox-btn-sm vectfox-btn-danger-outline">')
+            .html('<i class="fa-solid fa-trash"></i> Delete cache')
             .on('click', async () => {
-                const confirmed = await callGenericPopup(
-                    `<p>Delete <b>${$('<span>').text(library.name).html()}</b> from the Wiki Library?</p>
-                     <p>${(library.titleCount ?? 0).toLocaleString()} stored pages and their basket entries will be removed. Collections already vectorized are NOT affected.</p>`,
-                    POPUP_TYPE.CONFIRM);
+                const confirmed = await confirmDialog(
+                    `Delete "${library.name}" from the local wiki cache?\n\n${(library.fetchedCount ?? 0).toLocaleString()} cached page(s) and their selection entries will be removed. Collections you already vectorized are NOT affected.`,
+                    { okButton: 'Delete cache', cancelButton: 'Cancel' },
+                );
                 if (confirmed) {
                     await wikiLibrary.removeLibrary(library.id);
                     toastr.success(`Deleted "${library.name}"`, 'VectFox');
-                    await refreshLibraryDropdown();
-                    await renderStorageTab();
+                    await refreshLibraries();
+                    await refreshBasketState();
+                    await renderCacheTab();
                 }
             }));
+
         card.append(actions);
         list.append(card);
     }
@@ -768,5 +1220,111 @@ async function renderStorageTab() {
             `Browser storage: ${formatBytes(usage.usage)} of ${formatBytes(usage.quota)} used (${percent.toFixed(1)}%)`));
         footer.append($('<div class="vectfox-wl-usage-bar">')
             .append($('<div class="vectfox-wl-usage-fill">').css('width', `${percent}%`)));
+    }
+}
+
+// ============================================================================
+// ADVANCED TAB (OPTIONAL FAST TITLE-ONLY LOCAL INDEX FOR /REGEX/)
+// ============================================================================
+
+async function renderAdvancedTab() {
+    const container = $('#vectfox_wl_advanced_content').empty();
+    const lib = getActiveLibrary();
+
+    if (!lib) {
+        container.append($('<div class="vectfox-wl-empty">').text('Connect a wiki URL above first.'));
+        return;
+    }
+
+    const estimate = await wikiLibrary.estimateTitleIndex(lib.id);
+    const resumable = wikiLibrary.isResumable(lib);
+
+    const card = $('<div class="vectfox-wl-storage-card">');
+    card.append($('<div class="vectfox-wl-storage-name">').text(`Local Title Index — ${lib.name}`));
+    card.append($('<p class="vectfox-wl-advanced-desc">').text(
+        lib.wikiType === 'e621'
+            ? 'Optional: walk the full e621 tag wiki corpus locally so you can filter all tags with /regex/ patterns. Live search on the Search tab works immediately without this.'
+            : 'Optional: download the full list of page titles from this wiki (titles only, no page text) so you can search with /regex/ patterns in the Search tab. Normal live search and category browsing work without this.',
+    ));
+
+    const statusLine = $('<div class="vectfox-wl-storage-stats">');
+    if (lib.enumComplete) {
+        statusLine.append($('<span>').text(`Status: Complete (${(lib.titleCount ?? 0).toLocaleString()} titles indexed)`));
+    } else if (resumable) {
+        statusLine.append($('<span>').text(`Status: Paused (${(lib.titleCount ?? 0).toLocaleString()} titles saved — checkpoint ready)`));
+    } else {
+        statusLine.append($('<span>').text('Status: Not indexed locally'));
+    }
+    if (lib.articleCount > 0) {
+        statusLine.append($('<span>').text(`Wiki articles: ~${lib.articleCount.toLocaleString()}`));
+    }
+    if (estimate.requests > 0) {
+        const secs = Math.max(1, Math.round(estimate.estMs / 1000));
+        const durLabel = secs >= 90 ? `~${Math.round(secs / 60)} min` : `~${secs}s`;
+        statusLine.append($('<span>').text(`Est. ${estimate.requests.toLocaleString()} req (${durLabel})`));
+    }
+    card.append(statusLine);
+
+    const actions = $('<div class="vectfox-wl-storage-actions">');
+    if (!lib.enumComplete) {
+        const label = resumable
+            ? 'Resume title indexing'
+            : (lib.articleCount > 0
+                ? `Index all ~${lib.articleCount.toLocaleString()} titles locally`
+                : 'Index all titles locally');
+        actions.append($('<button type="button" class="vectfox-btn-secondary vectfox-btn-sm">')
+            .append($('<i class="fa-solid fa-list"></i>'))
+            .append(document.createTextNode(` ${label}`))
+            .on('click', async () => {
+                if (lib.wikiType === 'e621' && !resumable && estimate.requests > 0) {
+                    const minutes = Math.max(1, Math.round(estimate.estMs / 60000));
+                    const ok = await confirmDialog(
+                        `Indexing the full e621 wiki downloads its entire tag corpus (~${estimate.requests} requests over ~${minutes} minutes at 1 req/sec).\n\nProgress is saved continuously — you can click Stop & Keep at any time and resume later.\n\nStart full e621 index?`,
+                        { okButton: 'Start index', cancelButton: 'Cancel' },
+                    );
+                    if (!ok) return;
+                }
+                await runGuarded(
+                    () => wikiLibrary.startTitleIndex(lib.id),
+                    (r) => r.stopped
+                        ? 'Stopped — indexed titles kept for resume'
+                        : `Indexed ${(r.count ?? 0).toLocaleString()} title(s) — /regex/ search is now ready`,
+                );
+            }));
+    }
+    card.append(actions);
+    container.append(card);
+
+    const tip = $('<div class="vectfox-wl-advanced-tip">');
+    tip.append($('<i class="fa-solid fa-circle-info"></i>'));
+    tip.append($('<span>').text(
+        `Endpoint: ${lib.apiUrl}. If a custom MediaWiki site uses an unusual path, paste its full api.php URL in the "+ Add Wiki" bar above.`,
+    ));
+    container.append(tip);
+}
+
+// ============================================================================
+// GUARDED TASK RUNNER
+// ============================================================================
+
+async function runGuarded(fn, successMessage) {
+    if (wikiLibrary.isBusy()) {
+        toastr.warning('Another wiki task is already running — stop it first.', 'VectFox');
+        return;
+    }
+    try {
+        const result = await fn();
+        const msg = typeof successMessage === 'function' ? successMessage(result) : successMessage;
+        if (msg) toastr.success(msg, 'VectFox');
+    } catch (err) {
+        if (err instanceof WikiScrapeError && err.code === 'aborted') {
+            toastr.info('Cancelled — saved progress was kept.', 'VectFox');
+        } else {
+            toastr.error(err?.message || String(err), 'VectFox');
+        }
+    } finally {
+        await refreshLibraries();
+        await refreshBasketState();
+        await renderActiveTab();
     }
 }

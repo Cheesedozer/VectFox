@@ -145,6 +145,8 @@ export function createWikiIndex() {
         return keys;
     }
 
+    const titleCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
+
     /**
      * Resolves the query to a candidate key set, or null for "all docs".
      */
@@ -160,8 +162,7 @@ export function createWikiIndex() {
             }
             const keys = new Set();
             for (const doc of docs.values()) {
-                // Same title+'\n' semantics as the scrape-time filter
-                if (new RegExp(regex).test(doc.title + '\n')) {
+                if (regex.test(doc.title)) {
                     keys.add(doc.key);
                 }
             }
@@ -257,11 +258,17 @@ export function createWikiIndex() {
             const filters = { categories, sizeBuckets, fetched, libraryIds };
             const candidates = queryCandidates(query, mode);
             const pool = [];
-            for (const doc of docs.values()) {
-                if (candidates !== null && !candidates.has(doc.key)) {
-                    continue;
+            if (candidates === null) {
+                for (const doc of docs.values()) {
+                    pool.push(doc);
                 }
-                pool.push(doc);
+            } else {
+                for (const key of candidates) {
+                    const doc = docs.get(key);
+                    if (doc) {
+                        pool.push(doc);
+                    }
+                }
             }
 
             const matched = [];
@@ -291,7 +298,7 @@ export function createWikiIndex() {
                 }
             }
 
-            matched.sort((a, b) => a.titleLower.localeCompare(b.titleLower) || a.key.localeCompare(b.key));
+            matched.sort((a, b) => titleCollator.compare(a.title, b.title) || a.key.localeCompare(b.key));
             const total = matched.length;
             const sliced = limit === undefined
                 ? matched.slice(offset)

@@ -100,13 +100,12 @@ describe('title search', () => {
         expect(keys[0]).toBe(`${LIB_A}::Astarion`);
     });
 
-    it('routes /…/ queries through plugin regex semantics against full titles', () => {
-        // Unanchored substring like the scrape filter: matches 'himbofication'
+    it('routes /…/ queries through standard regex semantics against full titles', () => {
         expect(index.search({ query: '/bimbo|himbo/' }).keys).toEqual([`${LIB_B}::himbofication`]);
-        // Case-insensitive flag works
         expect(index.search({ query: '/astarion/i' }).keys).toEqual([`${LIB_A}::Astarion`]);
-        // The title+newline quirk is preserved: $ anchors fail
-        expect(index.search({ query: '/Gale$/' }).keys).toEqual([]);
+        // Standard $ anchor works cleanly (plugin title+\n quirk removed)
+        expect(index.search({ query: '/^Gale$/' }).keys).toEqual([`${LIB_A}::Gale`]);
+        expect(index.search({ query: '/Gale$/' }).keys).toEqual([`${LIB_A}::Gale`]);
     });
 });
 

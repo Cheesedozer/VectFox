@@ -969,75 +969,81 @@
 .vectfox-cv-wiki-source {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
     padding: 16px;
 }
 
-.vectfox-cv-wiki-plugin-status {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 14px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
-    border-radius: 8px;
-    font-size: 0.9em;
-}
-
-.vectfox-cv-wiki-plugin-warning {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-}
-
-.vectfox-cv-plugin-link {
-    color: var(--vectfox-primary);
-    text-decoration: none;
-    font-weight: 500;
-    margin-left: auto;
-}
-
-.vectfox-cv-plugin-link:hover {
-    text-decoration: underline;
-}
-
-.vectfox-cv-wiki-type,
-.vectfox-cv-wiki-url,
-.vectfox-cv-wiki-filter {
+.vectfox-cv-wiki-url {
     display: flex;
     flex-direction: column;
     gap: 6px;
 }
 
-.vectfox-cv-wiki-type label,
-.vectfox-cv-wiki-url label,
-.vectfox-cv-wiki-filter label {
+.vectfox-cv-wiki-url label {
     font-weight: 500;
     font-size: 0.9em;
 }
 
-.vectfox-cv-wiki-actions {
+.vectfox-cv-wiki-url-row {
     display: flex;
-    justify-content: flex-start;
-    margin-top: 4px;
     gap: 8px;
+    align-items: center;
     flex-wrap: wrap;
 }
 
-.vectfox-cv-wiki-source-mode {
-    display: flex;
-    gap: 18px;
-    align-items: center;
-    font-size: 0.9em;
-    margin-top: 2px;
+.vectfox-cv-wiki-url-row input {
+    flex: 1;
+    min-width: 220px;
 }
 
-.vectfox-cv-wiki-source-mode label {
+.vectfox-cv-wiki-recent {
     display: flex;
-    gap: 6px;
+    flex-wrap: wrap;
     align-items: center;
+    gap: 6px;
+    font-size: 0.85em;
+}
+
+.vectfox-cv-wiki-recent-label {
+    opacity: 0.72;
+    margin-right: 2px;
+}
+
+.vectfox-cv-wiki-pill {
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 22%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 6%, transparent);
+    color: var(--SmartThemeBodyColor, #e2e8f0);
+    font-size: 0.88em;
     cursor: pointer;
-    white-space: nowrap;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.vectfox-cv-wiki-pill:hover {
+    border-color: var(--SmartThemeQuoteColor, #7c9eff);
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #7c9eff) 16%, transparent);
+}
+
+.vectfox-cv-wiki-status {
+    min-height: 18px;
+    font-size: 0.88em;
+    line-height: 1.45;
+}
+
+.vectfox-cv-wiki-status.is-error {
+    color: var(--vectfox-danger, #f87171);
+}
+
+.vectfox-cv-wiki-suggestion-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin-left: 6px;
+    color: var(--SmartThemeQuoteColor, #7c9eff);
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
 }
 
 .vectfox-cv-reformat-warning {
@@ -1047,79 +1053,55 @@
     padding: 10px 12px;
     margin-bottom: 8px;
     border-radius: 8px;
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 14%, transparent);
-    border: 1px solid color-mix(in srgb, var(--SmartThemeQuoteColor) 40%, transparent);
-    font-size: 0.9em;
-}
-
-.vectfox-cv-wiki-live {
-    padding: 10px 14px;
-    background: var(--SmartThemeBlurTintColor);
-    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 15%, transparent);
-    border-radius: 10px;
-}
-
-.vectfox-cv-wiki-live-counts {
-    font-size: 0.85em;
-    opacity: 0.8;
-}
-
-.vectfox-cv-wiki-live-list {
-    margin: 6px 0 0;
-    padding-left: 18px;
-    font-size: 0.85em;
-    opacity: 0.9;
-    list-style: none;
-}
-
-.vectfox-cv-wiki-live-list li {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    animation: vectfox-wiki-live-in 0.25s ease;
-}
-
-@keyframes vectfox-wiki-live-in {
-    from { opacity: 0; transform: translateY(-2px); }
-    to { opacity: 1; transform: none; }
-}
-
-.vectfox-cv-wiki-status {
-    min-height: 20px;
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #7c9eff) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--SmartThemeQuoteColor, #7c9eff) 40%, transparent);
     font-size: 0.9em;
 }
 
 .vectfox-cv-wiki-preview {
     padding: 14px;
-    background: color-mix(in srgb, var(--vectfox-success) 10%, var(--SmartThemeBlurTintColor));
-    border: 1px solid color-mix(in srgb, var(--vectfox-success) 30%, transparent);
+    background: color-mix(in srgb, var(--vectfox-success, #4ade80) 10%, var(--SmartThemeBlurTintColor, rgba(24, 24, 32, 0.92)));
+    border: 1px solid color-mix(in srgb, var(--vectfox-success, #4ade80) 30%, transparent);
     border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
 }
 
 .vectfox-cv-wiki-preview-header {
     display: flex;
     align-items: center;
     gap: 8px;
-    color: var(--vectfox-success);
+    color: var(--vectfox-success, #4ade80);
     font-weight: 500;
 }
 
 .vectfox-cv-wiki-preview-stats {
-    margin-top: 8px;
     display: flex;
-    gap: 20px;
-    font-size: 0.9em;
-    opacity: 0.8;
+    flex-wrap: wrap;
+    gap: 16px;
+    font-size: 0.88em;
+    opacity: 0.85;
+}
+
+.vectfox-cv-wiki-legacy-note {
+    font-size: 0.84em;
+    color: var(--vectfox-warning, #facc15);
+}
+
+.vectfox-cv-wiki-preview-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
 }
 
 .vectfox-cv-wiki-pages-details {
-    margin-top: 8px;
-    font-size: 0.9em;
+    font-size: 0.88em;
 }
 
 .vectfox-cv-wiki-pages-details summary {
     cursor: pointer;
-    opacity: 0.8;
+    opacity: 0.82;
     user-select: none;
 }
 

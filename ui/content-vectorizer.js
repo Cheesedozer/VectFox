@@ -34,14 +34,8 @@ import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
 import { openTextCleaningManager } from './text-cleaning-manager.js';
 import { getCleaningSettings } from '../core/text-cleaning.js';
 import { progressTracker } from './progress-tracker.js';
-import {
-    scrapeWiki as scrapeWikiInternal,
-    WikiScrapeError,
-    shouldFallbackToPlugin,
-    regexFromString,
-    buildApiCandidates,
-    resolveE621Base,
-} from '../core/wiki-scraper.js';
+import { confirmDialog } from './popup-dialogs.js';
+import { WikiScrapeError } from '../core/wiki-scraper.js';
 import * as wikiLibrary from '../core/wiki-library-service.js';
 
 // ============================================================================
@@ -53,7 +47,6 @@ let currentSettings = {};
 let sourceData = null;
 let activeVectorizeAbortController = null;
 let isVectorizing = false;
-let wikiScrapeAbortController = null;
 let startFromMessage = 1;
 
 function syncStartFromMessageFromUI() {
@@ -109,8 +102,6 @@ export function openContentVectorizer(initialType = null) {
     currentContentType = initialType;
     currentSettings = initialType ? { ...getContentTypeDefaults(initialType) } : {};
     sourceData = null;
-    wikiSourceMode = 'scrape';
-    stashedScrapeSourceData = null;
     currentBasketSelectionHash = null;
 
     createModal();
@@ -738,121 +729,61 @@ function renderInputSource(type) {
 }
 
 /**
- * Renders Wiki source (Fandom / MediaWiki)
+ * Renders Wiki source (auto-detected Fandom, MediaWiki, or e621)
  */
 function renderWikiSource(type) {
-    const options = type.sourceOptions;
+    const placeholder = type.sourceOptions?.urlPlaceholder
+        || 'https://bg3.wiki/  ·  https://baldursgate.fandom.com/  ·  https://e621.net/';
 
     return `
         <div class="vectfox-cv-wiki-source">
-            <!-- Scraper Status -->
-            <div class="vectfox-cv-wiki-plugin-status" id="vectfox_cv_wiki_plugin_status">
-                <i class="fa-solid fa-spinner fa-spin"></i> Checking scraper status...
-            </div>
-
-            <!-- Wiki Type Selection -->
-            <div class="vectfox-cv-wiki-type">
-                <label>Wiki Type</label>
-                <select id="vectfox_cv_wiki_type" class="vectfox-select">
-                    ${options.types.map(t => `
-                        <option value="${t.id}">${t.name}</option>
-                    `).join('')}
-                </select>
-            </div>
-
-            <!-- Wiki URL/ID Input -->
             <div class="vectfox-cv-wiki-url">
-                <label>Wiki URL or ID</label>
-                <input type="text" id="vectfox_cv_wiki_url"
-                       class="vectfox-input"
-                       placeholder="${options.types[0].placeholder}">
-            </div>
-
-            <!-- Page Filter (for bulk scraping) -->
-            <div class="vectfox-cv-wiki-filter">
-                <label>
-                    Title Filter
-                    <span class="vectfox-cv-optional">(optional)</span>
-                </label>
-                <input type="text" id="vectfox_cv_wiki_filter"
-                       class="vectfox-input"
-                       placeholder="${options.filterPlaceholder}">
+                <label for="vectfox_cv_wiki_url">Wiki URL</label>
+                <div class="vectfox-cv-wiki-url-row">
+                    <input type="text" id="vectfox_cv_wiki_url"
+                           class="vectfox-input"
+                           placeholder="${placeholder}"
+                           autocomplete="off">
+                    <button id="vectfox_cv_wiki_open_picker" class="vectfox-btn-primary">
+                        <i class="fa-solid fa-magnifying-glass"></i> Search &amp; Pick Pages
+                    </button>
+                </div>
                 <div class="vectfox-cv-hint">
-                    Optional regex applied while indexing (e.g. Astarion|Gale). Leave empty to index
-                    everything — you can search and pick pages in the Wiki Library afterwards.
+                    Paste any Fandom, MediaWiki, or e621 URL (even a single article link) — wiki type is detected automatically.
                 </div>
             </div>
 
-            <!-- Wiki Library actions -->
-            <div class="vectfox-cv-wiki-actions" id="vectfox_cv_wiki_library_actions">
-                <button id="vectfox_cv_index_titles" class="vectfox-btn-primary"
-                        title="Fast: list every page title with categories and sizes, without downloading content. Pick pages in the Wiki Library afterwards.">
-                    <i class="fa-solid fa-list"></i> Index Titles
-                </button>
-                <button id="vectfox_cv_fetch_everything" class="vectfox-btn-secondary"
-                        title="Index and download the full content of every page (the old Scrape Wiki behavior, now saved to the Wiki Library).">
-                    <i class="fa-solid fa-download"></i> Fetch Everything
-                </button>
-                <button id="vectfox_cv_resume_indexing" class="vectfox-btn-secondary" style="display: none;"
-                        title="Continue an interrupted scrape from its saved checkpoint.">
-                    <i class="fa-solid fa-play"></i> Resume
-                </button>
-                <button id="vectfox_cv_open_library" class="vectfox-btn-secondary"
-                        title="Browse everything scraped so far: search, filter by category, pick pages, build a cross-wiki basket, manage storage.">
-                    <i class="fa-solid fa-book-open"></i> Wiki Library
-                </button>
-            </div>
+            <!-- Recent wikis pills (populated dynamically from IndexedDB) -->
+            <div class="vectfox-cv-wiki-recent" id="vectfox_cv_wiki_recent" style="display: none;"></div>
 
-            <!-- Running-task controls -->
-            <div class="vectfox-cv-wiki-actions" id="vectfox_cv_wiki_running_actions" style="display: none;">
-                <button id="vectfox_cv_stop_keep" class="vectfox-btn-secondary"
-                        title="Stop now but KEEP everything retrieved so far (a checkpoint is saved for Resume).">
-                    <i class="fa-solid fa-hand"></i> Stop &amp; Keep
-                </button>
-                <button id="vectfox_cv_cancel_scrape" class="vectfox-btn-danger"
-                        title="Abort the current request. Pages already saved to the Wiki Library are kept.">
-                    <i class="fa-solid fa-stop"></i> Cancel
-                </button>
-            </div>
-
-            <!-- Legacy one-shot scrape (only when IndexedDB is unavailable) -->
-            <div class="vectfox-cv-wiki-actions" id="vectfox_cv_wiki_legacy_actions" style="display: none;">
-                <button id="vectfox_cv_scrape_wiki" class="vectfox-btn-primary">
-                    <i class="fa-solid fa-download"></i> Scrape Wiki
-                </button>
-            </div>
-
-            <!-- Source mode: latest scrape vs. selection basket -->
-            <div class="vectfox-cv-wiki-source-mode" id="vectfox_cv_wiki_source_mode">
-                <label title="Vectorize what the scrape above retrieved">
-                    <input type="radio" name="vectfox_cv_wiki_source_mode" value="scrape" checked>
-                    Latest scrape
-                </label>
-                <label title="Vectorize the pages you picked in the Wiki Library basket — can span multiple wikis">
-                    <input type="radio" name="vectfox_cv_wiki_source_mode" value="basket">
-                    <span id="vectfox_cv_wiki_basket_label">Selection basket (empty)</span>
-                </label>
-            </div>
-
-            <!-- Status/Preview -->
+            <!-- Inline status / error (rendered strictly via .text()) -->
             <div class="vectfox-cv-wiki-status" id="vectfox_cv_wiki_status"></div>
 
-            <!-- Live results during scraping -->
-            <div class="vectfox-cv-wiki-live" id="vectfox_cv_wiki_live" style="display: none;">
-                <div class="vectfox-cv-wiki-live-counts" id="vectfox_cv_wiki_live_counts"></div>
-                <ul class="vectfox-cv-wiki-live-list" id="vectfox_cv_wiki_live_list"></ul>
-            </div>
+            <!-- Selected Pages summary card -->
             <div class="vectfox-cv-wiki-preview" id="vectfox_cv_wiki_preview" style="display: none;">
                 <div class="vectfox-cv-wiki-preview-header">
                     <i class="fa-solid fa-check-circle"></i>
-                    <span id="vectfox_cv_wiki_title">Wiki content loaded</span>
+                    <span id="vectfox_cv_wiki_title">Selected pages ready</span>
                 </div>
                 <div class="vectfox-cv-wiki-preview-stats">
                     <span><strong id="vectfox_cv_wiki_pages">0</strong> pages</span>
                     <span><strong id="vectfox_cv_wiki_chars">0</strong> characters</span>
+                    <span id="vectfox_cv_wiki_sources_count"></span>
+                </div>
+                <div class="vectfox-cv-wiki-legacy-note" id="vectfox_cv_wiki_legacy_note" style="display: none;"></div>
+                <div class="vectfox-cv-wiki-preview-actions">
+                    <button id="vectfox_cv_wiki_edit_selection" class="vectfox-btn-sm">
+                        <i class="fa-solid fa-pen-to-square"></i> Edit Selection
+                    </button>
+                    <button id="vectfox_cv_wiki_refresh_selection" class="vectfox-btn-sm" title="Re-download selected pages using the latest rendered-HTML parser">
+                        <i class="fa-solid fa-arrows-rotate"></i> Refresh
+                    </button>
+                    <button id="vectfox_cv_wiki_clear_selection" class="vectfox-btn-sm vectfox-btn-danger-outline">
+                        <i class="fa-solid fa-trash"></i> Clear
+                    </button>
                 </div>
                 <details class="vectfox-cv-wiki-pages-details" id="vectfox_cv_wiki_pages_details">
-                    <summary>Show scraped page titles</summary>
+                    <summary>Show selected page titles</summary>
                     <ul id="vectfox_cv_wiki_page_list" class="vectfox-cv-wiki-page-list"></ul>
                 </details>
             </div>
@@ -2104,19 +2035,6 @@ function bindSourceEvents(type) {
     // Fetch URL
     $('#vectfox_cv_fetch_url').on('click', fetchUrl);
 
-    // Wiki scraping
-    $('#vectfox_cv_scrape_wiki').on('click', scrapeWiki);
-    $('#vectfox_cv_wiki_type').on('change', function() {
-        const wikiType = $(this).val();
-        const type = getContentType('wiki');
-        const typeInfo = type.sourceOptions.types.find(t => t.id === wikiType);
-        if (typeInfo) {
-            $('#vectfox_cv_wiki_url').attr('placeholder', typeInfo.placeholder);
-        }
-        // Re-check plugin availability
-        checkWikiPluginStatus();
-    });
-
     // YouTube fetch
     $('#vectfox_cv_fetch_youtube').on('click', fetchYouTubeTranscript);
 
@@ -2135,10 +2053,9 @@ function bindSourceEvents(type) {
         populateSourceSelect(type);
     }
 
-    // Check wiki plugin availability when wiki type is selected
+    // Initialize unified Wiki source section
     if (type.sourceType === 'wiki') {
-        checkWikiPluginStatus();
-        initWikiLibrarySection();
+        initWikiSourceSection();
     }
 }
 
@@ -2576,298 +2493,13 @@ async function fetchUrl() {
 }
 
 // ============================================================================
-// WIKI SCRAPING
+// WIKI SOURCE (UNIFIED PICKER WORKFLOW)
 // ============================================================================
-
-/**
- * Shows whether the optional Fandom Scraper plugin is installed.
- * Scraping runs in the browser via the built-in scraper either way — the
- * plugin is only a fallback for wikis that block browser access, so this
- * never disables the scrape button.
- */
-async function checkWikiPluginStatus() {
-    const statusEl = $('#vectfox_cv_wiki_plugin_status');
-    const wikiType = $('#vectfox_cv_wiki_type').val() || 'fandom';
-
-    // e621 uses its own CORS-open JSON API — no plugin exists for it, so
-    // don't probe and don't advertise a fallback that can't help.
-    if (wikiType === 'e621') {
-        statusEl.html(`
-            <i class="fa-solid fa-check-circle" style="color: var(--vectfox-success);"></i>
-            <span>Built-in browser scraper ready (no plugin needed for e621)</span>
-        `);
-        return;
-    }
-
-    const isAvailable = await isWikiPluginAvailable(wikiType);
-
-    if (isAvailable) {
-        statusEl.html(`
-            <i class="fa-solid fa-check-circle" style="color: var(--vectfox-success);"></i>
-            <span>Built-in browser scraper ready (Fandom Scraper plugin available as fallback)</span>
-        `);
-    } else {
-        const type = getContentType('wiki');
-        statusEl.html(`
-            <i class="fa-solid fa-circle-info"></i>
-            <span>Built-in browser scraper ready. Optional:</span>
-            <a href="${type.sourceOptions.pluginUrl}" target="_blank" rel="noopener" class="vectfox-cv-plugin-link">
-                fallback plugin
-            </a>
-            <span>for wikis that block browser access</span>
-        `);
-    }
-}
-
-/**
- * Install hint shown only after the built-in scraper was actually blocked
- * by a wiki and no fallback plugin is installed.
- */
-function renderPluginHint() {
-    const type = getContentType('wiki');
-    return `
-        <div class="vectfox-cv-wiki-plugin-warning">
-            <i class="fa-solid fa-exclamation-triangle" style="color: var(--vectfox-warning);"></i>
-            <span>This wiki blocks browser scraping — install the Fandom Scraper plugin to scrape it</span>
-            <a href="${type.sourceOptions.pluginUrl}" target="_blank" rel="noopener" class="vectfox-cv-plugin-link">
-                <i class="fa-solid fa-external-link"></i> Install Plugin
-            </a>
-        </div>
-    `;
-}
-
-/**
- * Checks if the wiki plugin is available via probe endpoint
- */
-async function isWikiPluginAvailable(wikiType) {
-    try {
-        const endpoint = wikiType === 'fandom'
-            ? '/api/plugins/fandom/probe'
-            : '/api/plugins/fandom/probe-mediawiki';
-
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: getRequestHeaders(),
-        });
-
-        return response.ok;
-    } catch (error) {
-        console.debug('VectFox: Wiki plugin probe failed:', error);
-        return false;
-    }
-}
-
-/**
- * Scrapes wiki content — built-in browser scraper first, with the external
- * Fandom Scraper plugin as a fallback for wikis that block browser access.
- * While a scrape runs, the button becomes Cancel.
- */
-async function scrapeWiki() {
-    // A scrape is already running — this click means Cancel
-    if (wikiScrapeAbortController) {
-        wikiScrapeAbortController.abort();
-        return;
-    }
-
-    const wikiType = $('#vectfox_cv_wiki_type').val();
-    const url = $('#vectfox_cv_wiki_url').val().trim();
-    const filter = $('#vectfox_cv_wiki_filter').val().trim();
-
-    // e621 needs no URL — blank defaults to e621.net
-    if (!url && wikiType !== 'e621') {
-        toastr.warning('Please enter a wiki URL or ID');
-        return;
-    }
-
-    const status = $('#vectfox_cv_wiki_status');
-    const preview = $('#vectfox_cv_wiki_preview');
-    const scrapeBtn = $('#vectfox_cv_scrape_wiki');
-
-    wikiScrapeAbortController = new AbortController();
-    // e621's wiki corpus is large (100k+ page ids) and, to keep filter matching
-    // consistent with the MediaWiki path (unanchored regex, not e621's own
-    // exact-match search), scraping always walks the full corpus — a filtered
-    // scrape can take several minutes even though it returns few pages.
-    status.html(wikiType === 'e621'
-        ? '<i class="fa-solid fa-spinner fa-spin"></i> Scraping e621 wiki (large corpus — this can take several minutes; Cancel is available)...'
-        : '<i class="fa-solid fa-spinner fa-spin"></i> Scraping wiki...');
-    preview.hide();
-    // Clear the previous run's title list so a failed re-scrape can't show stale titles
-    $('#vectfox_cv_wiki_page_list').empty();
-    $('#vectfox_cv_wiki_pages_details').prop('open', false);
-    scrapeBtn.html('<i class="fa-solid fa-stop"></i> Cancel');
-
-    try {
-        let pages;
-        try {
-            pages = await scrapeWikiInternal({
-                wikiType,
-                url,
-                filter,
-                signal: wikiScrapeAbortController.signal,
-                onProgress: (progress) => {
-                    if (progress.phase === 'titles') {
-                        status.html(`<i class="fa-solid fa-spinner fa-spin"></i> Listing pages… ${progress.done} found`);
-                    } else if (progress.phase === 'content') {
-                        status.html(`<i class="fa-solid fa-spinner fa-spin"></i> Fetching content ${progress.done}/${progress.total}…`);
-                    }
-                },
-            });
-        } catch (e) {
-            // The Fandom Scraper plugin has no e621 endpoints — a fallback
-            // there would only produce a misleading "install plugin" hint.
-            if (wikiType === 'e621' || !shouldFallbackToPlugin(e)) {
-                throw e;
-            }
-            if (!await isWikiPluginAvailable(wikiType)) {
-                e.showPluginHint = true;
-                throw e;
-            }
-            console.warn('VectFox: Built-in wiki scraper blocked, falling back to Fandom Scraper plugin:', e.message);
-            status.html('<i class="fa-solid fa-spinner fa-spin"></i> Browser scrape blocked — using Fandom Scraper plugin...');
-            pages = await scrapeViaPlugin(wikiType, url, filter);
-        }
-
-        if (!pages || pages.length === 0) {
-            throw new Error('No content found');
-        }
-
-        // Combine pages into content
-        const combinedContent = pages.map(page =>
-            `# ${String(page.title).trim()}\n\n${String(page.content).trim()}`
-        ).join('\n\n---\n\n');
-
-        sourceData = {
-            type: 'wiki',
-            wikiType: wikiType,
-            url: url,
-            content: combinedContent,
-            pages: pages,
-            pageCount: pages.length,
-            name: extractWikiName(url, wikiType),
-        };
-
-        status.html('');
-        showWikiPreview(pages, combinedContent);
-
-        toastr.success(`Scraped ${pages.length} page(s), ${combinedContent.length.toLocaleString()} chars`, 'VectFox');
-
-    } catch (e) {
-        if (e instanceof WikiScrapeError && e.code === 'aborted') {
-            console.log('VectFox: Wiki scrape cancelled');
-            status.html('<i class="fa-solid fa-ban"></i> Scrape cancelled');
-        } else {
-            console.error('VectFox: Wiki scrape failed:', e);
-            status.html(`<i class="fa-solid fa-times" style="color: var(--vectfox-danger);"></i> ${e.message}`);
-            if (e.showPluginHint) {
-                status.append(renderPluginHint());
-            }
-            toastr.error('Failed to scrape wiki: ' + e.message);
-        }
-    } finally {
-        wikiScrapeAbortController = null;
-        scrapeBtn.html('<i class="fa-solid fa-download"></i> Scrape Wiki');
-    }
-}
-
-/**
- * Scrapes wiki content using the external Fandom Scraper server plugin
- * (fallback path — same endpoints and bodies as before the built-in scraper).
- */
-async function scrapeViaPlugin(wikiType, url, filter) {
-    const endpoint = wikiType === 'fandom'
-        ? '/api/plugins/fandom/scrape'
-        : '/api/plugins/fandom/scrape-mediawiki';
-
-    // Build request body based on wiki type
-    let requestBody;
-    if (wikiType === 'fandom') {
-        // Extract fandom ID from URL
-        const fandomId = extractFandomId(url);
-        requestBody = { fandom: fandomId, filter: filter };
-    } else {
-        requestBody = { url: url, filter: filter };
-    }
-
-    const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: getRequestHeaders(),
-        body: JSON.stringify(requestBody),
-    });
-
-    if (!response.ok) {
-        const error = await response.text();
-        throw new Error(error || `HTTP ${response.status}`);
-    }
-
-    return response.json();
-}
-
-/**
- * Extracts fandom ID from URL
- */
-function extractFandomId(url) {
-    try {
-        const urlObj = new URL(url);
-        return urlObj.hostname.split('.')[0] || url;
-    } catch {
-        return url;
-    }
-}
-
-/**
- * Extracts wiki name from URL for collection naming
- */
-function extractWikiName(url, wikiType) {
-    try {
-        if (wikiType === 'e621') {
-            return 'e621-wiki';
-        }
-        if (wikiType === 'fandom') {
-            return extractFandomId(url);
-        }
-        const urlObj = new URL(url);
-        // Try to get article name from path
-        const pathParts = urlObj.pathname.split('/').filter(p => p);
-        return pathParts[pathParts.length - 1] || urlObj.hostname;
-    } catch {
-        return url.substring(0, 50);
-    }
-}
-
-/**
- * Renders the shared wiki preview panel (page/char counts + title list).
- * Page titles are remote-controlled strings — build the list with .text()
- * so they can never be interpreted as HTML.
- */
-function showWikiPreview(pages, combinedContent) {
-    $('#vectfox_cv_wiki_title').text(`${pages.length} page(s) scraped`);
-    $('#vectfox_cv_wiki_pages').text(pages.length);
-    $('#vectfox_cv_wiki_chars').text(combinedContent.length.toLocaleString());
-
-    const pageList = $('#vectfox_cv_wiki_page_list').empty();
-    for (const page of pages) {
-        pageList.append($('<li>').text(String(page.title)));
-    }
-    $('#vectfox_cv_wiki_pages_details').prop('open', pages.length <= 15);
-    $('#vectfox_cv_wiki_preview').show();
-}
-
-// ============================================================================
-// WIKI LIBRARY SECTION
-// ============================================================================
-// The persistent scrape flow: Index Titles / Fetch Everything / Stop & Keep /
-// Cancel / Resume, with a live list of results as they land. Everything runs
-// through core/wiki-library-service.js so pages survive stops, cancels, and
-// reloads. The legacy one-shot scrapeWiki() above remains only as the
-// degraded path when IndexedDB is unavailable.
+// Single path: paste URL (or click a recent wiki) -> Wiki Picker modal ->
+// picked pages flow directly into sourceData, Auto-Reformat, and Vectorize.
+// All remote strings (wiki names, titles, errors) are rendered with .text().
 
 let wikiLibraryUnsubs = [];
-let wikiLiveTitles = [];
-let wikiLiveRenderQueued = false;
-let wikiLibraryAvailable = null; // null = not probed yet
-let wikiSourceMode = 'scrape'; // 'scrape' | 'basket'
-let stashedScrapeSourceData = null; // scrape sourceData parked while basket mode is active
 let currentBasketSelectionHash = null; // hash of the materialized basket's selectionDescriptor
 
 function teardownWikiLibraryEvents() {
@@ -2878,409 +2510,212 @@ function teardownWikiLibraryEvents() {
 }
 
 /**
- * Wires the Wiki Library controls of the wiki source section. Called from
- * bindSourceEvents each time the wiki section is (re)rendered.
+ * Renders the Selected Pages summary card in Step 2.
  */
-async function initWikiLibrarySection() {
-    teardownWikiLibraryEvents();
-    wikiLiveTitles = [];
+function showWikiPreview(basket) {
+    const pages = basket.pages ?? [];
+    const combinedContent = basket.combinedContent ?? "";
+    const wikiCount = basket.libraryIds?.length ?? 0;
+    const legacyCount = basket.legacyKeys?.length ?? 0;
 
-    if (wikiLibraryAvailable === null) {
-        wikiLibraryAvailable = await wikiLibrary.isStoreAvailable();
-    }
-    if (!wikiLibraryAvailable) {
-        // Degraded mode: the legacy in-memory one-shot flow
-        $('#vectfox_cv_wiki_library_actions').hide();
-        $('#vectfox_cv_wiki_legacy_actions').show();
-        $('#vectfox_cv_wiki_status').html('<i class="fa-solid fa-triangle-exclamation"></i> Browser storage unavailable — scrapes will not be saved (legacy mode).');
-        return;
-    }
+    $("#vectfox_cv_wiki_title").text(`${pages.length} page${pages.length === 1 ? "" : "s"} ready`);
+    $("#vectfox_cv_wiki_pages").text(pages.length.toLocaleString());
+    $("#vectfox_cv_wiki_chars").text(combinedContent.length.toLocaleString());
+    $("#vectfox_cv_wiki_sources_count").text(
+        wikiCount > 0 ? `from ${wikiCount} wiki${wikiCount === 1 ? "" : "s"}` : "",
+    );
 
-    $('#vectfox_cv_index_titles').on('click', () => runWikiLibraryTask('index'));
-    $('#vectfox_cv_fetch_everything').on('click', () => runWikiLibraryTask('full'));
-    $('#vectfox_cv_resume_indexing').on('click', () => runWikiLibraryTask('resume'));
-    $('#vectfox_cv_stop_keep').on('click', () => {
-        wikiLibrary.stopAndKeep();
-        $('#vectfox_cv_wiki_status').html('<i class="fa-solid fa-spinner fa-spin"></i> Stopping after the current batch (results are kept)…');
-    });
-    $('#vectfox_cv_cancel_scrape').on('click', () => wikiLibrary.cancelHard());
-    $('#vectfox_cv_open_library').on('click', async () => {
-        const { openWikiLibrary } = await import('./wiki-library.js');
-        await openWikiLibrary();
-    });
-    $('#vectfox_cv_wiki_type').on('change', updateWikiButtonsForType);
-    $('#vectfox_cv_wiki_url').on('change', () => { refreshWikiLibraryPanel(); });
-
-    $('input[name="vectfox_cv_wiki_source_mode"]').on('change', function() {
-        setWikiSourceMode(this.value);
-    });
-    $(`input[name="vectfox_cv_wiki_source_mode"][value="${wikiSourceMode}"]`).prop('checked', true);
-
-    wikiLibraryUnsubs.push(wikiLibrary.on('pages-added', onWikiPagesEvent));
-    wikiLibraryUnsubs.push(wikiLibrary.on('pages-fetched', onWikiPagesEvent));
-    wikiLibraryUnsubs.push(wikiLibrary.on('task-status', onWikiTaskStatus));
-    wikiLibraryUnsubs.push(wikiLibrary.on('library-updated', onWikiLibraryUpdated));
-    wikiLibraryUnsubs.push(wikiLibrary.on('basket-changed', onWikiBasketChanged));
-
-    updateWikiButtonsForType();
-    setWikiRunningUi(wikiLibrary.isBusy());
-    refreshWikiLibraryPanel();
-    refreshWikiBasketLabel();
-}
-
-/** e621 has no cheap titles-only mode — bodies arrive with the listing. */
-function updateWikiButtonsForType() {
-    const isE621 = $('#vectfox_cv_wiki_type').val() === 'e621';
-    $('#vectfox_cv_index_titles').toggle(!isE621);
-    refreshWikiLibraryPanel();
-}
-
-function setWikiRunningUi(running) {
-    $('#vectfox_cv_wiki_library_actions').toggle(!running);
-    $('#vectfox_cv_wiki_running_actions').toggle(!!running);
-}
-
-/** Streams the last few landed titles into the live list, throttled. */
-function onWikiPagesEvent(event) {
-    for (const record of event.records ?? []) {
-        wikiLiveTitles.push(record.title);
-    }
-    if (wikiLiveTitles.length > 8) {
-        wikiLiveTitles = wikiLiveTitles.slice(-8);
-    }
-    if (wikiLiveRenderQueued) {
-        return;
-    }
-    wikiLiveRenderQueued = true;
-    setTimeout(() => {
-        wikiLiveRenderQueued = false;
-        const list = $('#vectfox_cv_wiki_live_list').empty();
-        for (const title of wikiLiveTitles) {
-            list.append($('<li>').text(String(title)));
-        }
-        $('#vectfox_cv_wiki_live').show();
-    }, 250);
-}
-
-function onWikiTaskStatus({ task }) {
-    const status = $('#vectfox_cv_wiki_status');
-    if (task) {
-        setWikiRunningUi(true);
-        if (task.phase === 'titles') {
-            status.html(`<i class="fa-solid fa-spinner fa-spin"></i> Indexing pages… ${task.done} found`);
-        } else if (task.phase === 'content') {
-            status.html(`<i class="fa-solid fa-spinner fa-spin"></i> Fetching content ${task.done}/${task.total}…`);
-        }
+    const legacyNote = $("#vectfox_cv_wiki_legacy_note");
+    const refreshBtn = $("#vectfox_cv_wiki_refresh_selection");
+    if (legacyCount > 0) {
+        legacyNote.text(`${legacyCount} page${legacyCount === 1 ? "" : "s"} cached with the older parser — click Refresh for full infoboxes & tables.`).show();
+        refreshBtn.addClass("vectfox-btn-primary").removeClass("vectfox-btn-sm");
     } else {
-        setWikiRunningUi(false);
-        refreshWikiLibraryPanel();
+        legacyNote.hide().text("");
+        refreshBtn.removeClass("vectfox-btn-primary").addClass("vectfox-btn-sm");
     }
-}
 
-function onWikiLibraryUpdated({ library }) {
-    if (library) {
-        $('#vectfox_cv_wiki_live_counts').text(
-            `${(library.titleCount ?? 0).toLocaleString()} titles / ${(library.fetchedCount ?? 0).toLocaleString()} fetched in library`);
-        $('#vectfox_cv_wiki_live').show();
+    const pageList = $("#vectfox_cv_wiki_page_list").empty();
+    for (const page of pages) {
+        pageList.append($("<li>").text(String(page.title)));
     }
+    $("#vectfox_cv_wiki_pages_details").prop("open", pages.length <= 15);
+    $("#vectfox_cv_wiki_preview").show();
 }
 
 /**
- * Finds the stored library matching the section's current wikiType + URL
- * input, tolerating the /api.php vs /w/api.php ambiguity by checking every
- * endpoint candidate.
+ * Renders up to 6 clickable "Recent wikis" pills below the URL input.
  */
-async function findWikiLibraryForInput(wikiType, url) {
-    if (!url && wikiType !== 'e621') {
-        return null;
-    }
-    const candidates = new Set();
-    try {
-        if (wikiType === 'e621') {
-            candidates.add(wikiLibrary.deriveLibraryIdentity('e621', resolveE621Base(url)).id);
-        } else {
-            for (const apiUrl of buildApiCandidates(wikiType, url)) {
-                candidates.add(wikiLibrary.deriveLibraryIdentity(wikiType, apiUrl).id);
-            }
-        }
-    } catch {
-        return null;
-    }
+async function renderRecentWikiPills() {
+    const container = $("#vectfox_cv_wiki_recent").empty();
     const libraries = await wikiLibrary.listLibraries();
-    return libraries.find(lib => candidates.has(lib.id) || (url && lib.inputUrl === url)) ?? null;
-}
-
-/** Refreshes the Resume button and stored-counts line for the current input. */
-async function refreshWikiLibraryPanel() {
-    if (!wikiLibraryAvailable) {
+    if (libraries.length === 0) {
+        container.hide();
         return;
     }
-    const resumeBtn = $('#vectfox_cv_resume_indexing');
-    try {
-        const wikiType = $('#vectfox_cv_wiki_type').val();
-        const url = $('#vectfox_cv_wiki_url').val()?.trim() ?? '';
-        const library = await findWikiLibraryForInput(wikiType, url);
-        if (library) {
-            onWikiLibraryUpdated({ library });
-        }
-        if (wikiLibrary.isResumable(library)) {
-            resumeBtn.data('libraryId', library.id).show();
-        } else {
-            resumeBtn.hide();
-        }
-    } catch {
-        resumeBtn.hide();
+    container.append($("<span class=\"vectfox-cv-wiki-recent-label\">").text("Recent:"));
+    for (const lib of libraries.slice(0, 6)) {
+        container.append(
+            $("<button type=\"button\" class=\"vectfox-cv-wiki-pill\">")
+                .text(lib.name)
+                .attr("title", lib.apiUrl || lib.name)
+                .on("click", async () => {
+                    const { openWikiPicker } = await import("./wiki-library.js");
+                    await openWikiPicker({ libraryId: lib.id });
+                }),
+        );
     }
+    container.show();
 }
 
 /**
- * Builds the legacy wiki sourceData shape from a library's fetched pages,
- * optionally narrowed by the section's title filter (same regex semantics
- * as scrape-time filtering).
+ * Connects the pasted URL (if any) and opens the unified Wiki Picker modal.
  */
-async function buildWikiSourceDataFromLibrary(libraryId, filter) {
-    const library = await wikiLibrary.getLibrary(libraryId);
-    if (!library) {
-        return false;
-    }
-    const records = await wikiLibrary.getPagesByLibrary(libraryId, { fetchedOnly: true });
-    const regex = filter ? regexFromString(String(filter)) : undefined;
-    const pages = records
-        .filter(r => r.plaintext && (!regex || new RegExp(regex).test(r.title + '\n')))
-        .map(r => ({ title: r.title, content: r.plaintext }));
-    if (pages.length === 0) {
-        return false;
-    }
+async function handleOpenWikiPickerFromUrl() {
+    const urlInput = $("#vectfox_cv_wiki_url");
+    const url = urlInput.val()?.trim() ?? "";
+    const status = $("#vectfox_cv_wiki_status").removeClass("is-error").empty();
 
-    const combinedContent = pages.map(page =>
-        `# ${String(page.title).trim()}\n\n${String(page.content).trim()}`
-    ).join('\n\n---\n\n');
-
-    sourceData = {
-        type: 'wiki',
-        wikiType: library.wikiType,
-        url: library.inputUrl,
-        content: combinedContent,
-        pages: pages,
-        pageCount: pages.length,
-        name: library.name,
-    };
-    showWikiPreview(pages, combinedContent);
-    return true;
-}
-
-/**
- * Runs an Index Titles / Fetch Everything / Resume task through the Wiki
- * Library service, with plugin fallback when the browser is CORS-blocked.
- *
- * @param {('index'|'full'|'resume')} kind
- */
-async function runWikiLibraryTask(kind) {
-    const wikiType = $('#vectfox_cv_wiki_type').val();
-    const url = $('#vectfox_cv_wiki_url').val().trim();
-    const filter = $('#vectfox_cv_wiki_filter').val().trim();
-
-    if (!url && wikiType !== 'e621') {
-        toastr.warning('Please enter a wiki URL or ID');
-        return;
-    }
-    if (wikiLibrary.isBusy()) {
-        toastr.warning('A Wiki Library task is already running — stop it first.');
+    if (!url) {
+        const { openWikiPicker } = await import("./wiki-library.js");
+        await openWikiPicker();
         return;
     }
 
-    const status = $('#vectfox_cv_wiki_status');
-    $('#vectfox_cv_wiki_preview').hide();
-    wikiLiveTitles = [];
-    $('#vectfox_cv_wiki_live_list').empty();
-    status.html('<i class="fa-solid fa-spinner fa-spin"></i> Contacting wiki…');
-
+    const btn = $("#vectfox_cv_wiki_open_picker");
+    btn.prop("disabled", true).html("<i class=\"fa-solid fa-spinner fa-spin\"></i> Connecting…");
     try {
-        // e621's only walk mode downloads the whole corpus — confirm the cost
-        // once, before the first walk (resume/complete walks skip the dialog)
-        if (wikiType === 'e621' && kind !== 'resume') {
-            const libraryId = wikiLibrary.deriveLibraryIdentity('e621', resolveE621Base(url)).id;
-            const estimate = await wikiLibrary.estimateFullWalk(libraryId);
-            if (estimate.requests > 0) {
-                const minutes = Math.max(1, Math.round(estimate.estMs / 60000));
-                const confirmed = await callGenericPopup(
-                    `<p>Indexing the e621 wiki downloads its full corpus: roughly <b>${estimate.requests}</b> requests over <b>~${minutes} minutes</b> (the site asks for ≤1 request/second).</p>
-                     <p>Progress is saved continuously — you can <b>Stop &amp; Keep</b> at any time and resume later. For a single known tag, use the Wiki Library's exact-title quick lookup instead.</p>
-                     <p>Start the walk?</p>`,
-                    POPUP_TYPE.CONFIRM);
-                if (!confirmed) {
-                    status.html('');
-                    return;
-                }
-            }
-        }
-
-        let result;
-        if (kind === 'resume') {
-            result = await wikiLibrary.resumeEnumeration($('#vectfox_cv_resume_indexing').data('libraryId'));
-        } else {
-            result = await wikiLibrary.startEnumeration({ wikiType, url, filter });
-            if (kind === 'full' && wikiType !== 'e621' && !result.stopped) {
-                const fetchResult = await wikiLibrary.fetchEverything(result.libraryId);
-                result = { ...result, ...fetchResult };
-            }
-        }
-
-        const library = await wikiLibrary.getLibrary(result.libraryId);
-        if (result.stopped) {
-            status.html(`<i class="fa-solid fa-circle-check"></i> Stopped — ${library.titleCount.toLocaleString()} pages kept in the library. Resume when ready.`);
-            toastr.info(`Stopped and kept ${library.titleCount.toLocaleString()} pages`, 'VectFox');
-        } else if (kind === 'full' || wikiType === 'e621') {
-            const built = await buildWikiSourceDataFromLibrary(result.libraryId, filter);
-            status.html('');
-            if (built) {
-                toastr.success(`Scraped ${sourceData.pageCount} page(s), ${sourceData.content.length.toLocaleString()} chars`, 'VectFox');
-            } else {
-                status.html('<i class="fa-solid fa-circle-info"></i> Nothing matched the filter — adjust it or browse the Wiki Library.');
-            }
-        } else {
-            status.html(`<i class="fa-solid fa-circle-check"></i> ${library.titleCount.toLocaleString()} titles indexed — pick pages in the Wiki Library, or Fetch Everything.`);
-            toastr.success(`Indexed ${library.titleCount.toLocaleString()} titles`, 'VectFox');
-        }
-    } catch (e) {
-        if (e instanceof WikiScrapeError && e.code === 'aborted') {
-            status.html('<i class="fa-solid fa-ban"></i> Cancelled — pages already saved were kept in the library.');
-        } else if (e?.code === 'busy') {
-            toastr.warning(e.message);
-        } else if (wikiType !== 'e621' && shouldFallbackToPlugin(e) && await isWikiPluginAvailable(wikiType)) {
-            await runWikiPluginFallback(wikiType, url, filter, status);
-        } else {
-            console.error('VectFox: Wiki Library task failed:', e);
-            status.html(`<i class="fa-solid fa-times" style="color: var(--vectfox-danger);"></i> ${e.message}`);
-            if (shouldFallbackToPlugin(e)) {
-                status.append(renderPluginHint());
-            }
-            toastr.error('Wiki task failed: ' + e.message);
+        const { library, suggestedTitle } = await wikiLibrary.connectWiki(url);
+        urlInput.val("");
+        await renderRecentWikiPills();
+        const { openWikiPicker } = await import("./wiki-library.js");
+        await openWikiPicker({ libraryId: library.id, suggestedTitle });
+    } catch (err) {
+        status.addClass("is-error").empty().append($("<span>").text(err?.message || "Could not connect to this wiki."));
+        if (err instanceof WikiScrapeError && err.suggestion) {
+            status.append(
+                $("<button type=\"button\" class=\"vectfox-cv-wiki-suggestion-btn\">")
+                    .text(`Use ${err.suggestion}`)
+                    .on("click", () => {
+                        urlInput.val(err.suggestion);
+                        handleOpenWikiPickerFromUrl();
+                    }),
+            );
         }
     } finally {
-        refreshWikiLibraryPanel();
+        btn.prop("disabled", false).html("<i class=\"fa-solid fa-magnifying-glass\"></i> Search &amp; Pick Pages");
     }
 }
 
 /**
- * CORS-blocked wikis fall back to the external Fandom Scraper plugin —
- * results still land in the library (no metadata, but persistent).
+ * Re-downloads all currently selected pages with the latest action=parse converter.
  */
-async function runWikiPluginFallback(wikiType, url, filter, status) {
-    try {
-        console.warn('VectFox: Built-in wiki scraper blocked, falling back to Fandom Scraper plugin');
-        status.html('<i class="fa-solid fa-spinner fa-spin"></i> Browser scrape blocked — using Fandom Scraper plugin...');
-        const pages = await scrapeViaPlugin(wikiType, url, filter);
-        if (!pages || pages.length === 0) {
-            throw new Error('No content found');
-        }
-        await wikiLibrary.ingestPluginPages(wikiType, url, pages)
-            .catch(err => console.warn('VectFox: Could not save plugin results to the Wiki Library:', err));
-
-        const combinedContent = pages.map(page =>
-            `# ${String(page.title).trim()}\n\n${String(page.content).trim()}`
-        ).join('\n\n---\n\n');
-        sourceData = {
-            type: 'wiki',
-            wikiType: wikiType,
-            url: url,
-            content: combinedContent,
-            pages: pages,
-            pageCount: pages.length,
-            name: extractWikiName(url, wikiType),
-        };
-        status.html('');
-        showWikiPreview(pages, combinedContent);
-        toastr.success(`Scraped ${pages.length} page(s), ${combinedContent.length.toLocaleString()} chars`, 'VectFox');
-    } catch (e) {
-        console.error('VectFox: Plugin fallback failed:', e);
-        status.html(`<i class="fa-solid fa-times" style="color: var(--vectfox-danger);"></i> ${e.message}`);
-        toastr.error('Failed to scrape wiki: ' + e.message);
-    }
-}
-
-/** Updates the basket radio label with live page/wiki counts. */
-async function refreshWikiBasketLabel() {
-    if (!wikiLibraryAvailable) {
+async function handleRefreshSelectedWikiPages() {
+    if (wikiLibrary.isBusy()) {
+        toastr.warning("A wiki download is already running — stop it first.", "VectFox");
         return;
     }
-    try {
-        const rows = await wikiLibrary.getBasket();
-        const wikis = new Set(rows.map(r => r.libraryId)).size;
-        $('#vectfox_cv_wiki_basket_label').text(rows.length === 0
-            ? 'Selection basket (empty)'
-            : `Selection basket (${rows.length} page${rows.length === 1 ? '' : 's'}, ${wikis} wiki${wikis === 1 ? '' : 's'})`);
-    } catch { /* store unavailable */ }
-}
+    const rows = await wikiLibrary.getBasket();
+    if (rows.length === 0) return;
 
-/** Keeps a basket-mode source live-synced with basket edits. */
-async function onWikiBasketChanged() {
-    await refreshWikiBasketLabel();
-    if (wikiSourceMode === 'basket') {
+    const status = $("#vectfox_cv_wiki_status").removeClass("is-error")
+        .html("<i class=\"fa-solid fa-spinner fa-spin\"></i> Refreshing selected pages…");
+    const btn = $("#vectfox_cv_wiki_refresh_selection").prop("disabled", true);
+    try {
+        const result = await wikiLibrary.fetchContentForKeys(rows.map(r => r.pageKey), { forceRefresh: true });
+        status.empty();
+        toastr.success(`Refreshed ${result.fetched} page(s)`, "VectFox");
         await applyBasketAsSource({ promptForUnfetched: false, quiet: true });
-    }
-}
-
-/** Switches the wiki source between the latest scrape and the basket. */
-async function setWikiSourceMode(mode) {
-    if (mode === wikiSourceMode) {
-        return;
-    }
-    wikiSourceMode = mode;
-    if (mode === 'basket') {
-        if (sourceData?.type === 'wiki' && sourceData.wikiType !== 'library') {
-            stashedScrapeSourceData = sourceData;
-        }
-        await applyBasketAsSource();
-    } else {
-        currentBasketSelectionHash = null;
-        sourceData = stashedScrapeSourceData;
-        stashedScrapeSourceData = null;
-        if (sourceData?.pages) {
-            showWikiPreview(sourceData.pages, sourceData.content);
-        } else {
-            $('#vectfox_cv_wiki_preview').hide();
-        }
-        renderReformatSection();
+    } catch (err) {
+        status.addClass("is-error").text(err?.message || "Refresh failed.");
+        toastr.error(`Refresh failed: ${err?.message || err}`, "VectFox");
+    } finally {
+        btn.prop("disabled", false);
     }
 }
 
 /**
- * Materializes the selection basket into the module sourceData (the same
- * shape a scrape produces, so vectorization and Auto-Reformat need no
- * special-casing), offering to fetch content for pages that are title-only.
+ * Wires the unified Wiki source section each time Step 2 renders for wiki.
+ */
+async function initWikiSourceSection() {
+    teardownWikiLibraryEvents();
+    await wikiLibrary.isStoreAvailable();
+
+    $("#vectfox_cv_wiki_open_picker").on("click", handleOpenWikiPickerFromUrl);
+    $("#vectfox_cv_wiki_url").on("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            handleOpenWikiPickerFromUrl();
+        }
+    });
+    $("#vectfox_cv_wiki_edit_selection").on("click", async () => {
+        const { openWikiPicker } = await import("./wiki-library.js");
+        await openWikiPicker();
+    });
+    $("#vectfox_cv_wiki_refresh_selection").on("click", handleRefreshSelectedWikiPages);
+    $("#vectfox_cv_wiki_clear_selection").on("click", async () => {
+        const rows = await wikiLibrary.getBasket();
+        if (rows.length === 0) return;
+        const confirmed = await confirmDialog(
+            `Clear all ${rows.length} selected page(s)?\nCached page text stays in your local wiki cache.`,
+            { okButton: "Clear selection", cancelButton: "Keep" },
+        );
+        if (confirmed) {
+            await wikiLibrary.clearBasket();
+        }
+    });
+
+    wikiLibraryUnsubs.push(wikiLibrary.on("library-updated", () => {
+        renderRecentWikiPills().catch(() => {});
+    }));
+    wikiLibraryUnsubs.push(wikiLibrary.on("basket-changed", () => {
+        applyBasketAsSource({ promptForUnfetched: false, quiet: true }).catch(() => {});
+    }));
+    wikiLibraryUnsubs.push(wikiLibrary.on("pages-fetched", () => {
+        applyBasketAsSource({ promptForUnfetched: false, quiet: true }).catch(() => {});
+    }));
+
+    await renderRecentWikiPills();
+    await applyBasketAsSource({ promptForUnfetched: false, quiet: true });
+}
+
+/**
+ * Materializes the persistent selection basket into sourceData (so Auto-Reformat
+ * and Vectorize need zero special-casing).
  *
  * @param {object} [options]
- * @param {boolean} [options.promptForUnfetched] - Ask before fetching missing content
- * @param {boolean} [options.quiet] - Suppress info toasts (live re-sync path)
+ * @param {boolean} [options.promptForUnfetched=true]
+ * @param {boolean} [options.quiet=false]
  * @returns {Promise<boolean>} True when sourceData was set
  */
 async function applyBasketAsSource({ promptForUnfetched = true, quiet = false } = {}) {
     const basket = await wikiLibrary.materializeBasket();
-    await refreshWikiBasketLabel();
 
     if (basket.pageCount === 0 && basket.unfetchedKeys.length === 0) {
         if (!quiet) {
-            toastr.info('The basket is empty — pick pages in the Wiki Library first', 'VectFox');
+            toastr.info("No wiki pages selected yet — click \"Search & Pick Pages\" first.", "VectFox");
         }
         sourceData = null;
-        $('#vectfox_cv_wiki_preview').hide();
+        currentBasketSelectionHash = null;
+        $("#vectfox_cv_wiki_preview").hide();
+        renderReformatSection();
         return false;
     }
 
     if (basket.unfetchedKeys.length > 0 && promptForUnfetched) {
-        const confirmed = await callGenericPopup(
-            `<p><b>${basket.unfetchedKeys.length}</b> selected page(s) have no content yet — only their titles are indexed.</p><p>Fetch their content now?</p>`,
-            POPUP_TYPE.CONFIRM, '', { okButton: 'Fetch content', cancelButton: 'Use fetched pages only' });
+        const confirmed = await confirmDialog(
+            `${basket.unfetchedKeys.length} selected page(s) haven't been downloaded yet.\n\nDownload them now?`,
+            { okButton: "Download pages", cancelButton: "Use cached pages only" },
+        );
         if (confirmed) {
             if (wikiLibrary.isBusy()) {
-                toastr.warning('A Wiki Library task is already running — stop it first.');
+                toastr.warning("A wiki download is already running — stop it first.");
             } else {
                 try {
                     const result = await wikiLibrary.fetchContentForKeys(basket.unfetchedKeys);
-                    toastr.success(`Fetched content for ${result.fetched} page(s)`, 'VectFox');
+                    toastr.success(`Downloaded ${result.fetched} page(s)`, "VectFox");
                 } catch (e) {
-                    toastr.error('Content fetch failed: ' + (e.message ?? e), 'VectFox');
+                    toastr.error("Download failed: " + (e.message ?? e), "VectFox");
                 }
             }
             return applyBasketAsSource({ promptForUnfetched: false, quiet });
@@ -3289,45 +2724,43 @@ async function applyBasketAsSource({ promptForUnfetched = true, quiet = false } 
 
     if (basket.pageCount === 0) {
         if (!quiet) {
-            toastr.warning('None of the basket pages have content yet — fetch content first', 'VectFox');
+            toastr.warning("None of the selected pages have downloaded content yet.", "VectFox");
         }
         sourceData = null;
-        $('#vectfox_cv_wiki_preview').hide();
+        currentBasketSelectionHash = null;
+        $("#vectfox_cv_wiki_preview").hide();
+        renderReformatSection();
         return false;
     }
 
     sourceData = {
-        type: 'wiki',
-        wikiType: 'library',
-        url: '',
+        type: "wiki",
+        wikiType: "library",
+        url: "",
         content: basket.combinedContent,
         pages: basket.pages,
         pageCount: basket.pageCount,
         name: basket.name,
         selectionDescriptor: basket.selectionDescriptor,
     };
-    const { getStringHash } = await import('../../../../utils.js');
+    const { getStringHash } = await import("../../../../utils.js");
     currentBasketSelectionHash = getStringHash(basket.selectionDescriptor);
-    showWikiPreview(basket.pages, basket.combinedContent);
+    showWikiPreview(basket);
     renderReformatSection();
     return true;
 }
 
 /**
- * Entry point for the Wiki Library modal's "Use basket in Vectorizer":
- * ensures the vectorizer is open on the wiki type with basket mode selected,
- * then materializes the basket as the source.
+ * Entry point called by the Wiki Picker modal's "Continue with N pages" button.
  */
 export async function useBasketAsWikiSource() {
-    if ($('#vectfox_content_vectorizer_modal').length === 0) {
-        openContentVectorizer('wiki');
-    } else if (currentContentType !== 'wiki') {
-        $('#vectfox_content_vectorizer_modal').remove();
-        openContentVectorizer('wiki');
+    if ($("#vectfox_content_vectorizer_modal").length === 0) {
+        openContentVectorizer("wiki");
+    } else if (currentContentType !== "wiki") {
+        $("#vectfox_content_vectorizer_modal").remove();
+        openContentVectorizer("wiki");
     }
-    wikiSourceMode = 'basket';
-    $('input[name="vectfox_cv_wiki_source_mode"][value="basket"]').prop('checked', true);
-    await applyBasketAsSource();
+    await applyBasketAsSource({ promptForUnfetched: false });
 }
 
 // ============================================================================
@@ -3858,7 +3291,7 @@ function getSourceData() {
             // Wiki type should have sourceData set by scraping/selecting pages
             const wikiUrl = $('#vectfox_cv_wiki_url').val()?.trim();
             if (wikiUrl) {
-                toastr.warning('Please browse and add wiki pages to the basket before vectorizing');
+                toastr.warning('Please click "Search & Pick Pages" to select wiki pages first');
             }
             break;
         }

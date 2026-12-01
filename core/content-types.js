@@ -305,13 +305,12 @@ export const CONTENT_TYPES = {
         id: 'wiki',
         name: 'Wiki Page',
         icon: 'fa-book-open',
-        description: 'Scrape Fandom, MediaWiki, or e621 tag wikis directly from your browser (server plugin optional, used as fallback)',
+        description: 'Search and pick pages from Fandom, MediaWiki, or e621 wikis directly in your browser',
 
         features: {
             keywordExtraction: true,
             scopeControl: true,
             sectionHeaders: true,
-            pluginFallback: true,
             bulkScrape: true,
         },
 
@@ -322,18 +321,11 @@ export const CONTENT_TYPES = {
             chunkSize: 600,
             autoKeywords: true,
             scope: 'character',
-            wikiType: 'fandom',
         },
 
         sourceType: 'wiki',
         sourceOptions: {
-            types: [
-                { id: 'fandom', name: 'Fandom Wiki', placeholder: 'https://baldursgate.fandom.com/ or just "baldursgate"' },
-                { id: 'mediawiki', name: 'MediaWiki', placeholder: 'https://minecraft.wiki/ or any MediaWiki base URL' },
-                { id: 'e621', name: 'e621 Wiki (tag wiki)', placeholder: 'Leave blank for e621.net, or paste an e926.net URL' },
-            ],
-            filterPlaceholder: 'Astarion|Gale|Shadowheart (regex on page titles)',
-            pluginUrl: 'https://github.com/SillyTavern/SillyTavern-Fandom-Scraper',
+            urlPlaceholder: 'https://bg3.wiki/  ·  https://baldursgate.fandom.com/  ·  https://e621.net/',
         },
     },
 

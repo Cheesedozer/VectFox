@@ -206,4 +206,4 @@ tests.
 
 ## 5. Do not touch
 
-`core/vendor/` is third-party (TinySegmenter, wikitext2plaintext, jieba WASM).
+`core/vendor/` is third-party (TinySegmenter, jieba WASM).

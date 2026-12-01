@@ -2,36 +2,39 @@
  * ============================================================================
  * WIKI LIBRARY SERVICE
  * ============================================================================
- * DOM-free orchestrator for the Wiki Library: runs scrape tasks against the
- * incremental scraper primitives, persists every batch to the IndexedDB
- * store before the next request fires, feeds the in-memory search index, and
- * emits events both UI surfaces (the vectorizer's wiki section and the
- * Library modal) subscribe to — so they can never disagree about state.
+ * DOM-free orchestrator for the unified Wiki Picker & cache:
+ *   - Connects any wiki by URL (`connectWiki`) via auto-detection + siteinfo
+ *   - Live server-side title search (`searchLive`) and category browsing
+ *     (`browseCategories`, `getCategoryPages`)
+ *   - On-demand rendered HTML fetching (`fetchContentForKeys`, `refreshLegacyPages`)
+ *     persisting batches atomically to IndexedDB before advancing
+ *   - Optional fast title-only local indexing (`startTitleIndex`, `resumeTitleIndex`)
+ *     for local `/regex/` search
+ *   - Cross-wiki selection basket (`saveAndAddToBasket`, `addToBasket`,
+ *     `removeFromBasket`, `clearBasket`, `materializeBasket`)
  *
- * One task at a time: enumeration, content fetch, and fetch-everything share
- * a single activeTask slot. Two stop semantics ride on it:
- *   stopAndKeep()  flips the stopToken — primitives return normally, the
- *                  checkpoint is already persisted, nothing is lost
- *   cancelHard()   aborts the signal — in-flight request dies, but batches
- *                  persisted before the abort REMAIN in the library (the
- *                  legacy all-or-nothing loss is gone either way)
+ * One background task at a time with two stop semantics:
+ *   stopAndKeep()  graceful stop — keeps persisted batches & resume checkpoint
+ *   cancelHard()   aborts in-flight requests — persisted batches remain intact
  *
- * Events: 'task-status' {task|null}, 'pages-added' {libraryId, records},
- * 'pages-fetched' {libraryId, records}, 'library-updated' {library},
- * 'basket-changed' {count}.
+ * Events: 'task-status', 'pages-added', 'pages-fetched', 'library-updated',
+ * 'basket-changed'.
  *
  * @module wikiLibraryService
  */
 
 import { getStringHash } from '../../../../utils.js';
 import {
-    discoverApiEndpoint,
-    enumeratePagesWithMetadata,
-    fetchPageContents,
+    detectWikiSource,
+    probeMediaWiki,
+    enumerateMediaWikiTitles,
+    fetchParsedPages,
+    searchMediaWikiLive,
+    listMediaWikiCategories,
+    getCategoryMembers,
     enumerateE621Pages,
-    searchE621ByTitle,
-    resolveE621Base,
-    buildApiCandidates,
+    searchE621Live,
+    formatWikiPages,
     WikiScrapeError,
     WIKI_SCRAPER_TIMINGS,
 } from './wiki-scraper.js';
@@ -41,8 +44,11 @@ import {
     getLibrary,
     listLibraries,
     deleteLibrary,
-    putPages,
+    commitPageBatch,
+    getPage,
     getPages,
+    getPageMetaByLibrary,
+    getLegacyPageKeys,
     getPagesByLibrary,
     updatePageContents,
     basketAdd,
@@ -51,13 +57,13 @@ import {
     basketList,
     estimateUsage,
     isStoreAvailable,
+    isUsingMemoryFallback,
     WikiLibraryError,
 } from './wiki-library-store.js';
 import { createWikiIndex } from './wiki-search-index.js';
 import { log } from './log.js';
 
-// e621's wiki-page id space (~120k) at 320/request — the fetch-everything
-// confirm dialog needs a number before the first walk has counted anything
+// e621's wiki-page id space (~120k) at 320/request — confirm dialog estimate
 const E621_WALK_REQUEST_ESTIMATE = Math.ceil(120000 / 320);
 
 // ---------------------------------------------------------------------------
@@ -92,16 +98,12 @@ function emit(event, payload) {
 }
 
 // ---------------------------------------------------------------------------
-// Index lifecycle
+// Index lifecycle (metadata-only load — never pulls page bodies into RAM)
 // ---------------------------------------------------------------------------
 
 let index = null;
 let indexLoadPromise = null;
 
-/**
- * Builds the in-memory index from IndexedDB once per SillyTavern session.
- * @returns {Promise<ReturnType<typeof createWikiIndex>>}
- */
 async function ensureIndexLoaded() {
     if (index) {
         return index;
@@ -111,8 +113,8 @@ async function ensureIndexLoaded() {
             const fresh = createWikiIndex();
             const libraries = await listLibraries();
             for (const library of libraries) {
-                const records = await getPagesByLibrary(library.id);
-                fresh.addDocs(records);
+                const metas = await getPageMetaByLibrary(library.id);
+                fresh.addDocs(metas);
             }
             index = fresh;
             return fresh;
@@ -122,7 +124,7 @@ async function ensureIndexLoaded() {
     return indexLoadPromise;
 }
 
-/** Search over the loaded index (loads it on first use). */
+/** Search over the loaded local index (loads metadata on first use). */
 export async function search(options) {
     const idx = await ensureIndexLoaded();
     return idx.search(options ?? {});
@@ -189,93 +191,208 @@ async function withTask(kind, libraryId, work) {
 }
 
 // ---------------------------------------------------------------------------
-// Library identity
+// Library identity & batch helper
 // ---------------------------------------------------------------------------
 
 /**
- * Derives the stable library id + display name from the RESOLVED endpoint,
- * not the user's input — so one wiki reached via different URL spellings
- * always maps to the same library.
- */
-/**
- * Whether a library has interrupted enumeration worth resuming. A checkpoint
- * of `null` legitimately means "resume from the beginning" (e.g. Stop & Keep
- * fired while the first 500-page window was still streaming in, before any
- * continuation cursor existed) — so `checkpoint != null` alone would hide
- * Resume for exactly the pages-were-kept-but-window-1-incomplete case.
- * titleCount > 0 catches that: enumeration touched the library but never
- * finished it.
- *
- * @param {WikiLibrary} library
- * @returns {boolean}
+ * Whether a library has an interrupted title index worth resuming.
  */
 export function isResumable(library) {
     return !!library && !library.enumComplete
         && (library.checkpoint != null || (library.titleCount ?? 0) > 0);
 }
 
-export function deriveLibraryIdentity(wikiType, apiUrl) {
+/**
+ * Derives a stable library id + display name from the RESOLVED API endpoint.
+ * Preserves localized Fandom paths (e.g. `fandom:fallout/es`) and distinguishes
+ * `e926-wiki` from `e621-wiki`.
+ */
+export function deriveLibraryIdentity(wikiType, apiUrl, siteName) {
     if (wikiType === 'e621') {
-        const host = new URL(apiUrl).hostname;
-        return { id: `e621:${host}`, name: 'e621-wiki' };
+        const host = new URL(apiUrl).hostname.toLowerCase().replace(/^www\./, '');
+        return {
+            id: `e621:${host}`,
+            name: host.startsWith('e926') ? 'e926-wiki' : 'e621-wiki',
+        };
     }
     const url = new URL(apiUrl);
+    const path = url.pathname.replace(/\/api\.php$/, '').replace(/\/+$/, '');
     if (wikiType === 'fandom') {
         const fandomId = url.hostname.split('.')[0];
-        return { id: `fandom:${fandomId}`, name: fandomId };
+        const fallbackName = path ? `${fandomId} (${path.replace(/^\/+/, '')})` : fandomId;
+        return {
+            id: `fandom:${fandomId}${path}`,
+            name: siteName || fallbackName,
+        };
     }
-    const path = url.pathname.replace(/\/api\.php$/, '').replace(/\/+$/, '');
-    return { id: `mediawiki:${url.hostname}${path}`, name: url.hostname };
+    return {
+        id: `mediawiki:${url.hostname}${path}`,
+        name: siteName || url.hostname,
+    };
 }
 
-// ---------------------------------------------------------------------------
-// Enumeration (titles + metadata; e621 walks arrive with content)
-// ---------------------------------------------------------------------------
-
-/**
- * Applies putPages stats + checkpoint to the library row and re-emits it.
- */
-async function persistBatch(library, records, { checkpoint, enumComplete, stats }) {
-    const updated = await upsertLibrary({
-        id: library.id,
-        titleCount: (library.titleCount ?? 0) + stats.added,
-        fetchedCount: (library.fetchedCount ?? 0) + stats.fetchedDelta,
-        bytesApprox: (library.bytesApprox ?? 0) + stats.bytesDelta,
-        ...(checkpoint !== undefined ? { checkpoint } : {}),
-        ...(enumComplete !== undefined ? { enumComplete } : {}),
-        lastError: '',
-    });
-    Object.assign(library, updated);
-    emit('library-updated', { library: { ...updated } });
+async function commitAndEmitBatch(library, records, libraryPatch = {}) {
+    const { library: updated } = await commitPageBatch(library.id, records, libraryPatch);
+    if (updated) {
+        Object.assign(library, updated);
+        emit('library-updated', { library: { ...updated } });
+    }
     if (records.length > 0) {
         emit('pages-added', { libraryId: library.id, records });
     }
     return updated;
 }
 
-async function runMediaWikiEnumeration(library, { filter, signal, stopToken }) {
-    const idx = await ensureIndexLoaded();
-    const resumeContinue = !library.enumComplete && library.checkpoint ? library.checkpoint : undefined;
+// ---------------------------------------------------------------------------
+// Unified Wiki Picker workflow: connect, live search, live categories,
+// optional fast title-only local index, and legacy page refresh
+// ---------------------------------------------------------------------------
 
-    const result = await enumeratePagesWithMetadata(library.apiUrl, {
-        resumeContinue,
-        filter,
-        signal,
-        stopToken,
-        onBatch: async (records, checkpoint) => {
-            const full = records.map(r => ({ ...r, libraryId: library.id, key: pageKey(library.id, r.title) }));
-            const stats = await putPages(full);
-            await persistBatch(library, full, {
-                checkpoint: checkpoint.continue,
-                enumComplete: checkpoint.complete,
-                stats,
-            });
-            idx.addDocs(full);
-        },
-        onProgress: (p) => updateTaskProgress('titles', p.done, p.total),
+/**
+ * Auto-detects a wiki from any user-pasted URL, probes its API once for
+ * siteinfo (name, article count, content namespaces), upserts the library
+ * row, and returns `{ library, suggestedTitle }` ready for the Wiki Picker.
+ */
+export async function connectWiki(input, { signal } = {}) {
+    const detected = detectWikiSource(input);
+    let apiUrl;
+    let siteName = '';
+    let articleCount = 0;
+    let contentNamespaces = [0];
+
+    if (detected.wikiType === 'e621') {
+        apiUrl = detected.baseUrl;
+    } else {
+        const info = await probeMediaWiki(detected.candidates, { signal });
+        apiUrl = info.apiUrl;
+        siteName = info.siteName;
+        articleCount = info.articleCount;
+        contentNamespaces = info.contentNamespaces;
+    }
+
+    const identity = deriveLibraryIdentity(detected.wikiType, apiUrl, siteName);
+    const library = await upsertLibrary({
+        id: identity.id,
+        wikiType: detected.wikiType,
+        inputUrl: String(input ?? '').trim(),
+        apiUrl,
+        name: identity.name,
+        articleCount,
+        contentNamespaces,
+        lastError: '',
     });
+    emit('library-updated', { library: { ...library } });
+    return { library, suggestedTitle: detected.suggestedTitle };
+}
 
-    return { count: result.count, stopped: result.stopped, complete: !result.stopped && result.continue === null };
+async function hydrateLiveResultsWithCache(libraryId, rawResults) {
+    if (!rawResults.length) return [];
+    const keys = rawResults.map(r => pageKey(libraryId, r.title));
+    const cached = await getPages(keys, { includeBody: false });
+    const cachedByKey = new Map(cached.map(c => [c.key, c]));
+
+    return rawResults.map(r => {
+        const key = pageKey(libraryId, r.title);
+        const hit = cachedByKey.get(key);
+        return {
+            key,
+            libraryId,
+            title: r.title,
+            url: r.url || hit?.url || '',
+            categories: r.categories?.length ? r.categories : (hit?.categories ?? []),
+            sizeBytes: r.sizeBytes || hit?.sizeBytes || 0,
+            touched: r.touched || hit?.touched || 0,
+            contentFetched: hit ? hit.contentFetched : (r.contentFetched ? 1 : 0),
+            converterVersion: hit ? (hit.converterVersion ?? 1) : (r.converterVersion ?? 0),
+            fetchStatus: hit ? (hit.fetchStatus ?? '') : (r.fetchStatus ?? ''),
+            plaintextLength: hit?.plaintextLength ?? (r.plaintext?.length ?? 0),
+        };
+    });
+}
+
+/**
+ * Live server-side title search for any connected wiki (Fandom, MediaWiki,
+ * or e621/e926).
+ */
+export async function searchLive(libraryId, query, { limit = 25, signal } = {}) {
+    const library = await getLibrary(libraryId);
+    if (!library) {
+        throw new WikiLibraryError('storage', `Unknown library: ${libraryId}`);
+    }
+    const trimmed = String(query ?? '').trim();
+    if (!trimmed) {
+        return [];
+    }
+
+    if (library.wikiType === 'e621') {
+        const idx = await ensureIndexLoaded();
+        const found = await searchE621Live(library.apiUrl, trimmed, { limit, signal });
+        if (found.length === 0) {
+            return [];
+        }
+        const full = found.map(r => ({
+            ...r,
+            libraryId: library.id,
+            key: pageKey(library.id, r.title),
+        }));
+        await commitAndEmitBatch(library, full);
+        idx.addDocs(full);
+        return full.map(r => ({
+            key: r.key,
+            libraryId: r.libraryId,
+            title: r.title,
+            url: r.url,
+            categories: r.categories,
+            sizeBytes: r.sizeBytes,
+            touched: r.touched,
+            contentFetched: 1,
+            converterVersion: r.converterVersion ?? 2,
+            fetchStatus: r.fetchStatus ?? 'ok',
+            plaintextLength: r.plaintext?.length ?? 0,
+        }));
+    }
+
+    const hits = await searchMediaWikiLive(library.apiUrl, trimmed, {
+        contentNamespaces: library.contentNamespaces,
+        limit,
+        signal,
+    });
+    return hydrateLiveResultsWithCache(library.id, hits);
+}
+
+/**
+ * Live category listing for MediaWiki/Fandom wikis (`list=allcategories`).
+ */
+export async function browseCategories(libraryId, prefix = '', { limit = 50, signal } = {}) {
+    const library = await getLibrary(libraryId);
+    if (!library) {
+        throw new WikiLibraryError('storage', `Unknown library: ${libraryId}`);
+    }
+    if (library.wikiType === 'e621') {
+        return [];
+    }
+    return listMediaWikiCategories(library.apiUrl, { prefix, limit, signal });
+}
+
+/**
+ * Fetches article members of a category on a MediaWiki/Fandom wiki and
+ * hydrates them with local cache status badges.
+ */
+export async function getCategoryPages(libraryId, category, { maxPages = 500, signal } = {}) {
+    const library = await getLibrary(libraryId);
+    if (!library) {
+        throw new WikiLibraryError('storage', `Unknown library: ${libraryId}`);
+    }
+    if (library.wikiType === 'e621') {
+        return { pages: [], truncated: false };
+    }
+    const { pages, truncated } = await getCategoryMembers(library.apiUrl, category, {
+        contentNamespaces: library.contentNamespaces,
+        maxPages,
+        signal,
+    });
+    const hydrated = await hydrateLiveResultsWithCache(library.id, pages);
+    return { pages: hydrated, truncated };
 }
 
 async function runE621Enumeration(library, { signal, stopToken }) {
@@ -297,8 +414,7 @@ async function runE621Enumeration(library, { signal, stopToken }) {
                 key: pageKey(library.id, r.title),
                 url: `${base}/wiki_pages/show_or_new?title=${encodeURIComponent(r.title)}`,
             }));
-            const stats = await putPages(full);
-            await persistBatch(library, full, { checkpoint: cursor, stats });
+            await commitAndEmitBatch(library, full, { checkpoint: cursor });
             idx.addDocs(full);
         },
         onProgress: (p) => updateTaskProgress('titles', p.done, p.total),
@@ -312,14 +428,30 @@ async function runE621Enumeration(library, { signal, stopToken }) {
     return { count: result.count, stopped: result.stopped, complete: result.done };
 }
 
-async function runEnumeration(library, { filter, signal, stopToken }) {
+async function runTitleIndex(library, { signal, stopToken }) {
+    const idx = await ensureIndexLoaded();
     try {
-        return library.wikiType === 'e621'
-            ? await runE621Enumeration(library, { signal, stopToken })
-            : await runMediaWikiEnumeration(library, { filter, signal, stopToken });
+        if (library.wikiType === 'e621') {
+            return await runE621Enumeration(library, { signal, stopToken });
+        }
+        const resumeContinue = !library.enumComplete && library.checkpoint ? library.checkpoint : undefined;
+        const result = await enumerateMediaWikiTitles(library.apiUrl, {
+            contentNamespaces: library.contentNamespaces,
+            resumeContinue,
+            signal,
+            stopToken,
+            onBatch: async (records, checkpoint) => {
+                const full = records.map(r => ({ ...r, libraryId: library.id, key: pageKey(library.id, r.title) }));
+                await commitAndEmitBatch(library, full, {
+                    checkpoint: checkpoint.continue,
+                    enumComplete: checkpoint.complete,
+                });
+                idx.addDocs(full);
+            },
+            onProgress: (p) => updateTaskProgress('titles', p.done, library.articleCount || p.total),
+        });
+        return { count: result.count, stopped: result.stopped, complete: !result.stopped && result.continue === null };
     } catch (error) {
-        // Quota mid-scrape = implicit Stop & Keep: the checkpoint and every
-        // batch before this one are already persisted
         if (error instanceof WikiLibraryError && error.code === 'quota') {
             await upsertLibrary({ id: library.id, lastError: error.message });
             emit('library-updated', { library: { ...(await getLibrary(library.id)) } });
@@ -334,53 +466,17 @@ async function runEnumeration(library, { filter, signal, stopToken }) {
 }
 
 /**
- * Starts (or resumes, when a checkpoint exists) title/metadata enumeration
- * for a wiki, creating its library row on first contact.
- *
- * @param {object} options
- * @param {string} options.wikiType - 'fandom' | 'mediawiki' | 'e621'
- * @param {string} options.url - Wiki URL/id as typed by the user
- * @param {string} [options.filter] - Optional title regex applied while indexing
- * @returns {Promise<{libraryId: string, count: number, stopped: boolean, complete: boolean}>}
+ * Starts (or resumes) fast title-only local indexing for a connected library
+ * (Advanced tab — enables local `/regex/` search across all titles).
  */
-export async function startEnumeration({ wikiType, url, filter }) {
-    await ensureIndexLoaded();
-    const apiUrl = wikiType === 'e621'
-        ? resolveE621Base(url)
-        : await discoverApiEndpoint(wikiType, url);
-    const identity = deriveLibraryIdentity(wikiType, apiUrl);
-
-    return withTask('enumerate', identity.id, async (task) => {
-        const library = await upsertLibrary({
-            id: identity.id,
-            wikiType,
-            inputUrl: url ?? '',
-            apiUrl,
-            name: identity.name,
-        });
-        emit('library-updated', { library: { ...library } });
-
-        const result = await runEnumeration(library, {
-            filter,
-            signal: task.abortController.signal,
-            stopToken: task.stopToken,
-        });
-        return { libraryId: library.id, ...result };
-    });
-}
-
-/**
- * Resumes enumeration of an existing library from its stored checkpoint.
- * @param {string} libraryId
- */
-export async function resumeEnumeration(libraryId) {
+export async function startTitleIndex(libraryId) {
     await ensureIndexLoaded();
     const library = await getLibrary(libraryId);
     if (!library) {
         throw new WikiLibraryError('storage', `Unknown library: ${libraryId}`);
     }
     return withTask('enumerate', libraryId, async (task) => {
-        const result = await runEnumeration(library, {
+        const result = await runTitleIndex(library, {
             signal: task.abortController.signal,
             stopToken: task.stopToken,
         });
@@ -388,50 +484,94 @@ export async function resumeEnumeration(libraryId) {
     });
 }
 
+/** Alias for resuming an interrupted title index from its checkpoint. */
+export const resumeTitleIndex = startTitleIndex;
+
+/**
+ * Estimates the request count and duration for Advanced → "Index all titles locally".
+ */
+export async function estimateTitleIndex(libraryId) {
+    const library = await getLibrary(libraryId);
+    const wikiType = library?.wikiType ?? libraryId.split(':')[0];
+    if (wikiType === 'e621') {
+        const requests = library?.enumComplete ? 0 : E621_WALK_REQUEST_ESTIMATE;
+        return {
+            articleCount: library?.articleCount ?? 0,
+            titleCount: library?.titleCount ?? 0,
+            requests,
+            estMs: requests * WIKI_SCRAPER_TIMINGS.e621DelayMs,
+        };
+    }
+    const total = Math.max(library?.articleCount ?? 0, library?.titleCount ?? 0);
+    const remaining = library?.enumComplete ? 0 : Math.max(0, total - (library?.titleCount ?? 0));
+    const requests = remaining > 0 ? Math.ceil(remaining / 500) : (library?.enumComplete ? 0 : 1);
+    return {
+        articleCount: library?.articleCount ?? 0,
+        titleCount: library?.titleCount ?? 0,
+        requests,
+        estMs: requests * WIKI_SCRAPER_TIMINGS.enumDelayMs,
+    };
+}
+
+/**
+ * Re-fetches all cached pages in a library that are still on legacy
+ * converterVersion === 1 (raw wikitext) via `action=parse`.
+ */
+export async function refreshLegacyPages(libraryId) {
+    const legacyKeys = await getLegacyPageKeys(libraryId);
+    if (legacyKeys.length === 0) {
+        return { fetched: 0, stopped: false };
+    }
+    return fetchContentForKeys(legacyKeys, { forceRefresh: true });
+}
+
 // ---------------------------------------------------------------------------
 // Content fetching
 // ---------------------------------------------------------------------------
 
-async function runContentFetch(libraryId, keys, { signal, stopToken }) {
+async function runContentFetch(libraryId, keys, { forceRefresh = false, signal, stopToken }) {
     const idx = await ensureIndexLoaded();
     const library = await getLibrary(libraryId);
     if (!library) {
         throw new WikiLibraryError('storage', `Unknown library: ${libraryId}`);
     }
-    const records = (await getPages(keys)).filter(r => !r.contentFetched);
+    const metas = await getPages(keys, { includeBody: false });
+    const records = forceRefresh
+        ? metas
+        : metas.filter(r => !r.contentFetched && r.fetchStatus !== 'missing');
     if (records.length === 0) {
         return { fetched: 0, stopped: false };
     }
     if (library.wikiType === 'e621') {
-        // e621 pages are born fetched; anything unfetched here is a ghost
-        log.warn(`[WikiLibrary] ${records.length} unfetched e621 pages — skipping (bodies arrive with enumeration)`);
+        log.warn(`[WikiLibrary] ${records.length} unfetched e621 pages — skipping (bodies arrive with search/enumeration)`);
         return { fetched: 0, stopped: false };
     }
 
     const titles = records.map(r => r.title);
     let fetched = 0;
-    const result = await fetchPageContents(library.apiUrl, titles, {
+    const result = await fetchParsedPages(library.apiUrl, titles, {
         signal,
         stopToken,
         onBatch: async (pages) => {
             const updates = pages.map(p => ({
-                key: pageKey(libraryId, p.title),
-                content: p.content,
+                key: pageKey(libraryId, p.requestedTitle ?? p.title),
+                resolvedTitle: p.resolvedTitle,
                 plaintext: p.plaintext,
+                converterVersion: p.converterVersion ?? 2,
+                fetchStatus: p.fetchStatus ?? (p.plaintext ? 'ok' : 'empty'),
+                categories: p.categories,
             }));
-            const stats = await updatePageContents(updates);
+            const stats = await updatePageContents(updates, { libraryId });
             fetched += stats.updated;
-            const updatedLibrary = await upsertLibrary({
-                id: libraryId,
-                fetchedCount: (library.fetchedCount ?? 0) + stats.fetchedDelta,
-                bytesApprox: (library.bytesApprox ?? 0) + stats.bytesDelta,
-            });
-            Object.assign(library, updatedLibrary);
-            emit('library-updated', { library: { ...updatedLibrary } });
+            if (stats.library) {
+                Object.assign(library, stats.library);
+                emit('library-updated', { library: { ...stats.library } });
+            }
 
-            const fresh = await getPages(updates.map(u => u.key));
+            const textByKey = new Map(updates.map(u => [u.key, u.plaintext]));
+            const fresh = await getPages(updates.map(u => u.key), { includeBody: false });
             for (const record of fresh) {
-                idx.updateDoc(record);
+                idx.updateDoc({ ...record, plaintext: textByKey.get(record.key) ?? '' });
             }
             emit('pages-fetched', { libraryId, records: fresh });
         },
@@ -442,13 +582,10 @@ async function runContentFetch(libraryId, keys, { signal, stopToken }) {
 }
 
 /**
- * Fetches content for specific pages (basket entries, browser selection),
- * grouped per source library. Supports Stop & Keep mid-run.
- *
- * @param {string[]} keys - Page keys (`libraryId::title`)
- * @returns {Promise<{fetched: number, stopped: boolean}>}
+ * Fetches content for specific pages (basket entries, refresh actions),
+ * grouped per source library. Supports Stop & Keep mid-run and forceRefresh.
  */
-export async function fetchContentForKeys(keys) {
+export async function fetchContentForKeys(keys, { forceRefresh = false } = {}) {
     const byLibrary = new Map();
     for (const key of keys ?? []) {
         const libraryId = key.split('::')[0];
@@ -464,6 +601,7 @@ export async function fetchContentForKeys(keys) {
                 return { fetched, stopped: true };
             }
             const result = await runContentFetch(libraryId, libraryKeys, {
+                forceRefresh,
                 signal: task.abortController.signal,
                 stopToken: task.stopToken,
             });
@@ -474,162 +612,6 @@ export async function fetchContentForKeys(keys) {
         }
         return { fetched, stopped: false };
     });
-}
-
-/**
- * The persistent successor of the legacy "Scrape Wiki" button: enumerate
- * whatever is left to enumerate, then fetch content for every unfetched page.
- *
- * @param {string} libraryId
- * @returns {Promise<{libraryId: string, enumerated: number, fetched: number, stopped: boolean}>}
- */
-export async function fetchEverything(libraryId) {
-    await ensureIndexLoaded();
-    const library = await getLibrary(libraryId);
-    if (!library) {
-        throw new WikiLibraryError('storage', `Unknown library: ${libraryId}`);
-    }
-    return withTask('full', libraryId, async (task) => {
-        let enumerated = 0;
-        if (!library.enumComplete) {
-            const enumResult = await runEnumeration(library, {
-                signal: task.abortController.signal,
-                stopToken: task.stopToken,
-            });
-            enumerated = enumResult.count;
-            if (enumResult.stopped) {
-                return { libraryId, enumerated, fetched: 0, stopped: true };
-            }
-        }
-        const unfetched = (await getPagesByLibrary(libraryId)).filter(r => !r.contentFetched);
-        if (unfetched.length === 0 || library.wikiType === 'e621') {
-            return { libraryId, enumerated, fetched: 0, stopped: false };
-        }
-        const result = await runContentFetch(libraryId, unfetched.map(r => r.key), {
-            signal: task.abortController.signal,
-            stopToken: task.stopToken,
-        });
-        return { libraryId, enumerated, fetched: result.fetched, stopped: result.stopped };
-    });
-}
-
-/**
- * Rough cost preview for fetchEverything — feeds the confirm dialog shown
- * before an e621 full walk (hundreds of requests at ~1/s).
- *
- * @param {string} libraryId
- * @returns {Promise<{titleCount: number, unfetchedCount: number, requests: number, estMs: number}>}
- */
-export async function estimateFullWalk(libraryId) {
-    const library = await getLibrary(libraryId);
-    // Fall back to the id prefix when the library doesn't exist yet (the
-    // caller previews the cost of a wiki's FIRST walk, before startEnumeration
-    // has created its row) — otherwise the e621 estimate silently reads as
-    // "0 requests" and the cost-confirm dialog never appears.
-    const wikiType = library?.wikiType ?? libraryId.split(':')[0];
-    if (wikiType === 'e621') {
-        const requests = library?.enumComplete ? 0 : E621_WALK_REQUEST_ESTIMATE;
-        return {
-            titleCount: library?.titleCount ?? 0,
-            unfetchedCount: 0,
-            requests,
-            estMs: requests * WIKI_SCRAPER_TIMINGS.e621DelayMs,
-        };
-    }
-    const pages = library ? await getPagesByLibrary(libraryId) : [];
-    const unfetchedCount = pages.filter(r => !r.contentFetched).length;
-    const requests = Math.ceil(unfetchedCount / 50);
-    return {
-        titleCount: library?.titleCount ?? 0,
-        unfetchedCount,
-        requests,
-        estMs: requests * WIKI_SCRAPER_TIMINGS.batchDelayMs,
-    };
-}
-
-// ---------------------------------------------------------------------------
-// Plugin-fallback ingestion
-// ---------------------------------------------------------------------------
-
-/**
- * Lands pages scraped via the external Fandom Scraper server plugin in the
- * library, so the fallback path is no longer a persistence dead end. Plugin
- * pages arrive already converted to plaintext with no metadata.
- *
- * @param {string} wikiType - 'fandom' | 'mediawiki'
- * @param {string} url - The user's wiki URL/id input
- * @param {Array<{title: string, content: string}>} pages
- * @returns {Promise<{libraryId: string, count: number}>}
- */
-export async function ingestPluginPages(wikiType, url, pages) {
-    const idx = await ensureIndexLoaded();
-    const apiUrl = buildApiCandidates(wikiType, url)[0];
-    const identity = deriveLibraryIdentity(wikiType, apiUrl);
-
-    const library = await upsertLibrary({
-        id: identity.id,
-        wikiType,
-        inputUrl: url ?? '',
-        apiUrl,
-        name: identity.name,
-        origin: 'plugin',
-    });
-
-    const records = (pages ?? [])
-        .filter(p => p?.title && p?.content)
-        .map(p => ({
-            libraryId: library.id,
-            key: pageKey(library.id, p.title),
-            title: p.title,
-            url: '',
-            categories: [],
-            sizeBytes: p.content.length,
-            touched: 0,
-            content: p.content,
-            plaintext: p.content,
-            contentFetched: true,
-        }));
-    const stats = await putPages(records);
-    await persistBatch(library, records, { stats });
-    idx.addDocs(records);
-    return { libraryId: library.id, count: records.length };
-}
-
-// ---------------------------------------------------------------------------
-// e621 quick lookup (exact title, no walk)
-// ---------------------------------------------------------------------------
-
-/**
- * Server-side exact-title lookup on e621/e926, storing hits straight into
- * the e621 library — the "I want ONE page without a 300-request walk" path.
- *
- * @param {string} url - '' for e621.net, or an e621/e926 URL
- * @param {string} title - Exact page title
- * @returns {Promise<{libraryId: string, records: Array<object>}>}
- */
-export async function quickLookupE621(url, title) {
-    const idx = await ensureIndexLoaded();
-    const base = resolveE621Base(url);
-    const identity = deriveLibraryIdentity('e621', base);
-
-    const found = await searchE621ByTitle(base, title);
-    const library = await upsertLibrary({
-        id: identity.id,
-        wikiType: 'e621',
-        inputUrl: url ?? '',
-        apiUrl: base,
-        name: identity.name,
-    });
-    const records = found.map(r => ({
-        ...r,
-        libraryId: library.id,
-        key: pageKey(library.id, r.title),
-        url: `${base}/wiki_pages/show_or_new?title=${encodeURIComponent(r.title)}`,
-    }));
-    const stats = await putPages(records);
-    await persistBatch(library, records, { stats });
-    idx.addDocs(records);
-    return { libraryId: library.id, records };
 }
 
 // ---------------------------------------------------------------------------
@@ -644,8 +626,38 @@ async function emitBasketChanged() {
 
 /** @param {string[]} keys - Page keys to add */
 export async function addToBasket(keys) {
-    const records = await getPages(keys ?? []);
+    const records = await getPages(keys ?? [], { includeBody: false });
     await basketAdd(records.map(r => ({ pageKey: r.key, libraryId: r.libraryId, title: r.title })));
+    return emitBasketChanged();
+}
+
+/**
+ * Persists metadata for live-search / category-browse selections into
+ * `pages_meta` (without clobbering already-fetched bodies) and adds them to
+ * the basket atomically.
+ */
+export async function saveAndAddToBasket(libraryId, pageMetas) {
+    const valid = (pageMetas ?? []).filter(p => p?.title);
+    if (valid.length === 0) {
+        return basketList();
+    }
+    const idx = await ensureIndexLoaded();
+    const library = await getLibrary(libraryId);
+    if (!library) {
+        throw new WikiLibraryError('storage', `Unknown library: ${libraryId}`);
+    }
+    const full = valid.map(p => ({
+        libraryId,
+        key: pageKey(libraryId, p.title),
+        title: p.title,
+        url: p.url ?? '',
+        categories: Array.isArray(p.categories) ? p.categories : [],
+        sizeBytes: Number(p.sizeBytes) || 0,
+        touched: Number(p.touched) || 0,
+    }));
+    await commitAndEmitBatch(library, full);
+    idx.addDocs(full);
+    await basketAdd(full.map(r => ({ pageKey: r.key, libraryId: r.libraryId, title: r.title })));
     return emitBasketChanged();
 }
 
@@ -667,26 +679,29 @@ export async function getBasket() {
 
 /**
  * Materializes the basket into the vectorizer's wiki sourceData shape.
- *
- * Determinism matters here: basket rows are sorted by (libraryId, title), so
- * the same selection ALWAYS yields byte-identical combinedContent no matter
- * what order pages were added in — which keeps the Auto-Reformat freeze
- * (keyed by a hash of the prepared text) stable across sessions.
- *
- * @returns {Promise<{pages: Array<{title: string, content: string}>, combinedContent: string, pageCount: number, name: string, libraryIds: string[], unfetchedKeys: string[], selectionDescriptor: string}>}
+ * Deterministically sorted by (libraryId, title) via basketList(), and
+ * deduplicated by canonical `(libraryId, resolvedTitle || title)`.
  */
 export async function materializeBasket() {
     const rows = await basketList();
     const records = await getPages(rows.map(r => r.pageKey));
 
-    const unfetchedKeys = records.filter(r => !r.contentFetched).map(r => r.key);
+    const unfetchedKeys = records.filter(r => !r.contentFetched && r.fetchStatus !== 'missing').map(r => r.key);
+    const legacyKeys = records.filter(r => r.contentFetched && (r.converterVersion ?? 1) === 1).map(r => r.key);
+    const skippedMissingCount = records.filter(r => r.fetchStatus === 'missing').length;
     const fetched = records.filter(r => r.contentFetched && r.plaintext);
-    const pages = fetched.map(r => ({ title: r.title, content: r.plaintext }));
-    // Exact joiner of the legacy scrape path (content-vectorizer.js) so
-    // prepareWikiContent and the reformat hash treat both sources identically
-    const combinedContent = pages.map(page =>
-        `# ${String(page.title).trim()}\n\n${String(page.content).trim()}`
-    ).join('\n\n---\n\n');
+    const seenCanonical = new Set();
+    const pages = [];
+    for (const r of fetched) {
+        const canonicalTitle = r.resolvedTitle || r.title;
+        const canonicalKey = `${r.libraryId}::${canonicalTitle}`;
+        if (seenCanonical.has(canonicalKey)) {
+            continue;
+        }
+        seenCanonical.add(canonicalKey);
+        pages.push({ title: canonicalTitle, content: r.plaintext });
+    }
+    const combinedContent = formatWikiPages(pages);
 
     const libraryIds = [...new Set(records.map(r => r.libraryId))];
     let name = 'wiki-basket';
@@ -705,12 +720,14 @@ export async function materializeBasket() {
         name,
         libraryIds,
         unfetchedKeys,
+        legacyKeys,
+        skippedMissingCount,
         selectionDescriptor,
     };
 }
 
 // ---------------------------------------------------------------------------
-// Maintenance / passthroughs (single import surface for the UI)
+// Maintenance / passthroughs
 // ---------------------------------------------------------------------------
 
 /**
@@ -727,4 +744,17 @@ export async function removeLibrary(libraryId) {
     return result;
 }
 
-export { getLibrary, listLibraries, getPages, getPagesByLibrary, estimateUsage, isStoreAvailable, pageKey, WikiLibraryError };
+export {
+    getLibrary,
+    listLibraries,
+    getPage,
+    getPages,
+    getPageMetaByLibrary,
+    getLegacyPageKeys,
+    getPagesByLibrary,
+    estimateUsage,
+    isStoreAvailable,
+    isUsingMemoryFallback,
+    pageKey,
+    WikiLibraryError,
+};

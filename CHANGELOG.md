@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Wiki Picker & Rendered-HTML Scraping Redesign
+
+- **One simple workflow (no Wiki Type dropdown, no regex bar, no pre-indexing):** Paste any Fandom, MediaWiki, or e621/e926 URL (including a direct article link or localized Fandom URL like `/es/`), click **Search & Pick Pages**, search page titles live (`prefixsearch` + `search` on MediaWiki/Fandom, self-adapting wildcard/fallback search on e621), browse live categories, tick pages into the split **Selected** pane, and click **Continue** to download only the uncached pages and hand them straight to Auto-Reformat and Vectorize.
+- **Rendered HTML scraping (`action=parse`) with clean markdown conversion (`core/wiki-html-to-markdown.js`):** Replaced raw-wikitext scraping and `wikitext2plaintext` with MediaWiki's rendered HTML API and a DOM converter that preserves Fandom Portable Infoboxes, MediaWiki infoboxes, tables (`colspan`/`rowspan` + nested tables), tabbers (`.wds-tabber`, TabberNeue, classic), template/Lua output, `Trivia`, and `Quotes`, while stripping navboxes, galleries, refs, TOCs, thumbnails, and boilerplate sections (`See also`, `References`, `External links`, `Gallery`, `Navigation`, `Notes`), with automatic redirect resolution and canonical deduplication.
+- **Faster & lighter storage (IndexedDB v2 zero-loss migration):** Split `pages` into `pages_meta` + `pages_body`, dropped unused raw markup, and stamped migrated v1 pages with `converterVersion: 1` so you can upgrade older cached pages with one click via **Refresh** in the **Cache** tab or Selected Pages card. Includes transparent in-memory fallback when IndexedDB is restricted.
+- **Clean single path:** Removed the unmaintained SillyTavern Fandom Scraper server plugin fallback, the legacy one-shot `Scrape Wiki` path, the `Latest scrape` vs `Selection basket` toggle, `Fetch Everything`, and `core/vendor/wikitext2plaintext.js`. Optional fast title-only local indexing (for `/regex/` title searches) now lives under the Wiki Picker's **Advanced** tab. All modal dialogs use `confirmDialog` with SillyBunny CSS variable fallbacks.
+
 ### Simple View, Presets & UX Overhaul
 
 - **New: Simple View + 3 one-click presets** (`Balanced RP`, `Deep Recall`, `Fast & Lean`) at the top of VectFox settings. Presets calibrate similarity floors automatically for your active embedding model (`0.60` for `google/gemini-embedding-2`, `0.45` for `qwen/qwen3-embedding`, `0` for unknown/local models) and never overwrite your API keys, endpoints, or models. Every existing option remains available under the collapsible **Advanced Settings** drawer (two-way synced with Simple View and remembered across reloads).

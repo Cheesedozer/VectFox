@@ -1,55 +1,61 @@
 /**
  * VectFox Built-in Wiki Scraper
  *
- * Scrapes Fandom and MediaWiki wikis directly from the browser via the
- * MediaWiki Action API, which permits anonymous cross-origin requests
- * (`origin=*`). Produces the same `{ title, content }` pages as the
- * SillyTavern-Fandom-Scraper server plugin, so the plugin is no longer
- * required — it remains supported as a fallback for wikis whose API is
- * unreachable from the browser (very old MediaWiki, CORS disabled).
- *
- * The wikitext -> plaintext conversion pipeline is ported from
- * SillyTavern-Fandom-Scraper (AGPL-3.0, (c) Cohee1207 & contributors),
- * preserving its exact output so scraped collections stay compatible.
+ * Browser-side scraper for Fandom, MediaWiki, and e621/e926 wikis:
+ *   - Auto-detects wiki type from any pasted URL (`detectWikiSource`) and
+ *     probes candidate `api.php` endpoints with `meta=siteinfo` (`probeMediaWiki`)
+ *   - Live server-side title search (`searchMediaWikiLive`, `searchE621Live`)
+ *   - Live category browsing (`listMediaWikiCategories`, `getCategoryMembers`)
+ *   - Rendered HTML page fetching via `action=parse` (`fetchParsedPages`) with
+ *     adaptive concurrency, redirect resolution, and DOM-based markdown conversion
+ *     (`core/wiki-html-to-markdown.js`)
+ *   - Fast title-only local indexing (`enumerateMediaWikiTitles`) and e621
+ *     corpus walking (`enumerateE621Pages`) for optional `/regex/` search
  *
  * @module wikiScraper
  */
 
-import wikitext2plaintext from './vendor/wikitext2plaintext.js';
-import AsyncUtils from '../utils/async-utils.js';
-import StringUtils from '../utils/string-utils.js';
+import { htmlToMarkdown } from './wiki-html-to-markdown.js';
 import { log } from './log.js';
 
-const BATCH_SIZE = 50;              // titles per revisions request (anon API max)
 const RATE_LIMIT_MAX_ATTEMPTS = 4;
-const MAX_URL_LENGTH = 6000;        // stay under CDN/proxy URL limits
+const PARSE_BATCH_FLUSH_SIZE = 10;
+const PARSE_MISSING_ERROR_CODES = new Set([
+    'missingtitle',
+    'pagecannotexist',
+    'invalidtitle',
+    'nosuchpageid',
+]);
 
 /**
  * Timing knobs, read at call time (mutable so tests can zero them out).
  */
 export const WIKI_SCRAPER_TIMINGS = {
-    enumDelayMs: 250,           // pause between allpages continuation requests
-    batchDelayMs: 350,          // pause between content batches
-    rateLimitDefaultMs: 5000,   // backoff when 429 has no usable Retry-After
-    rateLimitMaxDelayMs: 30000, // cap on Retry-After honoring
+    enumDelayMs: 250,           // pause between allpages / category continuation requests
+    batchDelayMs: 350,          // legacy alias kept for test overrides
+    parseConcurrency: 3,        // concurrent action=parse requests (drops to 1 on 429)
+    parseDelayMs: 0,            // optional pause between action=parse requests
+    rateLimitDefaultMs: 2000,   // base backoff when 429/5xx has no usable Retry-After (exponential)
+    rateLimitMaxDelayMs: 30000, // cap on Retry-After honoring & backoff
     discoverTimeoutMs: 10000,   // per-candidate endpoint discovery timeout
     e621DelayMs: 1100,          // pause between e621 requests (site asks ≤1 req/s)
 };
 
 /**
  * Error raised by the scraper, tagged with a machine-readable code:
- * - 'network'      fetch failed (CORS block, DNS, offline) — plugin fallback may help
- * - 'api'          host reachable but no valid MediaWiki API — plugin fallback may help
- * - 'rate-limited' wiki kept returning 429 past retries — plugin would hit the same limits
- * - 'not-found'    enumeration succeeded but zero pages matched — user input problem
+ * - 'network'      fetch failed (CORS block, DNS, offline)
+ * - 'api'          host reachable but no valid wiki API (or bad user URL)
+ * - 'rate-limited' wiki kept returning 429 past retries
+ * - 'not-found'    enumeration/search found nothing
  * - 'aborted'      the caller's AbortSignal fired
  */
 export class WikiScrapeError extends Error {
-    constructor(code, message, { cause } = {}) {
+    constructor(code, message, { cause, suggestion } = {}) {
         super(message);
         this.name = 'WikiScrapeError';
         this.code = code;
         if (cause) this.cause = cause;
+        if (suggestion) this.suggestion = suggestion;
     }
 }
 
@@ -63,310 +69,202 @@ class ApiHttpError extends Error {
 }
 
 /**
- * Whether the external Fandom Scraper server plugin could plausibly succeed
- * where the built-in scraper failed.
+ * Abortable sleep that rejects immediately with WikiScrapeError('aborted')
+ * when `signal` fires, clearing its timer cleanly.
  *
- * @param {Error} error - Error thrown by scrapeWiki
- * @returns {boolean} True if the plugin fallback should be attempted
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
  */
-export function shouldFallbackToPlugin(error) {
-    return error instanceof WikiScrapeError && (error.code === 'network' || error.code === 'api');
+export function sleepAbortable(ms, signal) {
+    if (signal?.aborted) {
+        return Promise.reject(new WikiScrapeError('aborted', 'Wiki scrape cancelled'));
+    }
+    if (!ms || ms <= 0) {
+        return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(new WikiScrapeError('aborted', 'Wiki scrape cancelled'));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener?.('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+    });
 }
 
 /**
- * Instantiates a regular expression from a string.
- * Faithful port of the plugin's regexFromString (including the quirk that
- * a pattern with invalid flags falls back to RegExp(fullInput, 'i')).
- * @copyright Originally from: https://github.com/IonicaBizau/regex-parser.js/blob/master/lib/index.js
+ * Parses an HTTP Retry-After header (delay-seconds or HTTP-date) into ms.
+ * Returns null when absent or unparseable.
+ *
+ * @param {string|null|undefined} value
+ * @returns {number|null}
+ */
+export function parseRetryAfterMs(value) {
+    if (value == null) return null;
+    const trimmed = String(value).trim();
+    if (!trimmed) return null;
+    if (/^\d+$/.test(trimmed)) {
+        return Number.parseInt(trimmed, 10) * 1000;
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate)) {
+        return Math.max(0, parsedDate - Date.now());
+    }
+    return null;
+}
+
+/**
+ * Shared canonical formatter that combines scraped wiki pages into the single
+ * markdown string consumed by prepareWikiContent and Auto-Reformat.
+ *
+ * @param {Array<{title: string, content: string}>} pages
+ * @returns {string}
+ */
+export function formatWikiPages(pages) {
+    return (pages ?? [])
+        .map(page => `# ${String(page.title).trim()}\n\n${String(page.content).trim()}`)
+        .join('\n\n---\n\n');
+}
+
+/**
+ * Instantiates a stateless regular expression from a user string:
+ *  - `/pattern/flags` parses pattern + flags (strict JS flags; `g`/`y` stripped
+ *    so the RegExp can be safely reused across titles without lastIndex state)
+ *  - bare `pattern` compiles `new RegExp(pattern)`
+ * Returns undefined on empty input, invalid syntax, or invalid flags.
  *
  * @param {string} input - The input string
  * @returns {RegExp|undefined} The regular expression, or undefined if unparseable
  */
 export function regexFromString(input) {
+    if (typeof input !== 'string') {
+        return;
+    }
+    const trimmed = input.trim();
+    if (!trimmed) {
+        return;
+    }
     try {
-        const match = input?.match(/(\/?)(.+)\1([a-z]*)/i);
-
-        if (!match) {
-            return;
+        const slashMatch = trimmed.match(/^\/(.+)\/([a-z]*)$/i);
+        if (slashMatch) {
+            const [, pattern, rawFlags] = slashMatch;
+            if (rawFlags && !/^(?!.*?(.).*?\1)[dgimsuvy]+$/.test(rawFlags)) {
+                return;
+            }
+            const flags = rawFlags.replace(/[gy]/g, '');
+            return new RegExp(pattern, flags);
         }
-
-        // Invalid flags
-        if (match[3] && !/^(?!.*?(.).*?\1)[gmixXsuUAJ]+$/.test(match[3])) {
-            const defaultFlags = 'i';
-            return RegExp(input, defaultFlags);
-        }
-
-        return new RegExp(match[2], match[3]);
+        return new RegExp(trimmed);
     } catch {
         return;
     }
 }
 
 /**
- * Extracts the Fandom wiki id (subdomain) from a URL, passing bare ids through.
- * Faithful port of the plugin's getFandomId.
- *
- * @param {string} fandom - Fandom URL or bare wiki id
- * @returns {string} The wiki id
+ * Strips the namespace prefix from a category title ("Category:Foo" → "Foo",
+ * including localized prefixes like "Kategorie:Foo").
  */
-export function getFandomId(fandom) {
+function categoryName(title) {
+    const idx = String(title ?? '').indexOf(':');
+    return idx >= 0 ? String(title).slice(idx + 1) : String(title ?? '');
+}
+
+/**
+ * Maps any thrown error to a WikiScrapeError with the right code.
+ */
+function toWikiScrapeError(error) {
+    if (error instanceof WikiScrapeError) {
+        return error;
+    }
+    if (error?.name === 'AbortError') {
+        return new WikiScrapeError('aborted', 'Wiki scrape cancelled');
+    }
+    if (error instanceof ApiHttpError || error instanceof SyntaxError) {
+        return new WikiScrapeError('api', `The wiki API returned an unusable response: ${error.message}`, { cause: error });
+    }
+    return new WikiScrapeError('network', error?.message || 'Network error while scraping wiki', { cause: error });
+}
+
+// ---------------------------------------------------------------------------
+// Source detection & endpoint probing
+// ---------------------------------------------------------------------------
+
+const E621_PAGE_LIMIT = 320; // API max per request
+const E621_ALLOWED_HOSTS = new Set(['e621.net', 'e926.net']);
+const E621_MAX_ID_SENTINEL = 2147483647;
+
+/** e621 wiki-page category ids → display names (tag-category taxonomy). */
+export const E621_CATEGORY_NAMES = {
+    0: 'general',
+    1: 'artist',
+    3: 'copyright',
+    4: 'character',
+    5: 'species',
+    6: 'invalid',
+    7: 'meta',
+    8: 'lore',
+};
+
+function extractMediaWikiArticleTitle(url) {
+    const pathname = url.pathname || '';
+    const idx = pathname.indexOf('/wiki/');
+    if (idx < 0) return null;
+    const raw = pathname.slice(idx + '/wiki/'.length).replace(/\/+$/, '');
+    if (!raw) return null;
+    let decoded;
     try {
-        fandom = fandom.trim();
-        const url = new URL(fandom);
-        const hostname = url.hostname;
-        const parts = hostname.split('.');
-        const fandomId = parts[0];
-
-        if (!fandomId) {
-            return fandom;
-        }
-
-        return fandomId;
+        decoded = decodeURIComponent(raw).replace(/_/g, ' ').trim();
     } catch {
-        return fandom;
+        decoded = raw.replace(/_/g, ' ').trim();
     }
+    if (!decoded || /^Special:/i.test(decoded)) {
+        return null;
+    }
+    return decoded;
 }
 
-// Placeholder for section headings while the vendored converter runs: it
-// deletes "==" markers and turns a leading "#" into a list dash, so markdown
-// headings are restored only after it has finished.
-const HEADING_PLACEHOLDER = 'VFWIKIHEADING';
-
-// Infobox fields that hold layout or media rather than facts.
-const INFOBOX_SKIP_KEYS = /^(?:image\d*|imagecaption|image_caption|caption\d*|imagesize|image_size|imagewidth|alt|width|size|style|bodystyle|class|title_style|header_style|label_style|data_style|above_style)$/i;
-// Templates that are navigation, citations or decoration, never infoboxes.
-const NON_INFOBOX_TEMPLATES = /nav|cite|citation|ref|sidebar|succession|footer|header|stub|quote|music|gallery|tabber|tabview/i;
-
-/**
- * Returns the end index (exclusive) of the balanced construct opening at
- * `start`, or -1 when it is unbalanced.
- * @param {string} s
- * @param {number} start
- * @param {string} open
- * @param {string} close
- * @returns {number}
- */
-function _balancedEnd(s, start, open, close) {
-    let depth = 0;
-    for (let i = start; i < s.length; i++) {
-        if (s.startsWith(open, i)) { depth++; i += open.length - 1; } else if (s.startsWith(close, i)) {
-            depth--;
-            i += close.length - 1;
-            if (depth === 0) return i + 1;
+function extractE621ArticleTitle(url) {
+    const queryTitle = url.searchParams.get('title') || url.searchParams.get('search[title]');
+    if (queryTitle && queryTitle.trim()) {
+        return queryTitle.trim();
+    }
+    const match = (url.pathname || '').match(/^\/wiki_pages\/([^/]+)$/i);
+    if (match) {
+        const seg = match[1];
+        if (seg.toLowerCase() !== 'show_or_new' && !/^\d+$/.test(seg)) {
+            try {
+                return decodeURIComponent(seg).trim();
+            } catch {
+                return seg.trim();
+            }
         }
     }
-    return -1;
+    return null;
 }
 
-/** Splits on `sep` at nesting depth 0 of [[...]] and {{...}}. */
-function _splitTopLevel(s, sep) {
-    const parts = [];
-    let depth = 0;
-    let last = 0;
-    for (let i = 0; i < s.length; i++) {
-        const two = s.slice(i, i + 2);
-        if (two === '[[' || two === '{{') { depth++; i++; } else if (two === ']]' || two === '}}') { depth--; i++; } else if (depth === 0 && s.startsWith(sep, i)) {
-            parts.push(s.slice(last, i));
-            last = i + sep.length;
-            i += sep.length - 1;
-        }
-    }
-    parts.push(s.slice(last));
-    return parts;
-}
-
-/**
- * Rewrites a line-start template with at least three named, non-empty
- * parameters (an infobox) as "Key: value" lines, which the converter would
- * otherwise delete along with all the facts they hold.
- * @param {string} body - Template text without the outer braces
- * @returns {string|null} Replacement text, or null to leave the template alone
- */
-function _infoboxToLines(body) {
-    const [name, ...params] = _splitTopLevel(body, '|');
-    if (!name.trim() || NON_INFOBOX_TEMPLATES.test(name)) return null;
-    const lines = [];
-    for (const param of params) {
-        const eq = param.indexOf('=');
-        if (eq <= 0) continue;
-        const key = param.slice(0, eq).trim();
-        // Nested templates are dropped (the converter would drop them anyway,
-        // along with the line break after them); list items and <br> line
-        // breaks inside a value become "; " separators.
-        let raw = param.slice(eq + 1);
-        for (let prev = ''; prev !== raw;) {
-            prev = raw;
-            raw = raw.replace(/\{\{[^{}]*\}\}/g, '');
-        }
-        const value = raw
-            .replace(/<br\s*\/?>/gi, '\n')
-            .split('\n')
-            .map(item => item.replace(/^\s*[*#:;]+\s*/, '').replace(/\s+/g, ' ').trim())
-            .filter(Boolean)
-            .join('; ');
-        if (!key || !value || INFOBOX_SKIP_KEYS.test(key)) continue;
-        const label = key.replace(/_/g, ' ');
-        lines.push(`${label.charAt(0).toUpperCase()}${label.slice(1)}: ${value}`);
-    }
-    return lines.length >= 3 ? `\n${lines.join('\n')}\n` : null;
-}
-
-/** Content of a table cell, without a leading `attr="…" |` block. */
-function _tableCell(cell) {
-    const m = cell.match(/^\s*(?:[\w-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s|]+)\s*)+\|(?!\|)([\s\S]*)$/);
-    return (m ? m[1] : cell).trim();
-}
-
-/**
- * Rewrites a {| … |} wikitable as one line per row ("Header: cell; …" when
- * the header row lines up, otherwise "cell | cell"), which the converter
- * would otherwise delete.
- * @param {string} table
- * @returns {string}
- */
-function _tableToLines(table) {
-    const headers = [];
-    const rows = [];
-    let current = null;
-    let caption = '';
-    for (const rawLine of table.split('\n').slice(1)) {
-        const line = rawLine.trim();
-        if (line.startsWith('|}')) break;
-        if (line.startsWith('|+')) {
-            caption = _tableCell(line.slice(2));
-        } else if (line.startsWith('|-')) {
-            if (current?.length) rows.push(current);
-            current = [];
-        } else if (line.startsWith('!')) {
-            const cells = line.slice(1).split('!!').map(_tableCell);
-            if (rows.length === 0 && !current?.length) headers.push(...cells);
-            else (current ??= []).push(...cells);
-        } else if (line.startsWith('|')) {
-            (current ??= []).push(..._splitTopLevel(line.slice(1), '||').map(_tableCell));
-        } else if (line && current?.length) {
-            current[current.length - 1] += ' ' + line;
-        }
-    }
-    if (current?.length) rows.push(current);
-
-    const lines = rows
-        .map(r => r.filter(Boolean).length === 0 ? '' : (headers.length === r.length
-            ? r.map((c, i) => (headers[i] ? `${headers[i]}: ${c}` : c)).filter(Boolean).join('; ')
-            : r.join(' | ')))
-        .filter(Boolean);
-    return `\n${caption ? `${caption}\n` : ''}${lines.join('\n')}\n`;
-}
-
-/**
- * Converts structure the vendored converter would destroy into text it
- * keeps: tables and infoboxes become lines, headings become placeholders.
- * @param {string} wiki
- * @returns {string}
- */
-function _preserveWikiStructure(wiki) {
-    // Footnote references are citations, not content; the converter leaves
-    // fragments of them behind.
-    let s = String(wiki || '')
-        .replace(/<ref\b[^>]*\/>/gi, '')
-        .replace(/<ref\b[^>]*>[\s\S]*?<\/ref>/gi, '');
-
-    for (let i = s.indexOf('{|'); i !== -1; i = s.indexOf('{|', i + 1)) {
-        const end = _balancedEnd(s, i, '{|', '|}');
-        if (end === -1) break;
-        const replacement = _tableToLines(s.slice(i, end));
-        s = s.slice(0, i) + replacement + s.slice(end);
-    }
-
-    for (let i = s.indexOf('{{'); i !== -1; i = s.indexOf('{{', i + 1)) {
-        if (i > 0 && s[i - 1] !== '\n') continue;
-        const end = _balancedEnd(s, i, '{{', '}}');
-        if (end === -1) break;
-        const replacement = _infoboxToLines(s.slice(i + 2, end - 2));
-        if (replacement !== null) s = s.slice(0, i) + replacement + s.slice(end);
-    }
-
-    return s.replace(/^(={2,6})\s*(.+?)\s*\1\s*$/gm, (_, eq, title) => `${HEADING_PLACEHOLDER}${eq.length} ${title}`);
-}
-
-/**
- * Converts a wikitext page body to plain text: the plugin's wikiToText
- * pipeline, plus section headings (as markdown), infobox fields and table
- * rows, which that pipeline deleted. Headings let chunking and Auto-Reformat
- * split pages by section; infoboxes are usually a page's densest facts.
- *
- * @param {string} wiki - Raw wikitext
- * @returns {string} Plain text
- */
-export function wikiToText(wiki) {
-    const parser = new wikitext2plaintext();
-    let rawContent = parser.parse(_preserveWikiStructure(wiki));
-    rawContent = rawContent.replace(
-        new RegExp(`^\\s*${HEADING_PLACEHOLDER}(\\d) ?(.*)$`, 'gm'),
-        (_, level, title) => `\n${'#'.repeat(Number(level))} ${title.trim()}`,
-    );
-
-    // Remove extra spaces between brackets
-    rawContent = rawContent.replace(/\(\s+/g, '(');
-    // Remove empty brackets, non-breaking spaces and spaces before commas
-    rawContent = rawContent.replace('()', '').replace('\u00a0', ' ').replace(' , ', ', ');
-    // Decode HTML entities (second pass — parse() already decoded once)
-    rawContent = StringUtils.decodeHtmlEntities(rawContent);
-
-    // Remove lines starting with 'Category:'
-    rawContent = rawContent.split('\n').filter(line => !line.startsWith('Category:')).join('\n');
-    // Remove HTML tags (leave only text)
-    rawContent = rawContent.replace(/<[^>]*>/g, '');
-
-    // The converter emits CRLF line endings
-    return rawContent.replace(/\r\n?/g, '\n');
-}
-
-/**
- * Builds candidate api.php URLs for a wiki, most specific first.
- *
- * @param {string} wikiType - 'fandom' or 'mediawiki'
- * @param {string} input - Wiki URL, base URL, or (for fandom) bare wiki id
- * @returns {string[]} Candidate API endpoint URLs
- */
-export function buildApiCandidates(wikiType, input) {
-    const trimmed = String(input ?? '').trim();
-    if (!trimmed) {
-        throw new WikiScrapeError('api', 'No wiki URL or ID provided');
-    }
-
-    if (wikiType === 'fandom') {
-        let id = getFandomId(trimmed);
-        if (id.includes('.')) {
-            // Schemeless URL like "fallout.fandom.com" — retry with a scheme
-            id = getFandomId(`https://${id}`);
-        }
-        return [`https://${id}.fandom.com/api.php`];
-    }
-
-    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    let url;
-    try {
-        url = new URL(withScheme);
-    } catch {
-        throw new WikiScrapeError('api', `Invalid wiki URL: ${input}`);
-    }
-
+function buildMediaWikiCandidatesFromUrl(url) {
     const candidates = [];
     let path = url.pathname.replace(/\/+$/, '');
 
-    // User pasted the API endpoint itself
     if (path.endsWith('/api.php')) {
         candidates.push(url.origin + path);
         path = path.slice(0, -'/api.php'.length);
     }
 
-    // Strip a trailing article path ("/wiki/Some_Page") to find the script path
     const wikiIdx = path.indexOf('/wiki/');
     if (wikiIdx >= 0) {
         path = path.slice(0, wikiIdx);
     }
-    if (path === '/wiki') {
-        path = '';
+    if (path === '/wiki' || path.endsWith('/wiki')) {
+        path = path.slice(0, -'/wiki'.length);
+    }
+
+    if (path.endsWith('/index.php')) {
+        path = path.slice(0, -'/index.php'.length);
     }
 
     if (path && path !== '/') {
@@ -379,20 +277,95 @@ export function buildApiCandidates(wikiType, input) {
 }
 
 /**
- * GET a MediaWiki API URL and parse JSON, retrying on rate limits
- * (HTTP 429 / Retry-After / MediaWiki "ratelimited" error code).
+ * Auto-detects wiki type, candidate API endpoints, and optional suggested
+ * article title from a single user-pasted URL (no Wiki Type dropdown needed).
  *
- * @param {string} url - Full request URL
- * @param {object} [options]
- * @param {AbortSignal} [options.signal]
- * @returns {Promise<object>} Parsed JSON body
+ * @param {string} input
+ * @returns {{wikiType: 'fandom'|'mediawiki'|'e621', baseUrl: string, candidates: string[], suggestedTitle: string|null}}
  */
-async function fetchApiJson(url, { signal } = {}) {
+export function detectWikiSource(input) {
+    const trimmed = String(input ?? '').trim();
+    if (!trimmed) {
+        throw new WikiScrapeError('api', 'Please enter a wiki URL.');
+    }
+
+    if (!trimmed.includes('.') && !trimmed.includes('/') && !trimmed.includes(':')) {
+        const suggestion = `https://${trimmed.toLowerCase()}.fandom.com`;
+        throw new WikiScrapeError(
+            'api',
+            `Please enter a full wiki URL (for example, ${suggestion}).`,
+            { suggestion },
+        );
+    }
+
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    let url;
+    try {
+        url = new URL(withScheme);
+    } catch {
+        throw new WikiScrapeError('api', `Invalid wiki URL: ${input}`);
+    }
+
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    if (E621_ALLOWED_HOSTS.has(host)) {
+        const baseUrl = `https://${host}`;
+        return {
+            wikiType: 'e621',
+            baseUrl,
+            candidates: [baseUrl],
+            suggestedTitle: extractE621ArticleTitle(url),
+        };
+    }
+
+    const isFandom = host.endsWith('.fandom.com') || host.endsWith('.wikia.com');
+    const candidates = buildMediaWikiCandidatesFromUrl(url);
+    return {
+        wikiType: isFandom ? 'fandom' : 'mediawiki',
+        baseUrl: url.origin,
+        candidates,
+        suggestedTitle: extractMediaWikiArticleTitle(url),
+    };
+}
+
+/**
+ * GET a MediaWiki or e621 JSON API URL, retrying on rate limits (HTTP 429 /
+ * Retry-After / MediaWiki "ratelimited"), transient 5xx (502/503/504), and
+ * optionally transient network errors with exponential backoff and abortable sleep.
+ */
+async function fetchApiJson(url, { signal, retryNetwork = true, onRateLimit } = {}) {
+    let lastRateLimit = false;
+    let lastError = null;
+
     for (let attempt = 1; attempt <= RATE_LIMIT_MAX_ATTEMPTS; attempt++) {
-        const response = await fetch(url, { signal });
+        if (signal?.aborted) {
+            throw new WikiScrapeError('aborted', 'Wiki scrape cancelled');
+        }
+
+        let response;
+        try {
+            response = await fetch(url, { signal });
+        } catch (error) {
+            if (error?.name === 'AbortError' || signal?.aborted) {
+                throw new WikiScrapeError('aborted', 'Wiki scrape cancelled');
+            }
+            lastError = error;
+            lastRateLimit = false;
+            if (!retryNetwork || attempt === RATE_LIMIT_MAX_ATTEMPTS) {
+                throw error;
+            }
+            const delayMs = Math.min(
+                WIKI_SCRAPER_TIMINGS.rateLimitDefaultMs * (2 ** (attempt - 1)),
+                WIKI_SCRAPER_TIMINGS.rateLimitMaxDelayMs,
+            );
+            log.verbose(`[WikiScraper] Transient network error, retrying in ${delayMs}ms (attempt ${attempt}/${RATE_LIMIT_MAX_ATTEMPTS})`);
+            await sleepAbortable(delayMs, signal);
+            continue;
+        }
 
         let rateLimited = response.status === 429;
-        if (!rateLimited) {
+        const transientServerError = response.status === 502 || response.status === 503 || response.status === 504;
+
+        if (!rateLimited && !transientServerError) {
             if (!response.ok) {
                 throw new ApiHttpError(response.status, url);
             }
@@ -403,33 +376,41 @@ async function fetchApiJson(url, { signal } = {}) {
             rateLimited = true;
         }
 
+        if (rateLimited) {
+            lastRateLimit = true;
+            onRateLimit?.();
+        } else {
+            lastRateLimit = false;
+            lastError = new ApiHttpError(response.status, url);
+        }
+
         if (attempt === RATE_LIMIT_MAX_ATTEMPTS) {
             break;
         }
 
-        const retryAfter = Number.parseInt(response.headers?.get?.('Retry-After') ?? '', 10);
-        const delayMs = Number.isFinite(retryAfter) && retryAfter >= 0
-            ? retryAfter * 1000
-            : WIKI_SCRAPER_TIMINGS.rateLimitDefaultMs;
-        log.verbose(`[WikiScraper] Rate limited, retrying in ${delayMs}ms (attempt ${attempt}/${RATE_LIMIT_MAX_ATTEMPTS})`);
-        await AsyncUtils.sleep(Math.min(delayMs, WIKI_SCRAPER_TIMINGS.rateLimitMaxDelayMs));
+        const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('Retry-After'));
+        const baseBackoff = WIKI_SCRAPER_TIMINGS.rateLimitDefaultMs * (2 ** (attempt - 1));
+        const delayMs = retryAfterMs !== null ? retryAfterMs : baseBackoff;
+        log.verbose(`[WikiScraper] ${rateLimited ? 'Rate limited' : `HTTP ${response.status}`}, retrying in ${delayMs}ms (attempt ${attempt}/${RATE_LIMIT_MAX_ATTEMPTS})`);
+        await sleepAbortable(Math.min(delayMs, WIKI_SCRAPER_TIMINGS.rateLimitMaxDelayMs), signal);
     }
 
-    throw new WikiScrapeError('rate-limited', 'The wiki is rate-limiting requests — try again in a few minutes.');
+    if (lastRateLimit) {
+        throw new WikiScrapeError('rate-limited', 'The wiki is rate-limiting requests — try again in a few minutes.');
+    }
+    throw lastError ?? new ApiHttpError(503, url);
 }
 
 /**
- * Finds the working api.php endpoint for a wiki by probing candidates
- * with a siteinfo query.
+ * Probes candidate `api.php` URLs with a single `siteinfo` call (general +
+ * statistics + namespaces) and returns the confirmed endpoint plus metadata.
  *
- * @param {string} wikiType - 'fandom' or 'mediawiki'
- * @param {string} input - Wiki URL or id as entered by the user
+ * @param {string[]} candidates - Candidate api.php URLs
  * @param {object} [options]
  * @param {AbortSignal} [options.signal]
- * @returns {Promise<string>} The confirmed api.php URL
+ * @returns {Promise<{apiUrl: string, siteName: string, articleCount: number, contentNamespaces: number[]}>}
  */
-export async function discoverApiEndpoint(wikiType, input, { signal } = {}) {
-    const candidates = buildApiCandidates(wikiType, input);
+export async function probeMediaWiki(candidates, { signal } = {}) {
     let sawApiInvalid = false;
     let lastError = null;
 
@@ -437,19 +418,45 @@ export async function discoverApiEndpoint(wikiType, input, { signal } = {}) {
         if (signal?.aborted) {
             throw new WikiScrapeError('aborted', 'Wiki scrape cancelled');
         }
+        const perCandidateController = new AbortController();
+        const onParentAbort = () => perCandidateController.abort();
+        signal?.addEventListener?.('abort', onParentAbort, { once: true });
+        let timedOut = false;
+        const timeoutId = setTimeout(() => {
+            timedOut = true;
+            perCandidateController.abort();
+        }, WIKI_SCRAPER_TIMINGS.discoverTimeoutMs);
+
         try {
-            const data = await AsyncUtils.timeout(
-                fetchApiJson(`${apiUrl}?action=query&meta=siteinfo&format=json&origin=*`, { signal }),
-                WIKI_SCRAPER_TIMINGS.discoverTimeoutMs,
-                'Wiki API discovery timed out',
+            const data = await fetchApiJson(
+                `${apiUrl}?action=query&meta=siteinfo&siprop=general|statistics|namespaces&format=json&origin=*`,
+                { signal: perCandidateController.signal, retryNetwork: false },
             );
             if (data?.query?.general) {
-                return apiUrl;
+                const general = data.query.general;
+                const stats = data.query.statistics ?? {};
+                const nsList = Object.values(data.query.namespaces ?? {})
+                    .filter(ns => ns && typeof ns.id === 'number' && ns.id >= 0 && 'content' in ns)
+                    .map(ns => ns.id);
+                const contentNamespaces = nsList.length > 0
+                    ? [...new Set([0, ...nsList])].sort((a, b) => a - b)
+                    : [0];
+                return {
+                    apiUrl,
+                    siteName: general.sitename || new URL(apiUrl).hostname,
+                    articleCount: Number(stats.articles ?? stats.pages ?? 0) || 0,
+                    contentNamespaces,
+                };
             }
             sawApiInvalid = true;
         } catch (error) {
-            if (error?.name === 'AbortError') {
+            if (signal?.aborted) {
                 throw new WikiScrapeError('aborted', 'Wiki scrape cancelled');
+            }
+            if (timedOut) {
+                lastError = new Error('Wiki API discovery timed out');
+                log.verbose(`[WikiScraper] Endpoint candidate timed out: ${apiUrl}`);
+                continue;
             }
             if (error instanceof WikiScrapeError && error.code === 'rate-limited') {
                 throw error;
@@ -459,225 +466,499 @@ export async function discoverApiEndpoint(wikiType, input, { signal } = {}) {
             }
             lastError = error;
             log.verbose(`[WikiScraper] Endpoint candidate failed: ${apiUrl} (${error.message})`);
+        } finally {
+            clearTimeout(timeoutId);
+            signal?.removeEventListener?.('abort', onParentAbort);
         }
     }
 
     throw new WikiScrapeError(
         sawApiInvalid ? 'api' : 'network',
         sawApiInvalid
-            ? 'The site is reachable but does not expose a MediaWiki API the browser can use.'
-            : `Could not reach the wiki from the browser (network or CORS blocked): ${lastError?.message ?? 'fetch failed'}`,
+            ? 'This site does not appear to expose a MediaWiki API. If it uses a custom path, paste its api.php URL.'
+            : `Could not reach this wiki from your browser (network error or cross-site requests blocked): ${lastError?.message ?? 'fetch failed'}`,
         { cause: lastError ?? undefined },
     );
 }
 
+// ---------------------------------------------------------------------------
+// MediaWiki / Fandom rendered content fetcher (action=parse)
+// ---------------------------------------------------------------------------
+
 /**
- * Enumerates all main-namespace, non-redirect page titles, applying the
- * user's title filter with the plugin's exact matching semantics.
+ * Fetches rendered HTML for the given titles via MediaWiki `action=parse`
+ * (expanding templates, Lua modules, infoboxes, tables, and tabbers), converts
+ * each page to clean markdown via `htmlToMarkdown`, and emits small batches
+ * through `onBatch` for crash-safe persistence.
  *
- * @param {string} apiUrl - Confirmed api.php URL
- * @param {object} options
- * @param {string} [options.filter] - Regex string tested against titles
- * @param {Function} [options.onProgress]
- * @param {AbortSignal} [options.signal]
- * @returns {Promise<string[]>} Page titles
- */
-async function enumerateTitles(apiUrl, { filter, onProgress, signal } = {}) {
-    const regex = filter ? regexFromString(String(filter)) : undefined;
-    const titles = [];
-    let apcontinue;
-
-    do {
-        const params = new URLSearchParams({
-            action: 'query',
-            list: 'allpages',
-            aplimit: '500',
-            apnamespace: '0',
-            apfilterredir: 'nonredirects',
-            format: 'json',
-            origin: '*',
-        });
-        if (apcontinue) {
-            params.set('apcontinue', apcontinue);
-        }
-
-        const data = await fetchApiJson(`${apiUrl}?${params}`, { signal });
-
-        for (const page of data?.query?.allpages ?? []) {
-            if (!page?.title) {
-                continue;
-            }
-            // Parity with the plugin: regex cloned per test, matched against
-            // the title plus a trailing newline (plugin src/index.ts:78-80)
-            if (regex && !new RegExp(regex).test(page.title + '\n')) {
-                continue;
-            }
-            titles.push(page.title);
-        }
-
-        onProgress?.({ phase: 'titles', done: titles.length, total: null });
-
-        apcontinue = data?.continue?.apcontinue;
-        if (apcontinue && WIKI_SCRAPER_TIMINGS.enumDelayMs > 0) {
-            await AsyncUtils.sleep(WIKI_SCRAPER_TIMINGS.enumDelayMs);
-        }
-    } while (apcontinue);
-
-    return titles;
-}
-
-/**
- * Fetches raw wikitext for the given titles in batches of 50.
+ * Uses a bounded concurrency pool (default 3) that automatically throttles
+ * down to 1 on any HTTP 429 / MediaWiki `ratelimited` signal.
  *
  * @param {string} apiUrl - Confirmed api.php URL
  * @param {string[]} titles - Page titles to fetch
- * @param {object} options
- * @param {Function} [options.onProgress]
- * @param {AbortSignal} [options.signal]
- * @returns {Promise<Array<{title: string, content: string}>>} Pages with raw wikitext content
- */
-async function fetchContents(apiUrl, titles, { onProgress, signal } = {}) {
-    async function fetchBatch(batch) {
-        const params = new URLSearchParams({
-            action: 'query',
-            prop: 'revisions',
-            rvprop: 'content',
-            rvslots: 'main',
-            format: 'json',
-            origin: '*',
-            titles: batch.join('|'),
-        });
-        const url = `${apiUrl}?${params}`;
-
-        // Very long titles can push the URL past CDN limits — split the batch
-        if (url.length > MAX_URL_LENGTH && batch.length > 1) {
-            const mid = Math.ceil(batch.length / 2);
-            return [
-                ...await fetchBatch(batch.slice(0, mid)),
-                ...await fetchBatch(batch.slice(mid)),
-            ];
-        }
-
-        const data = await fetchApiJson(url, { signal });
-
-        const normalized = new Map((data?.query?.normalized ?? []).map(n => [n.from, n.to]));
-        const byTitle = new Map();
-        for (const page of Object.values(data?.query?.pages ?? {})) {
-            if (!page || 'missing' in page || 'invalid' in page) {
-                continue;
-            }
-            const slot = page.revisions?.[0]?.slots?.main;
-            const wikitext = slot?.['*'] ?? slot?.content;
-            if (typeof wikitext === 'string') {
-                byTitle.set(page.title, wikitext);
-            }
-        }
-
-        // Preserve enumeration order
-        const pages = [];
-        for (const title of batch) {
-            const resolved = normalized.get(title) ?? title;
-            const wikitext = byTitle.get(resolved);
-            if (wikitext !== undefined) {
-                pages.push({ title: resolved, content: wikitext });
-            }
-        }
-        return pages;
-    }
-
-    return AsyncUtils.batch(titles, fetchBatch, {
-        batchSize: BATCH_SIZE,
-        delay: WIKI_SCRAPER_TIMINGS.batchDelayMs,
-        onProgress: (done, total) => onProgress?.({ phase: 'content', done, total }),
-    });
-}
-
-// ---------------------------------------------------------------------------
-// Wiki Library primitives — incremental, resumable, stop-and-keep-able
-//
-// The legacy scrapeWiki/scrapeE621 path is atomic: results exist only in
-// local arrays until the whole run succeeds. These primitives instead emit
-// every batch through an awaited onBatch callback (so the caller can persist
-// before the next request fires) and honor two distinct stop semantics:
-//   - signal (AbortSignal): hard cancel, throws WikiScrapeError('aborted')
-//   - stopToken ({stopped}):  graceful Stop & Keep, returns normally with
-//     everything emitted so far plus a resume checkpoint
-// ---------------------------------------------------------------------------
-
-/**
- * Strips the namespace prefix from a category title ("Category:Foo" → "Foo",
- * including localized prefixes like "Kategorie:Foo").
- */
-function categoryName(title) {
-    const idx = String(title ?? '').indexOf(':');
-    return idx >= 0 ? String(title).slice(idx + 1) : String(title ?? '');
-}
-
-/**
- * Enumerates all main-namespace pages WITH metadata (categories, size,
- * last-touched, canonical URL) in one pass, using generator=allpages combined
- * with prop=categories|info. Metadata costs no extra requests beyond category
- * continuation on category-heavy windows.
- *
- * Continuation protocol: the ENTIRE `continue` object from each response is
- * echoed back as parameters — the MediaWiki-sanctioned way to interleave
- * clcontinue (more categories for the current 500-page window) with
- * gapcontinue (the next window). A window is flushed through onBatch only
- * once its categories are complete (the response's continue has no
- * clcontinue), so no page is emitted twice within a run.
- *
- * @param {string} apiUrl - Confirmed api.php URL
  * @param {object} [options]
- * @param {object} [options.resumeContinue] - `continue` blob from a previous
- *        run's checkpoint; enumeration resumes from that window
- * @param {string} [options.filter] - Regex string tested against titles
- *        (same title+'\n' semantics as enumerateTitles)
- * @param {Function} [options.onBatch] - async (records, checkpoint) —
- *        awaited before the next request. checkpoint is
- *        {continue: object|null, complete: boolean}: `continue` resumes
- *        enumeration AFTER this batch (null = from the beginning), `complete`
- *        is true only when the whole wiki has been enumerated
- * @param {Function} [options.onProgress] - Called with {phase:'titles', done}
+ * @param {number} [options.concurrency] - Initial concurrent request limit
+ * @param {Function} [options.onBatch] - async (pages) awaited per batch
+ * @param {Function} [options.onProgress] - Called with {phase:'content', done, total}
  * @param {AbortSignal} [options.signal] - Hard cancel
  * @param {{stopped: boolean}} [options.stopToken] - Graceful Stop & Keep
- * @returns {Promise<{count: number, continue: object|null, stopped: boolean}>}
+ * @returns {Promise<{pages: Array<object>, stopped: boolean, remainingTitles: string[]}>}
  */
-export async function enumeratePagesWithMetadata(apiUrl, { resumeContinue, filter, onBatch, onProgress, signal, stopToken } = {}) {
-    const regex = filter ? regexFromString(String(filter)) : undefined;
-    let continueBlob = resumeContinue ?? null;
-    // Checkpoint that restarts the CURRENT window — used when stopping while
-    // its categories are still streaming in (the window is re-enumerated on
-    // resume; putPages read-merge makes that harmless).
-    let windowStartContinue = continueBlob;
-    let window = new Map();
-    let count = 0;
+export async function fetchParsedPages(apiUrl, titles, { concurrency, onBatch, onProgress, signal, stopToken } = {}) {
+    const list = Array.isArray(titles) ? titles : [];
+    const total = list.length;
+    if (total === 0) {
+        return { pages: [], stopped: false, remainingTitles: [] };
+    }
 
-    const flush = async (records, checkpoint) => {
-        count += records.length;
-        if (records.length > 0 || checkpoint.complete) {
-            await onBatch?.(records, checkpoint);
+    let effectiveConcurrency = Math.max(1, Number(concurrency) || WIKI_SCRAPER_TIMINGS.parseConcurrency || 3);
+    const onRateLimit = () => {
+        if (effectiveConcurrency > 1) {
+            effectiveConcurrency = 1;
+            log.verbose('[WikiScraper] Throttling action=parse concurrency to 1 after rate limit');
         }
-        onProgress?.({ phase: 'titles', done: count, total: null });
     };
 
-    for (;;) {
+    const parseOne = async (requestedTitle) => {
+        const params = new URLSearchParams({
+            action: 'parse',
+            page: requestedTitle,
+            prop: 'text|categories|displaytitle',
+            redirects: '1',
+            disablelimitreport: '1',
+            disableeditsection: '1',
+            disabletoc: '1',
+            format: 'json',
+            origin: '*',
+        });
+
+        const data = await fetchApiJson(`${apiUrl}?${params}`, { signal, onRateLimit });
+        if (data?.error) {
+            const code = String(data.error.code ?? '').toLowerCase();
+            if (PARSE_MISSING_ERROR_CODES.has(code)) {
+                return {
+                    title: requestedTitle,
+                    requestedTitle,
+                    resolvedTitle: requestedTitle,
+                    plaintext: '',
+                    categories: [],
+                    converterVersion: 2,
+                    fetchStatus: 'missing',
+                };
+            }
+            throw new WikiScrapeError('api', `MediaWiki parse error for "${requestedTitle}": ${data.error.info ?? data.error.code}`);
+        }
+
+        const parsed = data?.parse;
+        if (!parsed) {
+            return {
+                title: requestedTitle,
+                requestedTitle,
+                resolvedTitle: requestedTitle,
+                plaintext: '',
+                categories: [],
+                converterVersion: 2,
+                fetchStatus: 'missing',
+            };
+        }
+
+        const rawHtml = typeof parsed.text === 'string'
+            ? parsed.text
+            : (typeof parsed.text?.['*'] === 'string' ? parsed.text['*'] : '');
+        const plaintext = htmlToMarkdown(rawHtml);
+
+        const categories = [];
+        for (const cat of parsed.categories ?? []) {
+            if (!cat) continue;
+            if ('hidden' in cat && cat.hidden !== false) continue;
+            const rawName = cat['*'] ?? cat.category ?? cat.title ?? '';
+            const normalized = categoryName(String(rawName).replace(/_/g, ' ')).trim();
+            if (normalized && !categories.includes(normalized)) {
+                categories.push(normalized);
+            }
+        }
+
+        const resolvedTitle = parsed.title || requestedTitle;
+        return {
+            title: requestedTitle,
+            requestedTitle,
+            resolvedTitle,
+            plaintext,
+            categories,
+            converterVersion: 2,
+            fetchStatus: plaintext ? 'ok' : 'empty',
+        };
+    };
+
+    const pages = [];
+    let completedCount = 0;
+
+    for (let offset = 0; offset < total; offset += PARSE_BATCH_FLUSH_SIZE) {
         if (signal?.aborted) {
             throw new WikiScrapeError('aborted', 'Wiki scrape cancelled');
         }
         if (stopToken?.stopped) {
-            await flush([...window.values()], { continue: windowStartContinue, complete: false });
-            return { count, continue: windowStartContinue, stopped: true };
+            return { pages, stopped: true, remainingTitles: list.slice(offset) };
+        }
+
+        const chunk = list.slice(offset, offset + PARSE_BATCH_FLUSH_SIZE);
+        const chunkResults = new Array(chunk.length);
+        const attempted = new Array(chunk.length).fill(false);
+        let nextIdx = 0;
+        let firstError = null;
+
+        const worker = async (workerSlot) => {
+            while (true) {
+                if (workerSlot >= effectiveConcurrency) return;
+                if (firstError || signal?.aborted || stopToken?.stopped) return;
+                const idx = nextIdx++;
+                if (idx >= chunk.length) return;
+                attempted[idx] = true;
+                try {
+                    chunkResults[idx] = await parseOne(chunk[idx]);
+                } catch (error) {
+                    if (!firstError) {
+                        firstError = error;
+                    }
+                    return;
+                }
+                if (WIKI_SCRAPER_TIMINGS.parseDelayMs > 0 && nextIdx < chunk.length && !stopToken?.stopped && !signal?.aborted) {
+                    try {
+                        await sleepAbortable(WIKI_SCRAPER_TIMINGS.parseDelayMs, signal);
+                    } catch (error) {
+                        if (!firstError) firstError = error;
+                        return;
+                    }
+                }
+            }
+        };
+
+        const workerCount = Math.min(effectiveConcurrency, chunk.length);
+        await Promise.all(Array.from({ length: workerCount }, (_, slot) => worker(slot)));
+
+        if (firstError) {
+            throw firstError;
+        }
+        if (signal?.aborted) {
+            throw new WikiScrapeError('aborted', 'Wiki scrape cancelled');
+        }
+
+        const batchPages = [];
+        const unattemptedInChunk = [];
+        for (let i = 0; i < chunk.length; i++) {
+            if (chunkResults[i]) {
+                batchPages.push(chunkResults[i]);
+            } else if (!attempted[i]) {
+                unattemptedInChunk.push(chunk[i]);
+            }
+        }
+
+        if (batchPages.length > 0) {
+            pages.push(...batchPages);
+            completedCount += batchPages.length;
+            await onBatch?.(batchPages);
+            onProgress?.({ phase: 'content', done: completedCount, total });
+        }
+
+        if (stopToken?.stopped) {
+            return {
+                pages,
+                stopped: true,
+                remainingTitles: [...unattemptedInChunk, ...list.slice(offset + chunk.length)],
+            };
+        }
+    }
+
+    return { pages, stopped: false, remainingTitles: [] };
+}
+
+// ---------------------------------------------------------------------------
+// MediaWiki live search, live categories, and fast title-only local indexing
+// ---------------------------------------------------------------------------
+
+const titleSearchDisabledApis = new Set();
+const e621WildcardModeByBase = new Map();
+
+/** Test helper to clear memoized API capability flags between tests. */
+export function _resetLiveSearchCachesForTests() {
+    titleSearchDisabledApis.clear();
+    e621WildcardModeByBase.clear();
+}
+
+function rankSearchHits(items, query) {
+    const qLower = String(query ?? '').trim().toLowerCase();
+    const score = (title) => {
+        const lower = String(title ?? '').toLowerCase();
+        if (lower === qLower) return 0;
+        if (lower.startsWith(qLower)) return 1;
+        if (lower.includes(qLower)) return 2;
+        return 3;
+    };
+    return items.sort((a, b) => {
+        const diff = score(a.title) - score(b.title);
+        if (diff !== 0) return diff;
+        return (a._order ?? 0) - (b._order ?? 0);
+    });
+}
+
+/**
+ * Live server-side title search for Fandom and MediaWiki wikis.
+ * Runs `generator=prefixsearch` + `generator=search` (`gsrwhat=title`) in
+ * parallel, merges and deduplicates results (exact → prefix → contains), and
+ * auto-falls back when a wiki disables title search (`search-title-disabled`).
+ */
+export async function searchMediaWikiLive(apiUrl, query, { contentNamespaces = [0], limit = 25, signal } = {}) {
+    const trimmed = String(query ?? '').trim();
+    if (!trimmed) {
+        return [];
+    }
+    const cappedLimit = Math.max(1, Math.min(50, Number(limit) || 25));
+    const nsParam = (Array.isArray(contentNamespaces) && contentNamespaces.length > 0 ? contentNamespaces : [0]).join('|');
+
+    const prefixParams = new URLSearchParams({
+        action: 'query',
+        generator: 'prefixsearch',
+        gpssearch: trimmed,
+        gpsnamespace: nsParam,
+        gpslimit: String(cappedLimit),
+        prop: 'info',
+        inprop: 'url',
+        format: 'json',
+        origin: '*',
+    });
+
+    const runPrefix = () => fetchApiJson(`${apiUrl}?${prefixParams}`, { signal });
+
+    const runTitleSearch = async () => {
+        if (titleSearchDisabledApis.has(apiUrl)) {
+            return null;
+        }
+        const searchParams = new URLSearchParams({
+            action: 'query',
+            generator: 'search',
+            gsrsearch: trimmed,
+            gsrwhat: 'title',
+            gsrnamespace: nsParam,
+            gsrlimit: String(cappedLimit),
+            prop: 'info',
+            inprop: 'url',
+            format: 'json',
+            origin: '*',
+        });
+        const data = await fetchApiJson(`${apiUrl}?${searchParams}`, { signal });
+        const errCode = String(data?.error?.code ?? '').toLowerCase();
+        if (errCode === 'search-title-disabled' || errCode === 'search-text-disabled') {
+            titleSearchDisabledApis.add(apiUrl);
+            return null;
+        }
+        if (data?.error) {
+            return null;
+        }
+        return data;
+    };
+
+    const [prefixSettled, searchSettled] = await Promise.allSettled([runPrefix(), runTitleSearch()]);
+
+    if (signal?.aborted) {
+        throw new WikiScrapeError('aborted', 'Wiki search cancelled');
+    }
+    if (prefixSettled.status === 'rejected' && prefixSettled.reason?.code === 'aborted') {
+        throw prefixSettled.reason;
+    }
+    if (searchSettled.status === 'rejected' && searchSettled.reason?.code === 'aborted') {
+        throw searchSettled.reason;
+    }
+    if (prefixSettled.status === 'rejected' && searchSettled.status === 'rejected') {
+        throw toWikiScrapeError(prefixSettled.reason);
+    }
+
+    const prefixData = prefixSettled.status === 'fulfilled' ? prefixSettled.value : null;
+    const searchData = searchSettled.status === 'fulfilled' ? searchSettled.value : null;
+
+    if (prefixData?.error && !searchData?.query) {
+        throw new WikiScrapeError('api', `MediaWiki search error: ${prefixData.error.info ?? prefixData.error.code}`);
+    }
+
+    const byTitle = new Map();
+    const collect = (data, baseOrder) => {
+        const pages = Object.values(data?.query?.pages ?? {})
+            .filter(p => p?.title && !('missing' in p) && !('invalid' in p))
+            .sort((a, b) => (a.index ?? 9999) - (b.index ?? 9999));
+        pages.forEach((p, idx) => {
+            if (!byTitle.has(p.title)) {
+                byTitle.set(p.title, {
+                    title: p.title,
+                    url: p.fullurl ?? '',
+                    sizeBytes: Number(p.length) || 0,
+                    touched: Date.parse(p.touched ?? '') || 0,
+                    categories: [],
+                    _order: baseOrder + idx,
+                });
+            }
+        });
+    };
+
+    collect(prefixData, 0);
+    collect(searchData, 1000);
+
+    return rankSearchHits([...byTitle.values()], trimmed)
+        .slice(0, cappedLimit)
+        .map(({ _order, ...record }) => record);
+}
+
+/**
+ * Lists non-empty, non-hidden categories on a MediaWiki/Fandom wiki, optionally
+ * filtered by prefix (`list=allcategories`).
+ */
+export async function listMediaWikiCategories(apiUrl, { prefix = '', limit = 50, signal } = {}) {
+    const cappedLimit = Math.max(1, Math.min(500, Number(limit) || 50));
+    const params = new URLSearchParams({
+        action: 'query',
+        list: 'allcategories',
+        acmin: '1',
+        acprop: 'size|hidden',
+        aclimit: String(cappedLimit),
+        format: 'json',
+        origin: '*',
+    });
+    const trimmed = String(prefix ?? '').trim();
+    if (trimmed) {
+        params.set('acprefix', trimmed);
+    }
+
+    const data = await fetchApiJson(`${apiUrl}?${params}`, { signal });
+    if (data?.error) {
+        throw new WikiScrapeError('api', `MediaWiki category list error: ${data.error.info ?? data.error.code}`);
+    }
+
+    const out = [];
+    for (const cat of data?.query?.allcategories ?? []) {
+        if (!cat) continue;
+        if ('hidden' in cat && cat.hidden !== false) continue;
+        const name = String(cat['*'] ?? cat.category ?? '').trim();
+        const pages = Number(cat.pages ?? cat.size ?? 0) || 0;
+        if (name && pages > 0) {
+            out.push({ name, pages });
+        }
+    }
+    return out;
+}
+
+/**
+ * Fetches article members of a single MediaWiki category (`generator=categorymembers`).
+ */
+export async function getCategoryMembers(apiUrl, category, { contentNamespaces = [0], maxPages = 500, signal, stopToken, onProgress } = {}) {
+    const cleanName = categoryName(String(category ?? '').trim()).trim();
+    if (!cleanName) {
+        return { pages: [], truncated: false, stopped: false };
+    }
+    const cmtitle = `Category:${cleanName}`;
+    const nsParam = (Array.isArray(contentNamespaces) && contentNamespaces.length > 0 ? contentNamespaces : [0]).join('|');
+    const cap = Math.max(1, Number(maxPages) || 500);
+
+    const byTitle = new Map();
+    let gcmcontinue = null;
+
+    for (;;) {
+        if (signal?.aborted) {
+            throw new WikiScrapeError('aborted', 'Category browse cancelled');
+        }
+        if (stopToken?.stopped) {
+            return { pages: [...byTitle.values()], truncated: false, stopped: true };
+        }
+
+        const remaining = cap - byTitle.size;
+        if (remaining <= 0) {
+            return { pages: [...byTitle.values()], truncated: Boolean(gcmcontinue), stopped: false };
         }
 
         const params = new URLSearchParams({
             action: 'query',
+            generator: 'categorymembers',
+            gcmtitle: cmtitle,
+            gcmtype: 'page',
+            gcmnamespace: nsParam,
+            gcmlimit: String(Math.min(500, remaining)),
+            prop: 'info',
+            inprop: 'url',
+            format: 'json',
+            origin: '*',
+        });
+        if (gcmcontinue) {
+            params.set('gcmcontinue', gcmcontinue);
+        }
+
+        const data = await fetchApiJson(`${apiUrl}?${params}`, { signal });
+        if (data?.error) {
+            throw new WikiScrapeError('api', `MediaWiki category error: ${data.error.info ?? data.error.code}`);
+        }
+
+        for (const page of Object.values(data?.query?.pages ?? {})) {
+            if (!page?.title || 'missing' in page || 'invalid' in page) continue;
+            if (!byTitle.has(page.title)) {
+                byTitle.set(page.title, {
+                    title: page.title,
+                    url: page.fullurl ?? '',
+                    sizeBytes: Number(page.length) || 0,
+                    touched: Date.parse(page.touched ?? '') || 0,
+                    categories: [cleanName],
+                });
+            }
+        }
+
+        onProgress?.({ phase: 'category', done: byTitle.size, total: null });
+
+        gcmcontinue = data?.continue?.gcmcontinue ?? null;
+        if (!gcmcontinue) {
+            return { pages: [...byTitle.values()], truncated: false, stopped: false };
+        }
+        if (byTitle.size >= cap) {
+            return { pages: [...byTitle.values()], truncated: true, stopped: false };
+        }
+        if (WIKI_SCRAPER_TIMINGS.enumDelayMs > 0) {
+            await sleepAbortable(WIKI_SCRAPER_TIMINGS.enumDelayMs, signal);
+        }
+    }
+}
+
+/**
+ * Fast title-only local enumeration (`generator=allpages` + `prop=info`, NO
+ * `prop=categories`), fetching 500 non-redirect titles per request across all
+ * content namespaces. Used by Advanced → "Index all titles locally".
+ */
+export async function enumerateMediaWikiTitles(apiUrl, { contentNamespaces = [0], resumeContinue, onBatch, onProgress, signal, stopToken } = {}) {
+    const namespaces = Array.isArray(contentNamespaces) && contentNamespaces.length > 0 ? contentNamespaces : [0];
+    let nsIndex = 0;
+    let continueBlob = null;
+
+    if (resumeContinue && typeof resumeContinue === 'object') {
+        if (typeof resumeContinue.nsIndex === 'number') {
+            nsIndex = Math.max(0, Math.min(namespaces.length - 1, resumeContinue.nsIndex));
+            continueBlob = resumeContinue.continue ?? null;
+        } else {
+            continueBlob = resumeContinue;
+        }
+    }
+
+    let count = 0;
+
+    while (nsIndex < namespaces.length) {
+        if (signal?.aborted) {
+            throw new WikiScrapeError('aborted', 'Wiki index cancelled');
+        }
+        if (stopToken?.stopped) {
+            const checkpoint = { nsIndex, continue: continueBlob };
+            return { count, continue: checkpoint, stopped: true };
+        }
+
+        const ns = namespaces[nsIndex];
+        const params = new URLSearchParams({
+            action: 'query',
             generator: 'allpages',
             gaplimit: '500',
-            gapnamespace: '0',
+            gapnamespace: String(ns),
             gapfilterredir: 'nonredirects',
-            prop: 'categories|info',
-            clshow: '!hidden',
-            cllimit: 'max',
+            prop: 'info',
             inprop: 'url',
             format: 'json',
             origin: '*',
@@ -690,180 +971,59 @@ export async function enumeratePagesWithMetadata(apiUrl, { resumeContinue, filte
         if (data?.error) {
             throw new WikiScrapeError('api', `MediaWiki API error: ${data.error.info ?? data.error.code}`);
         }
-        // Pre-1.26 wikis answer in rawcontinue format this code can't page
         if (data?.['query-continue']) {
-            throw new WikiScrapeError('api', 'This wiki\'s MediaWiki version is too old for metadata enumeration.');
+            throw new WikiScrapeError('api', 'This wiki\'s MediaWiki version is too old for title indexing.');
         }
 
+        const records = [];
         for (const page of Object.values(data?.query?.pages ?? {})) {
-            if (!page?.title || 'missing' in page) {
-                continue;
-            }
-            if (regex && !new RegExp(regex).test(page.title + '\n')) {
-                continue;
-            }
-            let record = window.get(page.pageid);
-            if (!record) {
-                record = {
-                    title: page.title,
-                    url: page.fullurl ?? '',
-                    categories: [],
-                    sizeBytes: page.length ?? 0,
-                    touched: Date.parse(page.touched ?? '') || 0,
-                };
-                window.set(page.pageid, record);
-            }
-            for (const cat of page.categories ?? []) {
-                const name = categoryName(cat.title);
-                if (name && !record.categories.includes(name)) {
-                    record.categories.push(name);
-                }
-            }
+            if (!page?.title || 'missing' in page || 'invalid' in page) continue;
+            records.push({
+                title: page.title,
+                url: page.fullurl ?? '',
+                categories: [],
+                sizeBytes: Number(page.length) || 0,
+                touched: Date.parse(page.touched ?? '') || 0,
+            });
         }
 
-        const next = data?.continue ?? null;
-        if (next?.clcontinue) {
-            // Categories for the current window are incomplete — keep merging
-            continueBlob = next;
+        const nextContinue = data?.continue ?? null;
+        let nextCheckpoint = null;
+        let complete = false;
+        if (nextContinue) {
+            continueBlob = nextContinue;
+            nextCheckpoint = { nsIndex, continue: nextContinue };
         } else {
-            // Window complete: flush, then advance to the next window
-            await flush([...window.values()], { continue: next, complete: next === null });
-            window = new Map();
-            continueBlob = next;
-            windowStartContinue = next;
-            if (!next) {
-                return { count, continue: null, stopped: false };
+            nsIndex += 1;
+            continueBlob = null;
+            if (nsIndex < namespaces.length) {
+                nextCheckpoint = { nsIndex, continue: null };
+            } else {
+                complete = true;
             }
         }
 
-        if (WIKI_SCRAPER_TIMINGS.enumDelayMs > 0) {
-            await AsyncUtils.sleep(WIKI_SCRAPER_TIMINGS.enumDelayMs);
+        count += records.length;
+        if (records.length > 0 || complete) {
+            await onBatch?.(records, { continue: nextCheckpoint, complete });
+        }
+        onProgress?.({ phase: 'titles', done: count, total: null });
+
+        if (!complete && WIKI_SCRAPER_TIMINGS.enumDelayMs > 0) {
+            await sleepAbortable(WIKI_SCRAPER_TIMINGS.enumDelayMs, signal);
         }
     }
-}
 
-/**
- * Fetches raw wikitext + converted plaintext for the given titles in batches
- * of 50, emitting each batch as it lands so the caller can persist it.
- *
- * @param {string} apiUrl - Confirmed api.php URL
- * @param {string[]} titles - Page titles to fetch
- * @param {object} [options]
- * @param {Function} [options.onBatch] - async (pages) — awaited per batch;
- *        pages are {title, content: wikitext, plaintext}
- * @param {Function} [options.onProgress] - Called with {phase:'content', done, total}
- * @param {AbortSignal} [options.signal] - Hard cancel
- * @param {{stopped: boolean}} [options.stopToken] - Graceful Stop & Keep
- * @returns {Promise<{pages: Array<{title: string, content: string, plaintext: string}>, stopped: boolean, remainingTitles: string[]}>}
- */
-export async function fetchPageContents(apiUrl, titles, { onBatch, onProgress, signal, stopToken } = {}) {
-    async function fetchBatch(batch) {
-        const params = new URLSearchParams({
-            action: 'query',
-            prop: 'revisions',
-            rvprop: 'content',
-            rvslots: 'main',
-            format: 'json',
-            origin: '*',
-            titles: batch.join('|'),
-        });
-        const url = `${apiUrl}?${params}`;
-
-        if (url.length > MAX_URL_LENGTH && batch.length > 1) {
-            const mid = Math.ceil(batch.length / 2);
-            return [
-                ...await fetchBatch(batch.slice(0, mid)),
-                ...await fetchBatch(batch.slice(mid)),
-            ];
-        }
-
-        const data = await fetchApiJson(url, { signal });
-
-        const normalized = new Map((data?.query?.normalized ?? []).map(n => [n.from, n.to]));
-        const byTitle = new Map();
-        for (const page of Object.values(data?.query?.pages ?? {})) {
-            if (!page || 'missing' in page || 'invalid' in page) {
-                continue;
-            }
-            const slot = page.revisions?.[0]?.slots?.main;
-            const wikitext = slot?.['*'] ?? slot?.content;
-            if (typeof wikitext === 'string') {
-                byTitle.set(page.title, wikitext);
-            }
-        }
-
-        const pages = [];
-        for (const title of batch) {
-            const resolved = normalized.get(title) ?? title;
-            const wikitext = byTitle.get(resolved);
-            if (wikitext !== undefined) {
-                pages.push({ title: resolved, content: wikitext, plaintext: wikiToText(wikitext) });
-            }
-        }
-        return pages;
-    }
-
-    const pages = [];
-    for (let i = 0; i < titles.length; i += BATCH_SIZE) {
-        if (signal?.aborted) {
-            throw new WikiScrapeError('aborted', 'Wiki scrape cancelled');
-        }
-        if (stopToken?.stopped) {
-            return { pages, stopped: true, remainingTitles: titles.slice(i) };
-        }
-
-        const batchPages = await fetchBatch(titles.slice(i, i + BATCH_SIZE));
-        pages.push(...batchPages);
-        await onBatch?.(batchPages);
-        onProgress?.({ phase: 'content', done: Math.min(i + BATCH_SIZE, titles.length), total: titles.length });
-
-        if (i + BATCH_SIZE < titles.length && WIKI_SCRAPER_TIMINGS.batchDelayMs > 0) {
-            await AsyncUtils.sleep(WIKI_SCRAPER_TIMINGS.batchDelayMs);
-        }
-    }
-    return { pages, stopped: false, remainingTitles: [] };
+    return { count, continue: null, stopped: false };
 }
 
 // ---------------------------------------------------------------------------
-// e621 adapter
-//
-// e621/e926 are Danbooru-lineage boorus, not MediaWiki — endpoint discovery
-// correctly fails on them. Their own JSON API (/wiki_pages.json) is CORS-open
-// (Access-Control-Allow-Origin: *) and returns clean per-tag wiki bodies in
-// DText markup, with none of the post/score/announcement noise an HTML
-// scraper would pick up. There is no plugin fallback for this wiki type.
+// e621 / e926 adapter
 // ---------------------------------------------------------------------------
 
-const E621_PAGE_LIMIT = 320; // API max per request
-const E621_ALLOWED_HOSTS = new Set(['e621.net', 'e926.net']);
-/** e621 wiki-page category ids → display names (tag-category taxonomy). */
-export const E621_CATEGORY_NAMES = {
-    0: 'general',
-    1: 'artist',
-    3: 'copyright',
-    4: 'character',
-    5: 'species',
-    6: 'invalid',
-    7: 'meta',
-    8: 'lore',
-};
-// Starting cursor above any real wiki-page id. A cursorless request uses the
-// site's default ordering (recently-updated, NOT id) — mixing that first page
-// with b<id> cursors silently skips most of the wiki (verified live: the
-// default first page bottomed out at id ~758 and pagination never saw the
-// rest). Passing page=b<sentinel> from the very first request keeps every
-// response in sequential id-descending mode.
-const E621_MAX_ID_SENTINEL = 2147483647;
-
 /**
- * Resolves user input to an e621-family base URL.
- * Accepts '' (defaults to e621.net), a bare host, or any URL on an allowed
- * host; rejects everything else so this adapter is never pointed at an
- * arbitrary site that happens to expose a lookalike endpoint.
- *
- * @param {string} input - Empty string, host, or URL
- * @returns {string} Base URL, e.g. 'https://e621.net'
- * @throws {WikiScrapeError} code 'api' for non-e621 hosts
+ * Resolves user input to an e621-family base URL (`https://e621.net` or
+ * `https://e926.net`).
  */
 export function resolveE621Base(input) {
     const trimmed = String(input ?? '').trim();
@@ -878,129 +1038,40 @@ export function resolveE621Base(input) {
         throw new WikiScrapeError('api', `Invalid e621 URL: ${input}`);
     }
     if (!E621_ALLOWED_HOSTS.has(hostname)) {
-        throw new WikiScrapeError('api', `The e621 wiki type only supports e621.net / e926.net (got "${hostname}"). Use the MediaWiki type for other sites.`);
+        throw new WikiScrapeError('api', `Only e621.net / e926.net are supported by the e621 adapter (got "${hostname}").`);
     }
     return `https://${hostname}`;
 }
 
 /**
- * Converts e621 DText markup to plaintext, keeping display text:
- *  - "[[title|display]]" → display; "[[title]]" → title
- *  - "{{tag search|label}}" → label; "{{tag}}" → tag
- *  - '"label":url' / '"label":[url]' external links → label
- *  - line-leading "h1."–"h6." (incl. "h4#anchor.") → markdown "#"–"######"
- *  - inline [b][i][u][s][o][sup][sub][spoiler][color=…] tags stripped, text kept
- *  - [quote]/[section(,expanded)(=Title)]/[code]/[table]/[nodtext] block
- *    markers stripped (a section title, if present, becomes its own line)
- *  - "thumb #12345" removed ("post #12345" is kept — it's a factual reference)
- *  - 3+ consecutive newlines collapsed
- *
- * @param {string} dtext - Raw DText body
- * @returns {string} Plaintext
+ * Converts e621 DText markup to markdown/plaintext, keeping display text and
+ * shifting `h1.`–`h6.` down by 1 level (`##`–`######`) so `# ` stays exclusive
+ * to the page title.
  */
 export function dtextToPlaintext(dtext) {
     let text = String(dtext ?? '').replace(/\r\n/g, '\n');
 
-    // Wiki links and tag-search links, piped form first
     text = text.replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2');
     text = text.replace(/\[\[([^\]]+)\]\]/g, '$1');
     text = text.replace(/\{\{([^}|]*)\|([^}]*)\}\}/g, '$2');
     text = text.replace(/\{\{([^}]+)\}\}/g, '$1');
 
-    // External links: "label":https://… , "label":/path , "label":[any url]
     text = text.replace(/"([^"\n]+)":\[[^\]]*\]/g, '$1');
     text = text.replace(/"([^"\n]+)":(?:https?:\/\/|\/)\S+/g, '$1');
 
-    // Headers: h4. / h4#anchor. at line start → markdown
-    text = text.replace(/^h([1-6])(?:#[^.\n]*)?\.[ \t]*/gm, (_, n) => `${'#'.repeat(Number(n))} `);
+    text = text.replace(/^h([1-6])(?:#[^.\n]*)?\.[ \t]*/gm, (_, n) => `${'#'.repeat(Math.min(6, Number(n) + 1))} `);
 
-    // Section blocks — keep an expanded/named section's title as its own line
     text = text.replace(/\[section(?:,expanded)?=([^\]]*)\]/gi, '\n$1\n');
     text = text.replace(/\[\/?(?:section(?:,expanded)?|quote|code|table|thead|tbody|tr|th|td|nodtext)\]/gi, '');
 
-    // Inline formatting tags — strip markers, keep text
     text = text.replace(/\[\/?(?:b|i|u|s|o|sup|sub|spoiler)\]/gi, '');
     text = text.replace(/\[color=[^\]]*\]|\[\/color\]/gi, '');
 
-    // Thumbnail references are pure image plumbing; plain "post #N" stays
     text = text.replace(/\bthumb #\d+\b/g, '');
 
     return text.replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/**
- * Scrapes e621/e926 tag-wiki pages via /wiki_pages.json.
- *
- * Always walks the full wiki-page corpus via Danbooru sequential ("b<id>")
- * cursor pagination and applies the filter regex client-side — the same
- * unanchored-substring semantics as the MediaWiki path's enumerateTitles.
- * There is a real temptation to short-circuit this using e621's own
- * search[title]=<name> (a fast, reliable EXACT match, verified live), but
- * that changes matching semantics: an unanchored filter like "bimbo|himbo"
- * is meant to substring-match longer titles ("bimbofication"), while
- * search[title] would instead resolve it to the unrelated pages literally
- * titled "bimbo" and "himbo" (both real, distinct e621 pages) — a silent
- * wrong-result regression, not just a perf tradeoff. So this stays a full
- * scan; e621's corpus is large (page ids run past 107,000, so a full scan is
- * 300+ requests and several minutes even at the courtesy rate limit) — the
- * 'titles' progress tick keeps the caller informed while it runs.
- *
- * The numeric `page` param is server-capped at 750 pages in; the cursor form
- * is uncapped and stable under concurrent edits. Starting the cursor at
- * E621_MAX_ID_SENTINEL matters: a cursorless first request uses the site's
- * default ordering (recently-updated, not id), which silently drops most of
- * the corpus once cursors switch to id-based paging (verified live).
- *
- * Bodies arrive in the same response as titles, so unlike the MediaWiki path
- * there is no second content-fetch phase; progress is reported as the
- * 'titles' phase only.
- *
- * @param {object} options
- * @param {string} [options.url] - '' for e621.net, or an e621/e926 URL
- * @param {string} [options.filter] - Regex string applied to page titles
- *        (same semantics as the MediaWiki path — e621 tag titles are
- *        lowercase_with_underscores)
- * @param {Function} [options.onProgress] - Called with {phase, done, total}
- * @param {AbortSignal} [options.signal]
- * @returns {Promise<Array<{title: string, content: string}>>} Plaintext pages
- * @throws {WikiScrapeError}
- */
-export async function scrapeE621({ url, filter, onProgress, signal } = {}) {
-    const regex = filter ? regexFromString(String(filter)) : undefined;
-    const pages = [];
-
-    await enumerateE621Pages({
-        url,
-        signal,
-        onBatch: (records) => {
-            for (const record of records) {
-                // Same matching semantics as enumerateTitles (title + trailing newline)
-                if (regex && !new RegExp(regex).test(record.title + '\n')) {
-                    continue;
-                }
-                if (record.plaintext) {
-                    pages.push({ title: record.title, content: record.plaintext });
-                }
-            }
-            onProgress?.({ phase: 'titles', done: pages.length, total: null });
-        },
-    });
-
-    if (pages.length === 0) {
-        throw new WikiScrapeError('not-found', filter
-            ? 'No e621 wiki pages matched the filter — check the filter regex (e621 titles are lowercase_with_underscores).'
-            : 'No e621 wiki pages found.');
-    }
-
-    log.lifecycle(`[WikiScraper] Scraped ${pages.length} e621 wiki pages`);
-    return pages;
-}
-
-/**
- * Maps a raw /wiki_pages.json item to a Wiki Library page record, or null
- * for items the scraper has always skipped (deleted, untitled, empty body).
- * e621 bodies arrive with the listing, so records are born content-fetched.
- */
 function mapE621Item(item) {
     if (item?.is_deleted) {
         return null;
@@ -1010,9 +1081,6 @@ function mapE621Item(item) {
     if (!title || !body.trim()) {
         return null;
     }
-    // The taxonomy id normally lives in category_id; some API versions expose
-    // it under the (misleadingly named) category_name key instead — as
-    // either the numeric id or, on some variants, the name string itself.
     const rawCategory = item?.category_id ?? item?.category_name;
     let categories = [];
     if (rawCategory !== undefined && rawCategory !== null) {
@@ -1027,30 +1095,16 @@ function mapE621Item(item) {
         categories,
         sizeBytes: body.length,
         touched: Date.parse(item?.updated_at ?? '') || 0,
-        content: body,
         plaintext: dtextToPlaintext(body),
         contentFetched: true,
+        converterVersion: 2,
+        fetchStatus: 'ok',
     };
 }
 
 /**
- * Walks the e621/e926 wiki-page corpus incrementally, emitting each response's
- * pages through an awaited onBatch so the caller can persist them, with a
- * resumable id cursor. Unlike scrapeE621 this applies NO title filter —
- * filtering is the Wiki Library index's job once pages are stored.
- *
- * @param {object} options
- * @param {string} [options.url] - '' for e621.net, or an e621/e926 URL
- * @param {number} [options.resumeCursor] - Id cursor from a previous run's
- *        checkpoint; the walk resumes below that id
- * @param {Function} [options.onBatch] - async (records, cursor) — awaited
- *        before the next request; cursor resumes AFTER this batch
- * @param {Function} [options.onProgress] - Called with {phase:'titles', done}
- * @param {AbortSignal} [options.signal] - Hard cancel
- * @param {{stopped: boolean}} [options.stopToken] - Graceful Stop & Keep
- * @returns {Promise<{count: number, cursor: number, done: boolean, stopped: boolean}>}
- *          done=true means the corpus is exhausted (cursor no longer useful)
- * @throws {WikiScrapeError}
+ * Walks the e621/e926 wiki-page corpus incrementally with a resumable id
+ * cursor (`page=b<id>`), used only under Advanced → "Index all titles locally".
  */
 export async function enumerateE621Pages({ url, resumeCursor, onBatch, onProgress, signal, stopToken } = {}) {
     const base = resolveE621Base(url);
@@ -1071,8 +1125,6 @@ export async function enumerateE621Pages({ url, resumeCursor, onBatch, onProgres
         });
         const data = await fetchApiJson(`${base}/wiki_pages.json?${params}`, { signal });
 
-        // Bare array normally; Danbooru-lineage APIs answer an empty result
-        // set as {"wiki_pages": []}
         const items = Array.isArray(data) ? data
             : Array.isArray(data?.wiki_pages) ? data.wiki_pages : [];
         if (items.length === 0) {
@@ -1097,7 +1149,6 @@ export async function enumerateE621Pages({ url, resumeCursor, onBatch, onProgres
         await onBatch?.(records, nextCursor);
         onProgress?.({ phase: 'titles', done: count, total: null });
 
-        // No usable cursor or no forward progress → stop rather than loop
         if (!Number.isFinite(minId) || minId >= cursor) {
             return { count, cursor, done: true, stopped: false };
         }
@@ -1107,107 +1158,103 @@ export async function enumerateE621Pages({ url, resumeCursor, onBatch, onProgres
             return { count, cursor, done: true, stopped: false };
         }
         if (WIKI_SCRAPER_TIMINGS.e621DelayMs > 0) {
-            await AsyncUtils.sleep(WIKI_SCRAPER_TIMINGS.e621DelayMs);
+            await sleepAbortable(WIKI_SCRAPER_TIMINGS.e621DelayMs, signal);
         }
     }
 }
 
 /**
- * Looks up e621/e926 wiki pages by EXACT title via the server-side
- * search[title] parameter — fast (one request) but deliberately different
- * matching semantics from the regex filter: "bimbo" finds the page literally
- * titled "bimbo", not "bimbofication" (see the scrapeE621 walk rationale).
- * Powers the Wiki Library's pre-walk quick lookup.
- *
- * @param {string} url - '' for e621.net, or an e621/e926 URL
- * @param {string} title - Exact page title (lowercase_with_underscores)
- * @param {object} [options]
- * @param {AbortSignal} [options.signal]
- * @returns {Promise<Array<object>>} Matching page records (mapE621Item shape)
- * @throws {WikiScrapeError}
+ * Unified live search for e621/e926 wiki pages: normalizes spaces to underscores
+ * and lowercase, tries wildcard `search[title]=*query*` first, and automatically
+ * adapts & memoizes a fallback (`search[title]=exact` + `search[body_matches]=query`)
+ * if the server rejects or ignores `*` wildcards.
  */
-export async function searchE621ByTitle(url, title, { signal } = {}) {
-    const base = resolveE621Base(url);
-    const trimmed = String(title ?? '').trim();
-    if (!trimmed) {
+export async function searchE621Live(baseUrl, query, { limit = 25, signal } = {}) {
+    const base = resolveE621Base(baseUrl);
+    const normalized = String(query ?? '').trim().toLowerCase().replace(/\s+/g, '_');
+    if (!normalized) {
         return [];
     }
-    const params = new URLSearchParams({
-        'search[title]': trimmed,
-        limit: '10',
-    });
-    const data = await fetchApiJson(`${base}/wiki_pages.json?${params}`, { signal });
-    const items = Array.isArray(data) ? data
-        : Array.isArray(data?.wiki_pages) ? data.wiki_pages : [];
-    return items.map(mapE621Item).filter(Boolean);
-}
+    const cappedLimit = Math.max(1, Math.min(50, Number(limit) || 25));
 
-/**
- * Maps any thrown error to a WikiScrapeError with the right code.
- */
-function toWikiScrapeError(error) {
-    if (error instanceof WikiScrapeError) {
-        return error;
-    }
-    if (error?.name === 'AbortError') {
-        return new WikiScrapeError('aborted', 'Wiki scrape cancelled');
-    }
-    if (error instanceof ApiHttpError || error instanceof SyntaxError) {
-        return new WikiScrapeError('api', `The wiki API returned an unusable response: ${error.message}`, { cause: error });
-    }
-    return new WikiScrapeError('network', error?.message || 'Network error while scraping wiki', { cause: error });
-}
+    const fetchItems = async (paramsObj) => {
+        const params = new URLSearchParams({ ...paramsObj, limit: String(cappedLimit) });
+        const data = await fetchApiJson(`${base}/wiki_pages.json?${params}`, { signal });
+        return Array.isArray(data) ? data
+            : Array.isArray(data?.wiki_pages) ? data.wiki_pages : [];
+    };
 
-/**
- * Scrapes a wiki entirely from the browser.
- *
- * @param {object} options
- * @param {string} options.wikiType - 'fandom', 'mediawiki', or 'e621'
- * @param {string} options.url - Wiki URL, base URL, or (fandom) bare wiki id;
- *        may be empty for 'e621' (defaults to e621.net)
- * @param {string} [options.filter] - Regex string applied to page titles
- * @param {Function} [options.onProgress] - Called with {phase, done, total}
- * @param {AbortSignal} [options.signal] - Abort the scrape
- * @returns {Promise<Array<{title: string, content: string}>>} Plaintext pages
- * @throws {WikiScrapeError}
- */
-export async function scrapeWiki({ wikiType, url, filter, onProgress, signal } = {}) {
+    const mapWithUrl = (rawItems) => {
+        const seen = new Map();
+        rawItems.forEach((item, idx) => {
+            const mapped = mapE621Item(item);
+            if (!mapped || seen.has(mapped.title)) return;
+            seen.set(mapped.title, {
+                ...mapped,
+                url: `${base}/wiki_pages/show_or_new?title=${encodeURIComponent(mapped.title)}`,
+                _order: idx,
+            });
+        });
+        const cleanQuery = normalized.replace(/\*/g, '');
+        return rankSearchHits([...seen.values()], cleanQuery)
+            .slice(0, cappedLimit)
+            .map(({ _order, ...record }) => record);
+    };
+
+    const runFallback = async () => {
+        const cleanQuery = normalized.replace(/\*/g, '');
+        const [exactSettled, bodySettled] = await Promise.allSettled([
+            fetchItems({ 'search[title]': cleanQuery }),
+            fetchItems({ 'search[body_matches]': cleanQuery }),
+        ]);
+        if (signal?.aborted) {
+            throw new WikiScrapeError('aborted', 'Wiki search cancelled');
+        }
+        if (exactSettled.status === 'rejected' && exactSettled.reason?.code === 'aborted') {
+            throw exactSettled.reason;
+        }
+        if (bodySettled.status === 'rejected' && bodySettled.reason?.code === 'aborted') {
+            throw bodySettled.reason;
+        }
+        if (exactSettled.status === 'rejected' && bodySettled.status === 'rejected') {
+            throw toWikiScrapeError(exactSettled.reason);
+        }
+        const combined = [
+            ...(exactSettled.status === 'fulfilled' ? exactSettled.value : []),
+            ...(bodySettled.status === 'fulfilled' ? bodySettled.value : []),
+        ];
+        return mapWithUrl(combined);
+    };
+
+    const mode = e621WildcardModeByBase.get(base);
+    if (mode === 'fallback') {
+        return runFallback();
+    }
+
+    const wildcardQuery = normalized.includes('*') ? normalized : `*${normalized}*`;
     try {
-        if (wikiType === 'e621') {
-            return await scrapeE621({ url, filter, onProgress, signal });
+        const items = await fetchItems({ 'search[title]': wildcardQuery });
+        const mapped = mapWithUrl(items);
+        if (mapped.length > 0) {
+            e621WildcardModeByBase.set(base, 'wildcard');
+            return mapped;
         }
-
-        onProgress?.({ phase: 'discover', done: 0, total: null });
-        const apiUrl = await discoverApiEndpoint(wikiType, url, { signal });
-        log.lifecycle(`[WikiScraper] Scraping via ${apiUrl}`);
-
-        const titles = await enumerateTitles(apiUrl, { filter, onProgress, signal });
-        if (titles.length === 0) {
-            throw new WikiScrapeError('not-found', filter
-                ? 'No pages matched the filter — check the wiki URL and filter regex.'
-                : 'No pages found on this wiki — check the URL.');
-        }
-        log.lifecycle(`[WikiScraper] Found ${titles.length} pages, fetching content`);
-
-        const rawPages = await fetchContents(apiUrl, titles, { onProgress, signal });
-
-        // Parity with the plugin's getPagesFromXml: drop pages whose title or
-        // converted content is empty
-        const pages = [];
-        for (const rawPage of rawPages) {
-            const content = wikiToText(rawPage.content);
-            if (rawPage.title && content) {
-                pages.push({ title: rawPage.title, content });
+        if (!mode && !normalized.includes('*')) {
+            const fallbackHits = await runFallback();
+            if (fallbackHits.length > 0) {
+                e621WildcardModeByBase.set(base, 'fallback');
+                return fallbackHits;
             }
         }
-
-        if (pages.length === 0) {
-            throw new WikiScrapeError('not-found', 'All matched pages were empty after conversion.');
-        }
-
-        log.lifecycle(`[WikiScraper] Scraped ${pages.length} pages`);
-        return pages;
+        return [];
     } catch (error) {
+        if (signal?.aborted || error?.code === 'aborted') {
+            throw error instanceof WikiScrapeError ? error : new WikiScrapeError('aborted', 'Wiki search cancelled');
+        }
+        if (error instanceof ApiHttpError && (error.status === 400 || error.status === 422)) {
+            e621WildcardModeByBase.set(base, 'fallback');
+            return runFallback();
+        }
         throw toWikiScrapeError(error);
     }
 }

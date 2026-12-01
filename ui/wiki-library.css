@@ -1,10 +1,10 @@
 /* ============================================================================
- * WIKI LIBRARY MODAL
+ * WIKI PICKER MODAL (SillyTavern & SillyBunny compatible)
  * ============================================================================ */
 
 .vectfox-wl-content {
-    max-width: 900px;
-    width: 92%;
+    max-width: 980px;
+    width: 94%;
     max-height: 88vh;
     display: flex;
     flex-direction: column;
@@ -12,10 +12,76 @@
 
 .vectfox-wl-body {
     flex: 1;
+    min-height: 0;
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    padding: 12px 16px 16px;
+    padding: 12px 16px;
+}
+
+/* Header bar: wiki selector + inline connect URL */
+.vectfox-wl-header-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 16px;
+    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 12%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 3%, transparent);
+}
+
+.vectfox-wl-wiki-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.vectfox-wl-sr-label {
+    font-size: 0.85em;
+    opacity: 0.75;
+    white-space: nowrap;
+}
+
+.vectfox-wl-wiki-select {
+    flex: 1;
+    min-width: 0;
+}
+
+.vectfox-wl-connect-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.vectfox-wl-connect-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.vectfox-wl-connect-error {
+    font-size: 0.85em;
+    color: var(--vectfox-danger, #f87171);
+    line-height: 1.4;
+}
+
+.vectfox-wl-link-btn {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: var(--SmartThemeQuoteColor, #7c9eff);
+    text-decoration: underline;
+    cursor: pointer;
+    font: inherit;
+}
+
+/* Ephemeral fallback notice */
+.vectfox-wl-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 16px;
+    font-size: 0.84em;
+    background: color-mix(in srgb, var(--vectfox-warning, #facc15) 14%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--vectfox-warning, #facc15) 28%, transparent);
 }
 
 /* Running-task strip */
@@ -25,33 +91,39 @@
     justify-content: space-between;
     gap: 10px;
     padding: 8px 16px;
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 12%, var(--SmartThemeBlurTintColor));
-    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #7c9eff) 12%, var(--SmartThemeBlurTintColor, rgba(24, 24, 32, 0.92)));
+    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 12%, transparent);
     font-size: 0.9em;
 }
 
 .vectfox-wl-task-actions {
     display: flex;
     gap: 8px;
+    flex-shrink: 0;
 }
 
 /* Tabs */
 .vectfox-wl-tabs {
     display: flex;
     gap: 4px;
-    padding: 8px 16px 0;
-    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent);
+    padding: 6px 16px 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 12%, transparent);
+    overflow-x: auto;
 }
 
 .vectfox-wl-tab-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     background: transparent;
     border: none;
     border-bottom: 2px solid transparent;
-    color: var(--SmartThemeBodyColor);
-    opacity: 0.7;
+    color: var(--SmartThemeBodyColor, #e2e8f0);
+    opacity: 0.72;
     padding: 8px 14px;
     cursor: pointer;
-    font-size: 0.95em;
+    font-size: 0.92em;
+    white-space: nowrap;
 }
 
 .vectfox-wl-tab-btn:hover {
@@ -60,11 +132,42 @@
 
 .vectfox-wl-tab-btn.active {
     opacity: 1;
-    border-bottom-color: var(--SmartThemeQuoteColor);
+    border-bottom-color: var(--SmartThemeQuoteColor, #7c9eff);
     font-weight: 500;
 }
 
-.vectfox-wl-tab-content {
+.vectfox-wl-tab-pill {
+    display: inline-block;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 0.75em;
+    background: color-mix(in srgb, var(--vectfox-warning, #facc15) 28%, transparent);
+    color: var(--SmartThemeBodyColor, #e2e8f0);
+}
+
+/* Split layout: Left (Search/Categories) | Right (Selected) */
+.vectfox-wl-split {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.95fr);
+    gap: 12px;
+}
+
+.vectfox-wl-pane-main,
+.vectfox-wl-pane-selected,
+.vectfox-wl-full-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: 8px;
+}
+
+.vectfox-wl-full-panel {
+    flex: 1;
+}
+
+.vectfox-wl-panel {
     display: none;
     flex: 1;
     min-height: 0;
@@ -72,107 +175,63 @@
     gap: 8px;
 }
 
-.vectfox-wl-tab-content.active {
+.vectfox-wl-panel.active {
     display: flex;
 }
 
-/* Filter row */
-.vectfox-wl-filter-row {
+.vectfox-wl-search-row {
     display: flex;
-    gap: 8px;
-    align-items: center;
-}
-
-.vectfox-wl-filter-row select {
-    max-width: 220px;
-}
-
-.vectfox-wl-filter-row input[type="text"] {
-    flex: 1;
-}
-
-.vectfox-wl-mode-toggle {
-    display: flex;
-    gap: 5px;
-    align-items: center;
-    white-space: nowrap;
-    cursor: pointer;
-    font-size: 0.85em;
-    opacity: 0.85;
-}
-
-/* Facet chips */
-.vectfox-wl-facets {
-    display: flex;
-    flex-wrap: wrap;
     gap: 6px;
     align-items: center;
 }
 
-.vectfox-wl-facet-group {
+.vectfox-wl-search-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.vectfox-wl-suggested-banner {
     display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
     align-items: center;
-    padding-right: 10px;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 0.84em;
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #7c9eff) 14%, transparent);
 }
 
-.vectfox-wl-chip {
-    padding: 2px 10px;
-    border-radius: 999px;
-    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 25%, transparent);
-    font-size: 0.8em;
-    cursor: pointer;
-    user-select: none;
-    white-space: nowrap;
-}
-
-.vectfox-wl-chip:hover {
-    border-color: var(--SmartThemeQuoteColor);
-}
-
-.vectfox-wl-chip.active {
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 25%, transparent);
-    border-color: var(--SmartThemeQuoteColor);
-}
-
-.vectfox-wl-chip-more {
-    opacity: 0.7;
-    border-style: dashed;
-}
-
-/* Toolbar */
 .vectfox-wl-toolbar {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
     align-items: center;
-}
-
-.vectfox-wl-toolbar-sep {
-    width: 1px;
-    height: 18px;
-    background: color-mix(in srgb, var(--SmartThemeBodyColor) 20%, transparent);
-}
-
-/* Quick lookup */
-.vectfox-wl-quick-lookup {
-    display: flex;
+    justify-content: space-between;
     gap: 8px;
+    min-height: 26px;
+}
+
+.vectfox-wl-status-text {
+    font-size: 0.84em;
+    opacity: 0.78;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.vectfox-wl-selected-head {
+    display: flex;
     align-items: center;
-    font-size: 0.9em;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 30px;
+    font-size: 0.92em;
 }
 
-.vectfox-wl-quick-lookup input {
-    flex: 1;
-}
-
-/* Page rows */
+/* Scrollable lists */
 .vectfox-wl-list {
     flex: 1;
-    min-height: 120px;
+    min-height: 160px;
     overflow-y: auto;
-    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 14%, transparent);
     border-radius: 8px;
     padding: 4px;
 }
@@ -181,13 +240,27 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 8px;
+    padding: 5px 8px;
     border-radius: 6px;
     font-size: 0.9em;
 }
 
 .vectfox-wl-row:hover {
-    background: color-mix(in srgb, var(--SmartThemeBodyColor) 7%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 7%, transparent);
+}
+
+.vectfox-wl-row.is-selected {
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #7c9eff) 12%, transparent);
+}
+
+.vectfox-wl-cat-row {
+    cursor: pointer;
+}
+
+.vectfox-wl-cat-icon {
+    opacity: 0.7;
+    font-size: 0.85em;
+    flex-shrink: 0;
 }
 
 .vectfox-wl-fetched-dot {
@@ -198,11 +271,19 @@
 }
 
 .vectfox-wl-fetched-dot.is-fetched {
-    background: var(--vectfox-success);
+    background: var(--vectfox-success, #4ade80);
+}
+
+.vectfox-wl-fetched-dot.is-legacy {
+    background: var(--vectfox-warning, #facc15);
+}
+
+.vectfox-wl-fetched-dot.is-missing {
+    background: var(--vectfox-danger, #f87171);
 }
 
 .vectfox-wl-fetched-dot.is-unfetched {
-    background: color-mix(in srgb, var(--SmartThemeBodyColor) 30%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 30%, transparent);
 }
 
 .vectfox-wl-title {
@@ -211,7 +292,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--SmartThemeBodyColor);
+    color: var(--SmartThemeBodyColor, #e2e8f0);
     text-decoration: none;
 }
 
@@ -219,140 +300,187 @@ a.vectfox-wl-title:hover {
     text-decoration: underline;
 }
 
-.vectfox-wl-badges {
-    display: flex;
-    gap: 4px;
-    flex-shrink: 0;
-}
-
-.vectfox-wl-badge {
-    padding: 1px 8px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 15%, transparent);
-    font-size: 0.75em;
-    cursor: pointer;
-    white-space: nowrap;
-}
-
-.vectfox-wl-badge-more {
-    cursor: default;
-    opacity: 0.7;
-}
-
 .vectfox-wl-size {
-    width: 64px;
-    text-align: right;
     font-size: 0.8em;
     opacity: 0.7;
+    white-space: nowrap;
     flex-shrink: 0;
-}
-
-.vectfox-wl-row-actions {
-    display: flex;
-    gap: 2px;
-    flex-shrink: 0;
-}
-
-.vectfox-wl-list-footer {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 0.85em;
-    opacity: 0.85;
 }
 
 .vectfox-wl-empty {
-    padding: 24px;
+    padding: 28px 16px;
     text-align: center;
     opacity: 0.7;
+    font-size: 0.9em;
+    line-height: 1.5;
 }
 
-/* Basket */
-.vectfox-wl-basket-totals {
-    font-size: 0.88em;
-    opacity: 0.85;
+.vectfox-wl-error-msg {
+    color: var(--vectfox-danger, #f87171);
+    opacity: 1;
 }
 
-.vectfox-wl-basket-group summary {
+/* Selected pane wiki groups */
+.vectfox-wl-basket-group {
+    margin-bottom: 6px;
+}
+
+.vectfox-wl-basket-group > summary {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 8px;
+    gap: 6px;
+    padding: 4px 8px;
     cursor: pointer;
-    user-select: none;
     font-weight: 500;
+    font-size: 0.88em;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 6%, transparent);
+}
+
+.vectfox-wl-basket-group-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .vectfox-wl-basket-group-count {
-    opacity: 0.7;
-    font-weight: normal;
+    font-weight: 400;
     font-size: 0.85em;
+    opacity: 0.75;
 }
 
-/* Storage */
+/* Cache & Advanced cards */
 .vectfox-wl-storage-card {
-    padding: 10px 12px;
-    margin: 6px;
-    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 14%, transparent);
-    border-radius: 10px;
+    padding: 12px 14px;
+    margin: 4px;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 14%, transparent);
+    border-radius: 8px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
 }
 
 .vectfox-wl-storage-head {
     display: flex;
-    gap: 8px;
     align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
 }
 
 .vectfox-wl-storage-name {
     font-weight: 600;
 }
 
+.vectfox-wl-badge {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor, #7c9eff) 18%, transparent);
+    font-size: 0.76em;
+    white-space: nowrap;
+}
+
+.vectfox-wl-badge-warn {
+    background: color-mix(in srgb, var(--vectfox-warning, #facc15) 26%, transparent);
+}
+
 .vectfox-wl-storage-stats {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px;
+    gap: 12px;
     font-size: 0.85em;
-    opacity: 0.85;
+    opacity: 0.82;
 }
 
 .vectfox-wl-storage-error {
     font-size: 0.82em;
-    color: var(--vectfox-danger);
+    color: var(--vectfox-danger, #f87171);
 }
 
 .vectfox-wl-storage-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
 }
 
 .vectfox-wl-storage-footer {
-    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
     font-size: 0.85em;
+    opacity: 0.85;
 }
 
 .vectfox-wl-usage-bar {
-    margin-top: 4px;
     height: 6px;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--SmartThemeBodyColor) 12%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 15%, transparent);
     overflow: hidden;
 }
 
 .vectfox-wl-usage-fill {
     height: 100%;
-    background: var(--SmartThemeQuoteColor);
+    background: var(--SmartThemeQuoteColor, #7c9eff);
 }
 
-/* Mobile */
-@media (max-width: 640px) {
-    .vectfox-wl-filter-row {
-        flex-wrap: wrap;
+.vectfox-wl-advanced {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.vectfox-wl-advanced-desc {
+    margin: 0;
+    font-size: 0.88em;
+    line-height: 1.5;
+    opacity: 0.85;
+}
+
+.vectfox-wl-advanced-tip {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 12px;
+    font-size: 0.82em;
+    opacity: 0.78;
+    line-height: 1.45;
+    word-break: break-all;
+}
+
+/* Sticky Footer */
+.vectfox-wl-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 14%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e2e8f0) 3%, transparent);
+}
+
+.vectfox-wl-footer-summary {
+    font-size: 0.88em;
+    opacity: 0.85;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Responsive collapse for mobile & narrow SillyBunny panels */
+@media (max-width: 760px) {
+    .vectfox-wl-split {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(200px, 1.2fr) minmax(140px, 0.8fr);
     }
 
-    .vectfox-wl-badges {
-        display: none;
+    .vectfox-wl-footer {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .vectfox-wl-footer-summary {
+        text-align: center;
     }
 }
