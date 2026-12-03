@@ -100,9 +100,13 @@
 
 .vectfox-cv-type-dropdown {
     width: 100%;
-    padding: 16px 20px;
+    height: auto !important;
+    min-height: 48px;
+    padding: 14px 50px 14px 20px;
     font-size: 1.1em;
     font-weight: 500;
+    line-height: 1.4;
+    box-sizing: border-box;
     background: linear-gradient(135deg,
         color-mix(in srgb, var(--vectfox-primary) 15%, var(--SmartThemeBlurTintColor)) 0%,
         color-mix(in srgb, var(--vectfox-primary) 8%, var(--SmartThemeBlurTintColor)) 100%);
@@ -112,11 +116,12 @@
     cursor: pointer;
     transition: all 0.2s ease;
     appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%238b5cf6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 16px center;
     background-size: 20px;
-    padding-right: 50px;
 }
 
 .vectfox-cv-type-dropdown:hover {
@@ -561,6 +566,9 @@
 .vectfox-cv-strategy-select select,
 .vectfox-content-vectorizer select.vectfox-select {
     width: 100%;
+    height: auto;
+    line-height: 1.4;
+    box-sizing: border-box;
     padding: 10px 14px;
     border: 1px solid var(--SmartThemeBorderColor);
     border-radius: 8px;

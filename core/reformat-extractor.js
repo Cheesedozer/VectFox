@@ -25,12 +25,6 @@
  * earlier entry a batch is shown; see buildLedgerText for when 'names' is
  * the better choice.
  *
- * Optional whole-document mode (settings.reformat_single_pass) sends the
- * document to the model in ONE call. That call is tried twice; if both fail
- * (or the document can't fit the model's context/output limits) the run
- * falls back to the batched path. It is off by default because long replies
- * lose detail (95% recall on the same document) and it depends on the model.
- *
  * settings.reformat_reasoning_effort ('' = model default) sets the thinking
  * level. Thinking tokens count against the output limit, so with an effort
  * set every call gets more output room and a longer timeout.
@@ -63,7 +57,6 @@ import {
     formatEntryPlanForPrompt,
     buildConsolidationMessages,
     validateConsolidatedEntry,
-    buildLinkingPrompt,
     computeBatchCoverage,
     computeNameVerification,
     computeKeywordVerification,
@@ -83,35 +76,16 @@ const DEFAULT_BATCH_CHARS = 10000;
 const PLAN_MIN_DOC_CHARS = 1500;
 const PLAN_MAX_OUTPUT_TOKENS = 4000;
 const POLISH_MAX_OUTPUT_TOKENS = 6000;
-// Parallel calls for polish/linking passes (extraction runs one batch at a time).
+// Parallel calls for the polish pass (extraction runs one batch at a time).
 const DEFAULT_CONCURRENCY = 2;
 const DEFAULT_NAME_FUZZY_THRESHOLD = 0.8;
 const DEFAULT_COVERAGE_THRESHOLD = 0.5;
 // Under-covered paragraphs named in the coverage warning; the rest are counted.
 const COVERAGE_MAX_REPORTED_SECTIONS = 10;
-// Whole-document mode: one generation can run for minutes on a long document.
-const DEFAULT_SINGLE_PASS_TIMEOUT_MS = 600000;
-const SINGLE_PASS_ATTEMPTS = 2;
-// The extracted entries restate every fact plus JSON fields, names, keywords
-// and relationships: measured at ~2.5 output tokens per source token, so 3
-// leaves a margin.
-const SINGLE_PASS_OUTPUT_RATIO = 3;
-// Output tokens to set aside for thinking, per reasoning effort. The measured
-// whole-document peak was ~7k (Haiku 5.5, medium) and ~38k (Gemini 3.8 Flash,
-// high); per batch, Gemini 3.8 Flash on high used more than 16k.
+// Output tokens to set aside for thinking, per reasoning effort.
 const THINKING_RESERVE_TOKENS = { low: 8000, medium: 24000, high: 40000 };
 // A thinking model can take minutes on one batch.
 const REASONING_MIN_TIMEOUT_MS = 300000;
-// Room for the extraction prompt's instructions and example around the text.
-const PROMPT_OVERHEAD_TOKENS = 2500;
-
-/** The whole-document reply hit the output limit; retrying it can't help. */
-class ReformatTruncatedError extends ReformatExtractionError {
-    constructor(message) {
-        super(message);
-        this.name = 'ReformatTruncatedError';
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Config resolution (each VectFox LLM feature keeps its own copy; see
@@ -142,13 +116,11 @@ function _resolveReasoningEffort(settings) {
 
 /**
  * One chat-completion call to the configured provider.
- * @param {string} prompt
+ * @param {string|object} prompt
  * @param {object} settings
  * @param {number} batchIndex
  * @param {{maxTokens?: number|null, timeoutMs?: number}} [callOptions] - Overrides
- *        for the whole-document call and for calls with a reasoning effort.
- *        maxTokens null sends no max_tokens, so the provider's own
- *        (model-maximum) limit applies.
+ *        for planning, polish, and calls with a reasoning effort.
  * @returns {Promise<{reply: string, finishReason: string|null}>}
  */
 async function _callLLM(prompt, settings, batchIndex, callOptions = {}) {
@@ -311,7 +283,7 @@ async function _callProviderWithRetry(prompt, settings, batchIndex, callOptions 
  * @param {string} raw
  * @param {number} [batchIndex]
  * @param {string[]} [keyFields] - An array candidate is accepted when its first
- *        item has ANY of these keys. The linking pass passes ['source', 'target'].
+ *        item has ANY of these keys.
  * @returns {{items: unknown[], clean: boolean}} `clean` is false when the reply
  *        was not valid JSON and the items were salvaged from it, in which case
  *        some may be missing.
@@ -742,15 +714,10 @@ function _cloneLedgerEntry(entry) {
  * cleanly, otherwise the salvaged entries are kept and a warning says some
  * may be missing.
  *
- * With `strict` (the whole-document call), an extraction failure or a reply
- * cut off by the output limit is thrown instead of recorded, so the caller
- * can retry or fall back to batches.
- *
  * @returns {Promise<{results: object[], failedCount: number}>}
  */
 async function _processBatches(batches, settings, warnings, contentType, {
     callOptions = {},
-    strict = false,
     abortSignal = null,
     onBatchDone = null,
     resumeCheckpoint = null,
@@ -805,13 +772,7 @@ async function _processBatches(batches, settings, warnings, contentType, {
             ledgerDetail,
         });
 
-        const callOnce = async () => {
-            const { reply, finishReason } = await _callProviderWithRetry(prompt, settings, i, effectiveCallOptions);
-            if (strict && finishReason === 'length') {
-                throw new ReformatTruncatedError('the response was cut off by the model\'s output limit');
-            }
-            return { reply, finishReason };
-        };
+        const callOnce = () => _callProviderWithRetry(prompt, settings, i, effectiveCallOptions);
 
         try {
             let { reply, finishReason } = await callOnce();
@@ -835,7 +796,6 @@ async function _processBatches(batches, settings, warnings, contentType, {
                     log.warn(`[Auto-Reformat] ${batchLabel}: second attempt failed (${retryErr?.message || retryErr}) — keeping the salvaged entries`);
                 }
                 if (!outcome.clean) {
-                    if (strict) throw new ReformatExtractionError('the response was not valid JSON', i);
                     warnings.push(`${batchLabel}: the model's reply was malformed twice; ${outcome.itemCount} entries were recovered from it, but some from this section may be missing.`);
                 }
             }
@@ -855,7 +815,7 @@ async function _processBatches(batches, settings, warnings, contentType, {
                 }
                 throw err;
             }
-            if (err instanceof ReformatFatalError || strict) throw err;
+            if (err instanceof ReformatFatalError) throw err;
             failedSet.add(i);
             warnings.push(`${batchLabel} failed: ${err?.message || err} — skipped, other batches continue.`);
             log.warn(`[Auto-Reformat] ${batchLabel} failed:`, err?.message || err);
@@ -1029,8 +989,8 @@ function _unionStrings(a, b) {
 }
 
 /**
- * Merges duplicate records that got past the ledger (the model writing a
- * second entry under a different spelling, or whole-document replies).
+ * Merges duplicate records that got past the ledger (e.g. the model writing a
+ * second entry under a different spelling).
  *
  * Two records merge when their names match after normalization (see
  * _nameKeys), whatever their entry_type, or when a name or alias matches
@@ -1172,111 +1132,7 @@ export function linkSubEntriesToParents(records) {
 }
 
 // ---------------------------------------------------------------------------
-// Optional cross-batch linking pass
-// ---------------------------------------------------------------------------
-
-/**
- * Cleans a name the model returned in the linking pass: drops a trailing
- * "[type]" or "(…)" annotation and an "also called" tail some models copy
- * from the catalog line.
- * @param {unknown} raw
- * @returns {string}
- */
-function _cleanLinkName(raw) {
-    return String(raw || '')
-        .replace(/\s+\(?also called:.*$/i, '')
-        .replace(/\s*\[[^\]]*\]\s*$/, '')
-        .trim();
-}
-
-/**
- * Second LLM pass (opt-in via settings.reformat_enable_linking_pass) that
- * backfills relationships the per-batch extraction cannot see: each batch
- * only knows its own text, so a connection between entries extracted in
- * different batches is invisible to both calls.
- *
- * A link is applied only when both ends resolve to a merged record, they are
- * different records, and neither already has a relationship to the other
- * (so the pass adds missing connections instead of rewording existing ones).
- * Per-batch failures are non-fatal warnings.
- *
- * @param {object} params
- * @param {Array<{text: string}>} params.batches
- * @param {object[]} params.records - Merged records (mutated)
- * @param {object} params.settings
- * @param {string[]} params.warnings
- * @param {number} params.concurrency
- * @param {AbortSignal|null} params.abortSignal
- * @param {(() => void)|null} params.onTick
- * @param {{maxTokens?: number, timeoutMs?: number}} [params.callOptions] - Reasoning-effort overrides (see _batchCallOptions)
- * @returns {Promise<{applied: number, dropped: number}>}
- */
-async function _runLinkingPass({ batches, records, settings, warnings, concurrency, abortSignal = null, onTick = null, callOptions = {} }) {
-    const catalog = records.map(r => ({ name: r.name, aliases: r.aliases || [] }));
-
-    /** @type {Map<string, object>} name/alias key → record (first registration wins) */
-    const resolver = new Map();
-    for (const r of records) {
-        for (const key of _entityKeys(r)) {
-            if (!resolver.has(key)) resolver.set(key, r);
-        }
-    }
-    const resolve = raw => {
-        const cleaned = _cleanLinkName(raw);
-        return [cleaned, cleaned.replace(/\s*\([^)]*\)\s*$/, '')]
-            .flatMap(_nameKeys)
-            .map(k => resolver.get(k))
-            .find(Boolean);
-    };
-    const linked = (from, to) => {
-        const toKeys = new Set(_entityKeys(to));
-        return (from.relationships || []).some(rel => _nameKeys(_relationshipTarget(rel)).some(k => toKeys.has(k)));
-    };
-
-    let applied = 0;
-    let dropped = 0;
-
-    const linkFns = batches.map((batch, i) => async () => {
-        if (abortSignal?.aborted) {
-            const err = new Error('Auto-Reformat stopped by user');
-            err.name = 'AbortError';
-            throw err;
-        }
-        try {
-            const prompt = buildLinkingPrompt(batch.text, catalog);
-            const { reply } = await _callProviderWithRetry(prompt, settings, i, callOptions);
-            const { items: triples } = _parseReformatArray(reply, i, ['source', 'target']);
-
-            for (const t of triples) {
-                const source = resolve((/** @type {any} */ (t))?.source);
-                const target = resolve((/** @type {any} */ (t))?.target);
-                if (!source || !target) {
-                    dropped++;
-                    continue;
-                }
-                if (source === target || linked(source, target) || linked(target, source)) continue;
-                const type = String((/** @type {any} */ (t))?.type || '').trim();
-                source.relationships = [...(source.relationships || []), { target: target.name, type }];
-                applied++;
-            }
-        } catch (err) {
-            if (err instanceof ReformatFatalError || err?.name === 'AbortError') throw err;
-            warnings.push(`Linking pass, batch ${i}: ${err?.message || err} — skipped, extraction results are unaffected.`);
-            log.warn(`[Auto-Reformat] Linking pass batch ${i} failed:`, err?.message || err);
-        }
-        onTick?.();
-    });
-
-    await AsyncUtils.parallel(linkFns, concurrency);
-    log.lifecycle(`[Auto-Reformat] Linking pass: ${applied} relationship(s) added, ${dropped} unresolvable link(s) dropped`);
-    if (dropped > 0 && dropped >= applied) {
-        warnings.push(`Linking pass: ${dropped} suggested link(s) named entries that don't exist and were ignored.`);
-    }
-    return { applied, dropped };
-}
-
-// ---------------------------------------------------------------------------
-// Whole-document mode
+// Model limits & reasoning-effort call options
 // ---------------------------------------------------------------------------
 
 /** @type {Map<string, {contextLength: number|null, maxOutputTokens: number|null}|null>} */
@@ -1284,8 +1140,7 @@ const _modelLimitsCache = new Map();
 
 /**
  * Context and output limits of an OpenRouter model, from OpenRouter's public
- * model list. Null when unknown (vLLM, an unlisted model, or no network);
- * the whole-document call is then attempted without a pre-check.
+ * model list. Null when unknown (vLLM, an unlisted model, or no network).
  * @param {object} settings
  * @returns {Promise<{contextLength: number|null, maxOutputTokens: number|null}|null>}
  */
@@ -1314,41 +1169,6 @@ async function _getModelLimits(settings) {
 }
 
 /**
- * Rough token count: CJK characters are about one token each, other text
- * about four characters per token.
- * @param {string} text
- * @returns {number}
- */
-function estimateTokens(text) {
-    const str = String(text || '');
-    const cjk = (str.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/g) || []).length;
-    return Math.ceil(cjk + (str.length - cjk) / 4);
-}
-
-/**
- * Why the whole document can't go out in one call, or null when it fits
- * (or the limits are unknown).
- * @param {string} text
- * @param {{contextLength: number|null, maxOutputTokens: number|null}|null} limits
- * @param {string} [reasoningEffort] - Reserves THINKING_RESERVE_TOKENS for it
- * @returns {string|null}
- */
-function wholeDocumentMisfit(text, limits, reasoningEffort = '') {
-    if (!limits) return null;
-    const inputTokens = estimateTokens(text) + PROMPT_OVERHEAD_TOKENS;
-    const thinkingTokens = THINKING_RESERVE_TOKENS[reasoningEffort] || 0;
-    const outputTokens = Math.ceil(estimateTokens(text) * SINGLE_PASS_OUTPUT_RATIO) + thinkingTokens;
-    const thinkingNote = thinkingTokens ? `, including ~${thinkingTokens.toLocaleString()} for thinking` : '';
-    if (limits.contextLength && inputTokens + outputTokens > limits.contextLength) {
-        return `the document (~${inputTokens.toLocaleString()} tokens) plus its entries (~${outputTokens.toLocaleString()} tokens${thinkingNote}) exceed the model's ${limits.contextLength.toLocaleString()}-token context`;
-    }
-    if (limits.maxOutputTokens && outputTokens > limits.maxOutputTokens) {
-        return `its entries (~${outputTokens.toLocaleString()} tokens${thinkingNote}) would exceed the model's ${limits.maxOutputTokens.toLocaleString()}-token output limit`;
-    }
-    return null;
-}
-
-/**
  * Call overrides for batches when a reasoning effort is set: thinking tokens
  * come out of max_tokens, so the batch gets the model's own output limit (or
  * Max Output Tokens plus the thinking reserve when the limit is unknown), and
@@ -1366,53 +1186,6 @@ function _batchCallOptions(settings, limits) {
             || (settings.reformat_max_output_tokens || DEFAULT_MAX_TOKENS) + THINKING_RESERVE_TOKENS[effort],
         timeoutMs: Math.max(settings.reformat_timeout_ms || DEFAULT_TIMEOUT_MS, REASONING_MIN_TIMEOUT_MS),
     };
-}
-
-/**
- * Sends the whole document in one call, twice at most. Batch size and the
- * Max Output Tokens setting don't apply: max_tokens is the model's own
- * output limit. Returns null when both attempts fail or the reply was cut
- * off, so the caller falls back to batches.
- * @returns {Promise<{results: object[]}|null>}
- */
-async function _runWholeDocument({ batch, settings, warnings, contentType, onProgress, abortSignal }) {
-    const limits = await _getModelLimits(settings);
-    const misfit = wholeDocumentMisfit(batch.text, limits, _resolveReasoningEffort(settings));
-    if (misfit) {
-        warnings.push(`Whole-document mode skipped: ${misfit}. The document was processed in batches instead.`);
-        log.lifecycle(`[Auto-Reformat] Whole-document mode skipped: ${misfit}`);
-        return null;
-    }
-
-    const callOptions = {
-        maxTokens: limits?.maxOutputTokens ?? null,
-        timeoutMs: settings.reformat_single_pass_timeout_ms || DEFAULT_SINGLE_PASS_TIMEOUT_MS,
-        maxAttempts: 1,
-    };
-    const failures = [];
-    for (let attempt = 1; attempt <= SINGLE_PASS_ATTEMPTS; attempt++) {
-        if (abortSignal?.aborted) {
-            const err = new Error('Auto-Reformat stopped by user');
-            err.name = 'AbortError';
-            throw err;
-        }
-        onProgress?.(attempt, SINGLE_PASS_ATTEMPTS, 'whole');
-        const attemptWarnings = [];
-        try {
-            const { results } = await _processBatches([batch], settings, attemptWarnings, contentType, { callOptions, strict: true, abortSignal });
-            warnings.push(...attemptWarnings);
-            log.lifecycle(`[Auto-Reformat] Whole-document attempt ${attempt} succeeded: ${results.length} entries`);
-            return { results };
-        } catch (err) {
-            if (err instanceof ReformatFatalError || err?.name === 'AbortError') throw err;
-            failures.push(`attempt ${attempt}: ${err?.message || err}`);
-            log.warn(`[Auto-Reformat] Whole-document attempt ${attempt} failed:`, err?.message || err);
-            // The same document hits the same output limit again.
-            if (err instanceof ReformatTruncatedError) break;
-        }
-    }
-    warnings.push(`Whole-document mode failed (${failures.join('; ')}). The document was processed in batches instead.`);
-    return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1556,18 +1329,15 @@ async function _runConsolidationPass({
  * Header-aligned batches are processed in order against an optional Pass 0
  * canonical entry plan and a shared ledger of entries written so far, followed
  * by a selective polish pass on entries assembled across 2+ batches.
- * Whole-document mode (settings.reformat_single_pass, off by default) sends
- * the document in one call and tries it twice; when both fail, or the document
- * can't fit the model, it falls back to the batched path.
  *
  * @param {object} params
  * @param {string} params.text - Full prepared source text
  * @param {string} params.contentType - 'document' | 'url' | 'wiki' | 'youtube'
  * @param {object} params.settings - VectFox settings
  * @param {string} [params.sourceName] - Shown to the model as the root of each batch's heading path
- * @param {(processed: number, total: number, phase?: 'plan'|'whole'|'extract'|'polish'|'link') => void} [params.onProgress]
+ * @param {(processed: number, total: number, phase?: 'plan'|'extract'|'polish') => void} [params.onProgress]
  * @param {AbortSignal} [params.abortSignal]
- * @returns {Promise<{chunks: object[], warnings: string[], batchesProcessed: number, batchesFailed: number, totalBatches: number, mode: 'whole'|'batched'}>}
+ * @returns {Promise<{chunks: object[], warnings: string[], batchesProcessed: number, batchesFailed: number, totalBatches: number, mode: 'batched'}>}
  */
 export async function reformatDocument({
     text,
@@ -1587,86 +1357,57 @@ export async function reformatDocument({
 
     const warnings = [];
     const concurrency = Math.max(1, Math.min(8, settings.reformat_concurrency || DEFAULT_CONCURRENCY));
-    const linkingEnabled = Boolean(settings.reformat_enable_linking_pass);
     const planningEnabled = settings.reformat_enable_planning_pass !== false && !String(settings.reformat_custom_prompt || '').trim();
     const polishEnabled = settings.reformat_enable_polish_pass !== false;
+    const mode = 'batched';
 
-    let rawChunks = null;
-    let mode = 'batched';
-    let batches = [];
-    let skippedSections = [];
+    const targetChars = settings.reformat_batch_chars || DEFAULT_BATCH_CHARS;
+    const { batches, skippedSections } = await _buildBatches(text, targetChars, sourceName);
+    if (batches.length === 0) {
+        return { chunks: [], warnings: ['No content found to reformat.'], batchesProcessed: 0, batchesFailed: 0, failedBatchIndices: [], totalBatches: 0, mode, aborted: false };
+    }
+
     let batchesProcessed = Number(resumeCheckpoint?.nextBatchIndex) || 0;
-    let batchesFailed = 0;
-    let failedBatchIndices = [];
-    let aborted = false;
-    let batchCallOptions = {};
+    const batchCallOptions = _batchCallOptions(settings, _resolveReasoningEffort(settings) ? await _getModelLimits(settings) : null);
 
-    // Skip single-pass mode when resuming a batched checkpoint or retrying specific failed batches
-    if (settings.reformat_single_pass === true && !resumeCheckpoint && !onlyBatchIndices) {
-        const whole = await _buildBatches(text, Infinity, sourceName);
-        skippedSections = whole.skippedSections;
-        if (whole.batches.length === 0) {
-            return { chunks: [], warnings: ['No content found to reformat.'], batchesProcessed: 0, batchesFailed: 0, failedBatchIndices: [], totalBatches: 0, mode, aborted: false };
-        }
-        log.lifecycle(`[Auto-Reformat] Starting: ${contentType}, whole document in one call (${whole.batches[0].text.length} chars)`);
-        const wholeBatch = { ...whole.batches[0], headingPath: sourceName };
-        const outcome = await _runWholeDocument({ batch: wholeBatch, settings, warnings, contentType, onProgress, abortSignal });
-        if (outcome) {
-            rawChunks = outcome.results;
-            batches = whole.batches;
-            batchesProcessed = 1;
-            mode = 'whole';
-        }
-    }
-
-    if (!rawChunks) {
-        const targetChars = settings.reformat_batch_chars || DEFAULT_BATCH_CHARS;
-        ({ batches, skippedSections } = await _buildBatches(text, targetChars, sourceName));
-        if (batches.length === 0) {
-            return { chunks: [], warnings: ['No content found to reformat.'], batchesProcessed: 0, batchesFailed: 0, failedBatchIndices: [], totalBatches: 0, mode, aborted: false };
-        }
-
-        batchCallOptions = _batchCallOptions(settings, _resolveReasoningEffort(settings) ? await _getModelLimits(settings) : null);
-
-        // Pass 0: lightweight canonical entry plan (persisted in checkpoints so resume skips it)
-        let entryPlanText = typeof resumeCheckpoint?.entryPlanText === 'string' ? resumeCheckpoint.entryPlanText : '';
-        const totalBatchChars = batches.reduce((sum, b) => sum + b.text.length, 0);
-        const minPlanChars = typeof settings.reformat_plan_min_chars === 'number'
-            ? Math.max(0, settings.reformat_plan_min_chars)
-            : PLAN_MIN_DOC_CHARS;
-        if (!entryPlanText && planningEnabled && !resumeCheckpoint && !onlyBatchIndices && totalBatchChars >= minPlanChars) {
-            entryPlanText = await _runEntryPlanPass({
-                batches,
-                sourceName,
-                contentType,
-                settings,
-                warnings,
-                abortSignal,
-                callOptions: batchCallOptions,
-                onProgress,
-            });
-        }
-
-        log.lifecycle(`[Auto-Reformat] Starting: ${contentType}, ${batches.length} batch(es), one after another${resumeCheckpoint ? ` (resuming from batch ${resumeCheckpoint.nextBatchIndex || 0})` : ''}${entryPlanText ? ', planned' : ''}${linkingEnabled ? ', linking pass enabled' : ''}`);
-
-        const outcome = await _processBatches(batches, settings, warnings, contentType, {
-            callOptions: batchCallOptions,
+    // Pass 0: lightweight canonical entry plan (persisted in checkpoints so resume skips it)
+    let entryPlanText = typeof resumeCheckpoint?.entryPlanText === 'string' ? resumeCheckpoint.entryPlanText : '';
+    const totalBatchChars = batches.reduce((sum, b) => sum + b.text.length, 0);
+    const minPlanChars = typeof settings.reformat_plan_min_chars === 'number'
+        ? Math.max(0, settings.reformat_plan_min_chars)
+        : PLAN_MIN_DOC_CHARS;
+    if (!entryPlanText && planningEnabled && !resumeCheckpoint && !onlyBatchIndices && totalBatchChars >= minPlanChars) {
+        entryPlanText = await _runEntryPlanPass({
+            batches,
+            sourceName,
+            contentType,
+            settings,
+            warnings,
             abortSignal,
-            resumeCheckpoint,
-            onlyBatchIndices,
-            onBatchCheckpoint,
-            keepPartialOnAbort,
-            entryPlanText,
-            onBatchDone: done => {
-                batchesProcessed = done;
-                onProgress?.(done, batches.length, 'extract');
-            },
+            callOptions: batchCallOptions,
+            onProgress,
         });
-        rawChunks = outcome.results;
-        batchesFailed = outcome.failedCount;
-        failedBatchIndices = outcome.failedBatchIndices || [];
-        aborted = Boolean(outcome.aborted);
     }
+
+    log.lifecycle(`[Auto-Reformat] Starting: ${contentType}, ${batches.length} batch(es), one after another${resumeCheckpoint ? ` (resuming from batch ${resumeCheckpoint.nextBatchIndex || 0})` : ''}${entryPlanText ? ', planned' : ''}`);
+
+    const outcome = await _processBatches(batches, settings, warnings, contentType, {
+        callOptions: batchCallOptions,
+        abortSignal,
+        resumeCheckpoint,
+        onlyBatchIndices,
+        onBatchCheckpoint,
+        keepPartialOnAbort,
+        entryPlanText,
+        onBatchDone: done => {
+            batchesProcessed = done;
+            onProgress?.(done, batches.length, 'extract');
+        },
+    });
+    const rawChunks = outcome.results;
+    const batchesFailed = outcome.failedCount;
+    const failedBatchIndices = outcome.failedBatchIndices || [];
+    let aborted = Boolean(outcome.aborted);
 
     const totalBatches = batches.length;
     if (skippedSections.length > 0) {
@@ -1681,7 +1422,7 @@ export async function reformatDocument({
     linkSubEntriesToParents(chunks);
 
     // Selective polish pass: only refines entries assembled across 2+ batches.
-    if (polishEnabled && mode === 'batched' && !aborted && chunks.length > 0) {
+    if (polishEnabled && !aborted && chunks.length > 0) {
         try {
             await _runConsolidationPass({
                 records: chunks,
@@ -1705,25 +1446,6 @@ export async function reformatDocument({
     // Strip internal batch provenance before returning chunks.
     for (const chunk of chunks) {
         delete chunk._sourceBatches;
-    }
-
-    // The linking pass connects entries that separate batches couldn't see
-    // together; a whole-document call already saw everything. Skip if aborted early.
-    if (linkingEnabled && mode === 'batched' && !aborted && chunks.length > 0) {
-        let linkBatchesDone = 0;
-        await _runLinkingPass({
-            batches,
-            records: chunks,
-            settings,
-            warnings,
-            concurrency,
-            abortSignal,
-            callOptions: batchCallOptions,
-            onTick: () => {
-                linkBatchesDone++;
-                onProgress?.(linkBatchesDone, totalBatches, 'link');
-            },
-        });
     }
 
     // Coverage check: which paragraphs' concrete facts are in no entry?

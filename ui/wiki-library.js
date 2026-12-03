@@ -94,6 +94,7 @@ function isRegexQuery(q) {
  */
 export async function openWikiPicker({ libraryId = null, suggestedTitle = null } = {}) {
     if (pickerState.isOpen) {
+        $('#vectfox_wiki_library_modal').appendTo('body');
         if (libraryId) {
             pickerState.activeLibraryId = libraryId;
             await refreshLibraries();
@@ -107,6 +108,9 @@ export async function openWikiPicker({ libraryId = null, suggestedTitle = null }
             createPickerModal();
             bindModalEvents();
         }
+        // Always move to the end of <body> so it layers above Content Vectorizer
+        // even when Content Vectorizer was recreated after a previous picker open.
+        $('#vectfox_wiki_library_modal').appendTo('body');
         subscribeServiceEvents();
 
         await refreshLibraries();
@@ -135,7 +139,7 @@ export async function openWikiPicker({ libraryId = null, suggestedTitle = null }
         }
 
         await onActiveLibraryChanged({ suggestedTitle });
-        $('#vectfox_wiki_library_modal').fadeIn(200, () => {
+        $('#vectfox_wiki_library_modal').css('display', 'flex').hide().fadeIn(200, () => {
             if (pickerState.connectOpen) {
                 $('#vectfox_wl_connect_url').trigger('focus');
             } else {
@@ -368,6 +372,7 @@ function createPickerModal() {
         </div>
     `;
     $('body').append(modalHtml);
+    $('#vectfox_wiki_library_modal').hide();
 
     // Bind ONCE (SillyTavern / SillyBunny close drawers on mousedown/touchstart)
     $('#vectfox_wiki_library_modal').on('mousedown touchstart', function (e) {

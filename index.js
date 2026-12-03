@@ -313,7 +313,7 @@ const defaultSettings = {
     reformat_max_output_tokens: 16000,  // Output headroom for full-fidelity bodies; models with lower caps still warn via finish_reason
     reformat_temperature: 0.2,
     reformat_timeout_ms: 90000,
-    reformat_concurrency: 2,            // Parallel calls for polish/linking passes (extraction runs one batch at a time)
+    reformat_concurrency: 2,            // Parallel calls for the polish pass (extraction runs one batch at a time)
     reformat_max_body_chars: 3500,      // Oversize-entity ceiling — keeps rich lore articles unsplit; falls back to adaptive splitter above this
     reformat_name_fuzzy_threshold: 0.8, // Hallucination guardrail — min similarity to count a name as source-grounded
     reformat_ledger_detail: 'full',     // What a batch sees of earlier entries: 'full' (text of the ones it mentions) | 'names' (names only; for small models)
@@ -321,10 +321,7 @@ const defaultSettings = {
     reformat_enable_polish_pass: true,   // Selective consolidation pass refining entries assembled across 2+ batches
     reformat_enable_repair_pass: true,  // End-of-run coverage check, reported as warnings (no LLM call; key name kept from the old repair pass)
     reformat_coverage_threshold: 0.5,   // Hidden/power-user — min fact-token recall per paragraph before the coverage check warns
-    reformat_enable_linking_pass: false, // Second LLM pass linking entities across batches — doubles LLM calls per document
-    reformat_single_pass: false,        // Whole document in one LLM call (2 tries), batches as the fallback
     reformat_reasoning_effort: '',      // '' = model default | 'low' | 'medium' | 'high'
-    reformat_single_pass_timeout_ms: 600000,
     reformat_custom_prompt: '',
     reformat_dedup_enabled: true,        // Vector-gated LLM dedup (Option D) after extraction
     reformat_auto_accept_clean: false,   // Opt-in hands-off accept when 0 warnings/conflicts/failed batches

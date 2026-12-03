@@ -1275,41 +1275,6 @@ export function validateConsolidatedEntry(raw, original) {
     return { ok: true, body, relationships };
 }
 
-/**
- * Builds the prompt for the optional cross-batch linking pass. The catalog
- * lists names only (no types or bodies), written exactly as they must be
- * returned, and the caller drops any link whose ends aren't catalog entries.
- *
- * @param {string} text - One batch's source text
- * @param {Array<{name: string, aliases?: string[]}>} entityCatalog - Every merged entry
- * @returns {string}
- */
-export function buildLinkingPrompt(text, entityCatalog) {
-    const catalogLines = (Array.isArray(entityCatalog) ? entityCatalog : [])
-        .map(e => {
-            const aliasSuffix = e.aliases?.length ? `   (also called: ${e.aliases.join(', ')})` : '';
-            return `- ${e.name}${aliasSuffix}`;
-        })
-        .join('\n');
-
-    return `You are linking entries extracted from one document for an AI roleplay memory system.
-
-ENTRIES lists every entry. TEXT is one part of the document. List each relationship the TEXT states between two different entries.
-
-Output a JSON array of {"source": entry name, "target": entry name, "type": a short verb phrase that reads as "<source> <type> <target>", such as "is the mentor of", "is located in" or "governs"}.
-- Write each name exactly as it appears in ENTRIES, without the "also called" part.
-- Give each connection once, in the direction that reads most naturally.
-- Include only connections the TEXT states. If there are none, output [].
-
-ENTRIES:
-${catalogLines}
-
-TEXT:
-${text}
-
-Output only the JSON array.`;
-}
-
 // ---------------------------------------------------------------------------
 // Coverage check (under-extraction guardrail)
 // ---------------------------------------------------------------------------

@@ -26,7 +26,6 @@ import {
     buildConsolidationMessages,
     validateConsolidatedEntry,
     buildStoredText,
-    buildLinkingPrompt,
     computeBatchCoverage,
 } from '../core/reformat-schema.js';
 
@@ -459,33 +458,6 @@ describe('buildStoredText', () => {
         expect(first.split('\n')[0]).toBe('Bulwark (character), part 1 of 3');
         expect(first).toContain('is the mentor of Solaris');
         expect(second).toBe('Bulwark (character), part 2 of 3\nMore.');
-    });
-});
-
-describe('buildLinkingPrompt', () => {
-    const catalog = [
-        { name: 'Victory Plaza', entry_type: 'location', aliases: ['Times Square'] },
-        { name: 'Capital Punishment in the Reich', entry_type: 'concept', aliases: [] },
-    ];
-
-    it('lists every entry by name only, with aliases set apart', () => {
-        const prompt = buildLinkingPrompt('Some section text.', catalog);
-        expect(prompt).toContain('- Victory Plaza   (also called: Times Square)');
-        expect(prompt).toContain('- Capital Punishment in the Reich\n');
-        expect(prompt).not.toMatch(/\[(location|concept)\]/);
-    });
-
-    it('embeds the batch text and asks for one-direction {source, target, type} links', () => {
-        const prompt = buildLinkingPrompt('Executions are held in Victory Plaza.', catalog);
-        expect(prompt).toContain('Executions are held in Victory Plaza.');
-        expect(prompt).toMatch(/"source":.*"target":.*"type":/s);
-        expect(prompt).toMatch(/Give each connection once/);
-    });
-
-    it('handles an empty catalog without crashing', () => {
-        const prompt = buildLinkingPrompt('Text.', []);
-        expect(typeof prompt).toBe('string');
-        expect(prompt).toContain('Text.');
     });
 });
 

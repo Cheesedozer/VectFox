@@ -843,16 +843,6 @@ export function renderSettings(containerId, settings, callbacks) {
                                 <small class="VectFox_hint">How much the model thinks before writing entries (models without thinking ignore it). Thinking counts against the output limit, so with an effort set each batch gets the model's full output limit and at least a 5-minute timeout. More thinking is not always better: Gemini 3.5 Flash Lite kept fewer facts on medium than on its default.</small>
                             </div>
 
-                            <label class="checkbox_label" style="margin-bottom:6px;" title="Sends the whole document to the model in one call, with the model's own output limit instead of Max Output Tokens and no Batch Size. If that call fails it is tried once more; if it fails again, or the document is too long for the model's output limit (about 2.5–3 tokens of entries per token of source, plus thinking), the document is processed in batches as usual. Faster and cheaper than batches, but long replies lose detail: on an 89k-character test document Claude Haiku 5.5 kept 95% of the checked details this way against 97–99% in batches, and Gemini 3.5 Flash Lite and 3.8 Flash summarized (~88% on a shorter one). Batches now avoid duplicate entries on their own, so leave this off unless speed matters more.">
-                                <input type="checkbox" id="VectFox_reformat_single_pass" />
-                                <small>Whole Document in One Response (fallback: batches)</small>
-                            </label>
-                            <div id="VectFox_reformat_single_pass_row" style="display:none; margin-bottom:8px;">
-                                <label for="VectFox_reformat_single_pass_timeout_ms"><small>Whole-document timeout (ms)</small></label>
-                                <input id="VectFox_reformat_single_pass_timeout_ms" type="number" class="vectfox-input" min="60000" step="10000" style="width:140px;" />
-                                <small class="VectFox_hint">One reply for a long document can take several minutes to generate.</small>
-                            </div>
-
                             <label for="VectFox_reformat_batch_chars">
                                 <small>Batch Size: <span id="VectFox_reformat_batch_chars_val">10000</span> chars</small>
                             </label>
@@ -887,10 +877,10 @@ export function renderSettings(containerId, settings, callbacks) {
                             <small class="VectFox_hint">Minimum name-match confidence before the review screen flags an entry as possibly invented by the model. Higher = stricter (more flags, some false positives on close paraphrases).</small>
 
                             <label for="VectFox_reformat_concurrency" style="margin-top:10px; display:block;">
-                                <small>Parallel Polish / Linking Calls: <span id="VectFox_reformat_concurrency_val">2</span></small>
+                                <small>Parallel Polish Calls: <span id="VectFox_reformat_concurrency_val">2</span></small>
                             </label>
                             <input type="range" id="VectFox_reformat_concurrency" class="vectfox-slider" min="1" max="6" step="1" />
-                            <small class="VectFox_hint">How many LLM calls the Polish and Relationship Linking passes run at once. Entry extraction always runs one batch at a time, because each batch builds on the entries written before it.</small>
+                            <small class="VectFox_hint">How many LLM calls the Polish pass runs at once. Entry extraction always runs one batch at a time, because each batch builds on the entries written before it.</small>
 
                             <label for="VectFox_reformat_timeout_ms" style="margin-top:10px; display:block;">
                                 <small>Timeout (ms)</small>
@@ -910,11 +900,6 @@ export function renderSettings(containerId, settings, callbacks) {
                             <label class="checkbox_label" style="margin-top:6px;" title="After extraction, checks that each paragraph's concrete facts (figures, quoted terms, proper-noun phrases) appear somewhere in the entries, and lists the paragraphs that look under-covered as warnings on the review screen. It makes no extra LLM calls and changes no entries.">
                                 <input type="checkbox" id="VectFox_reformat_enable_repair_pass" />
                                 <small>Coverage Check (recommended)</small>
-                            </label>
-
-                            <label class="checkbox_label" style="margin-top:6px;" title="Runs a second LLM pass over the document that cross-references every extracted entry against every section, backfilling relationships the extraction missed. Doubles the number of LLM calls per document.">
-                                <input type="checkbox" id="VectFox_reformat_enable_linking_pass" />
-                                <small>Relationship Linking Pass (2x LLM calls)</small>
                             </label>
 
                             <label for="VectFox_reformat_custom_prompt" style="margin-top:10px; display:block;">
@@ -2803,21 +2788,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             setSetting('reformat_ledger_detail', $(this).val() === 'names' ? 'names' : 'full', { immediate: true });
         });
 
-    $('#VectFox_reformat_single_pass')
-        .prop('checked', settings.reformat_single_pass === true)
-        .on('change', function () {
-            const checked = $(this).prop('checked');
-            $('#VectFox_reformat_single_pass_row').toggle(checked);
-            setSetting('reformat_single_pass', checked, { immediate: true });
-        });
-    $('#VectFox_reformat_single_pass_row').toggle(settings.reformat_single_pass === true);
-
-    _bindNumberField('#VectFox_reformat_single_pass_timeout_ms', 'reformat_single_pass_timeout_ms', {
-        fallback: 600000,
-        min: 60000,
-        initialValue: Number(settings.reformat_single_pass_timeout_ms ?? 600000),
-    });
-
     $('#VectFox_reformat_enable_planning_pass')
         .prop('checked', settings.reformat_enable_planning_pass !== false)
         .on('change', function() {
@@ -2834,12 +2804,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         .prop('checked', settings.reformat_enable_repair_pass !== false)
         .on('change', function() {
             setSetting('reformat_enable_repair_pass', $(this).prop('checked'), { immediate: true });
-        });
-
-    $('#VectFox_reformat_enable_linking_pass')
-        .prop('checked', settings.reformat_enable_linking_pass || false)
-        .on('change', function() {
-            setSetting('reformat_enable_linking_pass', $(this).prop('checked'), { immediate: true });
         });
 
     $('#VectFox_reformat_custom_prompt')

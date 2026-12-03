@@ -2,6 +2,10 @@
  * WIKI PICKER MODAL (SillyTavern & SillyBunny compatible)
  * ============================================================================ */
 
+#vectfox_wiki_library_modal {
+    z-index: 10010;
+}
+
 .vectfox-wl-content {
     max-width: 980px;
     width: 94%;

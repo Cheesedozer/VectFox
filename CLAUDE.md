@@ -64,11 +64,6 @@ Three rules still apply:
   'names' kept 100% but restated 27% of sentences. The default is 'full'
   (optimized for Claude Haiku 5.5 and stronger models); nothing auto-detects
   small models yet.
-- **Whole-document mode still depends on the model**, so
-  `reformat_single_pass` defaults off. On a 31k-char world bible: Claude
-  Haiku 5.5 medium effort 99%; Gemini 3.5 Flash Lite (any effort) and 3.8
-  Flash high ~88% — they summarize long replies. `estimateTokens` (chars/4)
-  under-counted the 89k-char document by ~30% (22k vs 29k real tokens).
 - **The coverage check is report-only.** The per-batch repair call was
   removed: with it off, recall was unchanged, and its "missing facts" were
   mostly "See also" lines and paraphrased words, which produced junk and
