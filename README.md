@@ -1,617 +1,390 @@
-# 🦊 VectFox — Advanced RAG for SillyTavern
+# 🦊 VectFox — Long-Term Memory & RAG for SillyTavern and SillyBunny
 
-> *Persistent memory for long-running roleplay stories*. VectFox delivers LLM-extracted story events, native sparse-vector hybrid search, and scalable performance powered by a real vector database.
+> *Persistent memory for long-running roleplay stories.* VectFox combines LLM-extracted story events, native Qdrant hybrid search, a built-in Wiki Picker & Auto-Reformat pipeline, and a fast unified Database Browser.
 
-![License](https://img.shields.io/badge/license-GPLv3-blue) ![Status](https://img.shields.io/badge/status-Active-brightgreen)
+![Version](https://img.shields.io/badge/version-4.5.0-orange) ![License](https://img.shields.io/badge/license-GPLv3-blue) ![Status](https://img.shields.io/badge/status-Active-brightgreen)
 
-**Languages:** **English** | [繁體中文](README_ZH.md) | [日本語](README_JP.md) | [한국어](README_KR.md)
+**Languages:** **English** | [繁體中文](README_ZH.md) | [日本語](README_JP.md) | [한국어](README_KR.md) *(translations reflect an earlier release and may lag behind English)*
 
 ![](assets/20260514_163417_vectfox.jpg)
 
 ---
 
+## 📑 Contents
+
+- [What is VectFox?](#-what-is-vectfox)
+- [Quick Start (New Users)](#-quick-start-new-users)
+- [Everyday Guide](#-everyday-guide)
+- [How It Works](#-how-it-works)
+- [Hybrid Search: A1 vs A2 vs A3](#-hybrid-search-a1-vs-a2-vs-a3-path)
+- [Key Features & Settings](#-key-features--settings)
+- [Activation Rules & Locks](#-activation-rules--locks)
+- [Auto-Updates](#-auto-updates)
+- [FAQ](#-faq)
+- [Troubleshooting](#-troubleshooting)
+- [Credits & License](#-credits--license)
+
+---
+
 ## 🎯 What is VectFox?
 
-Built on the excellent VectHare foundation, VectFox is a **high-performance long-term memory system for SillyTavern**. It goes well beyond a language-extended fork — all intelligent retrieval logic runs server-side inside a real vector database (Qdrant), a structured event-based approach replaces raw chunk summarization for dramatically more accurate recall, and queries return in under 3 seconds even at 2,000+ messages. Works with virtually any language out of the box, with extra stop-word tuning for English, Japanese, Korean, Traditional Chinese, and Simplified Chinese.
+VectFox is a **long-term memory and lore retrieval (RAG) extension** for **SillyTavern** and **SillyBunny**. It keeps track of both:
 
-I branched the original VectHare to handle the massive scale of my personal [MVU Game Maker](https://github.com/KritBlade/MVU_Game_Maker) projects, which feature:
+- **Your story (EventBase):** Automatically extracts meaningful events from your chat — tagged with characters, locations, items, concepts, importance, and timestamps — so your AI still remembers something that happened 2,000+ messages ago without stuffing your context window.
+- **Your world (ChunkBase & Semantic World Info):** Turns lorebooks, Fandom/MediaWiki/e621 wiki pages, documents, URLs, character cards, and YouTube transcripts into searchable knowledge collections that pull in only the entries relevant to the current scene.
 
-- **Extreme scale: 2,000+ replies per story, with 1,000+ words per reply. Summary retrieval returns in less than 3 seconds**
-- Non-English language support (Japanese, Korean, Traditional/Simplified Chinese). It supports English by default.
-- Strip out all functional tag from [MVU Game Maker](https://github.com/KritBlade/MVU_Game_Maker).
-- Super long term memory that actually works (2000+ messages)
+Most memory extensions rely on rolling summaries that compress older messages into an increasingly blurry paragraph as chats grow past 100–200 messages. VectFox instead stores every meaningful event in a vector database (ideally **Qdrant**, which is free and open source) and retrieves only the 5–10 memories that matter for the current reply — in a couple of seconds, even at 2,000–10,000+ messages.
 
-Ordinary SillyTavern memory extensions completely buckle under this load, especially when there are a lot of functional tags reside inside the story used by [MVU Game Maker](https://github.com/KritBlade/MVU_Game_Maker), which is useless for memory lookup. So, I need something that is able to clean up all these functional tags while maintain high speed vectorization on extreme scale.
-
-Most memory extensions are designed for chats with 100 messages or fewer, and they work perfectly well at that scale. But as the chat grows past that, they're forced to summarize older messages more and more aggressively. You end up with full detail on recent history and a heavily compressed blur for everything older — and there's no real way around it, because you simply can't fit 100+ messages worth of raw context into the prompt or auto-created lorebook entries. Old memory *has* to be compressed, which means detail is lost.
-
-Cars with square wheels will never solve the problem, no matter how much you fine-tune them. I need the right tool for the job. What I actually need is a dedicated vector database backend to properly store all these memories.
-
-***I decided to build an architecturally correct memory system for SillyTavern that is close to a production-like design. Let's make memory hardcore!***
-
-To tackle this, VectFox uses a dedicated vector database that stores **every single meaningful event** from the chat. Whether it's the first message or the 2,000th, every meaningful event stays in the database and is always available for SillyTavern to search.  I want a production grade memory vector system for SillyTavern which is scalable to 10k+ messages and round trip time within seconds.
-
-### The Problem It Solves
-
-- 🧠 **The original VectHare doesn't think about what's worth remembering.** VectFox adds an LLM-driven **EventBase** extraction layer on top: the AI decides which moments are meaningful events and tags each event with the characters, items, locations, and concepts involved.
-- 🤖 **The original VectHare doesn't reason about your query** — it only matches surface-level text similarity. VectFox adds optional **Agent Mode** that uses a small LLM to plan multi-angle searches, surfacing memories your raw query wouldn't have found on its own.
-- 😩 Strip out all functional tags used by [MVU Game Maker](https://github.com/KritBlade/MVU_Game_Maker) before memory storage.
-- 🧠 Adding story-based memory on top of character-based memory in [MVU Game Maker](https://github.com/KritBlade/MVU_Game_Maker).
-- 💸 Long conversations choke your token budget with irrelevant history.
-- ✍️ You no longer need to manually edit context to remind characters of key events.
-- 🎯 **Garbage in → Garbage out.** Summarizing raw chat into unstructured text blobs and vectorizing them produces noisy, low-signal retrieval. EventBase enforces a **strict structured format** (`characters`, `items`, `locations`, `concepts`, `keywords`, `importance`, `DateTime`) stored natively in the vector DB — not just text chunks. Agent Mode then queries this highly structured data with **targeted structural queries** (filtering by character, concept, location), dramatically increasing hit rate compared to pure text similarity over unstructured summaries.
-
-**VectFox Solution:** Use **Qdrant** as a dedicated vector database that stores every meaningful event from the chat, no matter how long it gets. For users who aren't ready to run an extra service, a **"light" version using the A1 and A2 paths** runs on SillyTavern's built-in vector store with no additional software — it shares many features of the full vector DB at smaller scale. When you're ready for a real long-term memory system, upgrade to the **A3 path** with Qdrant.
-
-Note: Qdrant is free and open source
+VectFox works with virtually any language out of the box, with extra stop-word tuning for **English, Japanese, Korean, Traditional Chinese, and Simplified Chinese**.
 
 ### What VectFox is NOT trying to solve
 
-VectFox is a **memory** system, not a tracker. It does not track quest progress, character stats, or live world state. For that, pair it with [MVU Game Maker](https://github.com/KritBlade/MVU_Game_Maker) — a character-based tracking system with a built-in GUI for quests, characters, and stats. Running both together covers roughly 90% of the memory and state problems that plague long-form SillyTavern roleplay.
+VectFox is a **memory** system, not a live game-state tracker. It does not track HP bars, quest counters, or inventory tables. If you use a tracker extension such as [MVU Game Maker](https://github.com/KritBlade/MVU_Game_Maker), VectFox pairs cleanly with it and includes built-in text-cleaning rules to strip functional/status tags before memory extraction.
+
+---
+
+## 🚀 Quick Start (New Users)
+
+New to VectFox? Follow these 5 steps to go from install to working long-term memory.
+
+### Choose your storage backend
+
+| Backend | Best for | Setup needed |
+| --- | --- | --- |
+| **Qdrant Cloud (Free) ⭐ Recommended** | Any long chat (200–10,000+ msgs), wikis, multilingual/CJK, best search accuracy (**A3 hybrid**) | Free [Qdrant Cloud](https://qdrant.tech/) account (4 GB free ≈ 100,000+ messages) + Similharity plugin |
+| **Local Qdrant** | Lowest latency, offline/private storage, same **A3 hybrid** accuracy | Local Docker container ([Qdrant install guide](Doc/Qdrant_install.md)) + Similharity plugin |
+| **Standard (Basic Mode)** | Quick test with zero external services (**A1/A2 hybrid** on SillyTavern's built-in Vectra) | None (Similharity plugin optional, recommended for viewing/editing entries) |
+
+---
+
+### Step 1: Install VectFox
+
+1. Open **SillyTavern** (or **SillyBunny**) in your browser.
+2. Open the **Extensions** panel (puzzle piece icon) and click **Install Extension**.
+3. Paste the repository URL and click **Install**:
+   ```
+   https://github.com/Cheesedozer/VectFox
+   ```
+
+---
+
+### Step 2: Install the Similharity Server Plugin
+
+**Required for Qdrant (Cloud or Local).** Optional for Standard (Basic Mode), though installing it unlocks entry browsing/editing and richer metadata.
+
+1. Open a terminal in your SillyTavern (or SillyBunny) `plugins` folder and clone the plugin branch:
+   ```bash
+   cd SillyTavern/plugins   # or SillyBunny/plugins
+   git clone -b Similharity-Plugin https://github.com/Cheesedozer/VectFox.git similharity
+   ```
+   > 💡 **No `npm install` needed:** Similharity v3.4.0+ has zero external npm dependencies.
+2. Open your `config.yaml` (usually `SillyTavern/config.yaml` on Windows or `SillyTavern/config/config.yaml` on Linux/macOS) and enable server plugins:
+   ```yaml
+   enableServerPlugins: true
+   ```
+3. **Restart SillyTavern / SillyBunny.**
+
+<details>
+<summary>Compare what the Similharity plugin unlocks on Standard vs Qdrant</summary>
+
+| Feature | Standard (no plugin) | Standard + plugin | **Qdrant (Cloud or Local) ⭐** |
+| --- | --- | --- | --- |
+| Event search & injection | ✅ Full | ✅ Full | ✅ Full |
+| Embedding & vectorization | ✅ Works | ✅ Works | ✅ Works |
+| Keywords stored in DB | ❌ Local settings only | ✅ Stored in DB | ✅ Stored in DB |
+| Event importance in re-rank | ❌ Not available | ⚠️ Stored, not re-ranked | ✅ Stored & used in re-rank |
+| View & edit entries in Database Browser | ❌ Not available | ✅ Available | ✅ Available |
+| Search algorithm | A1/A2 hybrid | A1/A2 hybrid | **A3 hybrid (full-corpus sparse + dense)** |
+| Scale ceiling | Hundreds of events | Hundreds of events | **10,000+ messages, stays fast** |
+
+</details>
+
+---
+
+### Step 3: Connect Your Backend & API Keys
+
+1. Open the **Extensions** panel → expand **VectFox - Advanced RAG**.
+2. Click **Advanced Settings (All Tabs & Fine-Tuning)** and open the **Core** tab.
+3. **If using Qdrant Cloud:**
+   - Sign up for a free cluster at [qdrant.tech](https://qdrant.tech/) and copy your **Cluster URL** and **API Key**.
+   - Under **Vector Backend**, select **Qdrant**, enable **Qdrant Cloud**, and paste your **URL** and **API Key**.
+   - *(If using Local Qdrant instead, leave Qdrant Cloud unchecked — default `localhost:6333` works out of the box. See [Doc/Qdrant_install.md](Doc/Qdrant_install.md).)*
+4. **Add your API key** under **Embedding Provider** / **Summarize Before Store** (for example, an **OpenRouter** API key — SillyTavern stores it securely in its server-side secrets store, never in plain text).
+5. Collapse **Advanced Settings** — you won't need it again for day-to-day use.
+
+---
+
+### Step 4: Pick a Preset & Models in Simple View
+
+At the top of VectFox settings is **Simple View**, which gives you everything you need without touching sliders:
+
+1. **Choose a Preset Profile:**
+   - **Balanced RP (Recommended):** Great starting point for long roleplay chats with wikis and lorebooks — clean chronological memories, low token cost, fast turns.
+   - **Deep Recall:** Pulls deeper history and lore and turns on gated **Agent Mode** for mysteries, investigations, or lore-heavy campaigns.
+   - **Fast & Lean:** Minimum prompt tokens and fastest replies.
+
+   > 💡 Presets automatically calibrate your similarity floor for your active embedding model and **never overwrite** your API keys, endpoints, or model choices.
+
+2. **Choose your Embedding Model & Extraction LLM:**
+   - **Recommended v4.5 defaults (best quality, calibrated out of the box):**
+     - **Embedding:** `google/gemini-embedding-2` (via OpenRouter)
+     - **Extraction / Auto-Reformat LLM:** `anthropic/claude-haiku-5.5` (via OpenRouter)
+   - **Great budget alternatives:**
+     - **Embedding:** `qwen/qwen3-embedding-8b` (via OpenRouter — very cheap, strong multilingual/CJK, auto-calibrated by presets) or local Ollama / Transformers models
+     - **Extraction / Auto-Reformat LLM:** `google/gemini-3.1-flash-lite` or `openai/gpt-4o-mini` (via OpenRouter — very low cost and fast)
+   - *(Model IDs on OpenRouter can change over time; click the model browser button under **Advanced Settings → Core** if you want to verify exact IDs.)*
+
+3. **Set Story Language** to match your chat (`Auto / English / Mixed`, `Simplified Chinese`, `Traditional Chinese`, or `Japanese`).
+   > ⚠️ Pick your **Story Language** and **Embedding Model** *before* vectorizing a chat — both are locked per Qdrant collection once created.
+
+---
+
+### Step 5: Verify Setup & Vectorize Your First Chat
+
+1. Click **Diagnostics** in Simple View and confirm the health checks pass (Similharity plugin detected, Qdrant reachable, embedding provider ready).
+2. **Open an active chat** in SillyTavern (don't stay on the welcome screen).
+3. In Simple View, click **Vectorize Content** → choose **Chat History** → click **Vectorize**.
+   - VectFox extracts structured events from your existing messages and automatically activates the collection for this chat.
+4. Check **Auto-Sync Chat** in Simple View. From now on, VectFox automatically extracts and saves new events as you chat!
+
+---
+
+## 📘 Everyday Guide
+
+Once you're set up, nearly everything happens from three buttons at the top of VectFox: **Vectorize Content**, **Database Browser**, and **Diagnostics**.
+
+### Adding Wikis, Documents, Lorebooks & Character Cards
+
+Click **Vectorize Content** and choose a source type:
+
+- **Wiki Page (Built-in Wiki Picker — no extra plugin needed):**
+  1. Paste any **Fandom**, **MediaWiki**, or **e621/e926** URL (even a direct article link or localized wiki like `/es/`).
+  2. Click **Search & Pick Pages** to search live page titles and browse categories.
+  3. Tick the pages you want into the **Selected** pane and click **Continue**.
+  4. VectFox downloads only uncached pages using MediaWiki's rendered HTML API — preserving infoboxes, tables, tabbers, `Trivia`, and `Quotes` while stripping navboxes, galleries, refs, and boilerplate — and saves them to a persistent browser **Cache** tab so you never have to re-scrape. *(Optional local title-only indexing for `/regex/` searches is available under the picker's **Advanced** tab.)*
+- **Documents, URLs & YouTube Transcripts + Optional Auto-Reformat:**
+  - Upload `.txt`/`.md`/documents, paste a URL, or pull a transcript.
+  - For messy or long sources (like a 100-page wiki or world bible), click **Run Auto-Reformat** before vectorizing. An LLM reorganizes the source into clean per-entity/per-topic entries, deduplicates overlaps using vectors, checkpoints every batch to browser IndexedDB (so you can **Cancel & Resume** safely if anything interrupts), and shows a hands-off **Flagged / Merged / All** review screen so you only check items that need attention.
+- **Lorebooks / Semantic World Info:**
+  - Turn on **Semantic World Info** in Simple View (or open **Advanced Settings → WorldInfo**) to vectorize your lorebooks so entries trigger by *meaning* as well as keywords.
+
+### Finding, Editing & Managing Entries in the Database Browser
+
+Click **Database Browser** to inspect everything VectFox has stored:
+
+- **Find any entry fast:** The search bar sits right at the top.
+  - Type a character, place, or phrase and press **Enter** for an instant, free **Exact Text** search (matched words highlighted, title matches ranked above casual mentions).
+  - Click **AI Search** when you only remember roughly what happened and want meaning-based search.
+  - **Topic tags** appear automatically from your results — click any tag to narrow down without re-querying. Use `↑`/`↓` and `Enter` to jump straight into an entry.
+- **See what's active at a glance:** Use the single filter bar (**All / Active here / Paused**, Type, Sort, **Show other personas**) to narrow the list. Every card shows clear status/warning pills (**Active here**, **Empty**, **Wrong embedding model**, **Paused**).
+- **One-click everyday controls on each card:**
+  - **Use here / Active here** — toggle whether this collection is active in your current chat.
+  - **View Entries** — opens the **Entry Viewer** where you can filter, read, edit text in a clean `<textarea>`, and click **Save Changes** (or **Discard**). Edits and deletes sync immediately back to open search results.
+  - **Settings & Locks** — opens one unified panel with a plain-English **Status Check** (explaining *why* a collection is or isn't retrieving, plus a one-click **Re-embed now** fix for Qdrant model mismatches), inline **Chat** and **Character** locks, and activation rules.
+  - **`⋯` menu** — holds less frequent actions: **Pause/Enable**, **Rename**, **Export JSON**, **Export PNG**, **Switch Model**, **Re-embed**, and **Delete**.
+- **Bulk actions & tools:**
+  - Click **Select** in the filter bar to tick multiple collections and **Enable**, **Pause**, or **Delete** them together (one confirmation prompt).
+  - Header buttons give you **Refresh**, **+ Import** (JSON/PNG backups), and **Tools ▾** (**Entry Size Check** to spot oversized chunks and **Clear Saved Source Copies** to free browser storage from old Auto-Reformat originals).
 
 ---
 
 ## 🧠 How It Works
 
-Vector search is like a really smart "find" function. Instead of matching exact words, it matches **meaning** — type "I'm hungry" and it can find a message that said "let's grab lunch" because the *meaning* is similar.
+Vector search works like a smart "find" function: instead of only matching literal words, it matches **meaning** — typing *"I'm hungry"* can find a memory that said *"let's grab lunch"*. VectFox builds three layers on top of that:
 
-VectFox is built around two ideas that work together:
+### 1. EventBase — structured events, not summary-per-reply
 
-### 1. EventBase — events extracted from windows, not summary-per-reply
+Ordinary memory extensions summarize each reply (or group of replies) into one flat blob of text. That blurs event boundaries: a 100-sentence reply might contain 5 major plot beats buried in banter, while the next reply has zero events.
 
-Most memory extensions take each/several AI replies and summarize it into one blob of text. That sounds fine until you look at what's actually in a reply:
-
-- A 100-sentence reply might contain **5 meaningful events** (a fight, a discovery, a promise, an item swap, a relationship beat) buried in 95 sentences of filler dialogue, scene-setting, and chitchat
-- Another reply might contain **zero events** — just banter
-- A third might pack **1 event** into 1000 words.
-
-Summary-per-reply flattens all three cases into "one blob per reply" — losing event boundaries, mixing important beats with filler, and producing the same data shape whether anything actually happened or not.
-
-**EventBase looks at a window of recent messages and extracts 0, 1, or many structured events** depending on what actually occurred. Each event is its own record with rich metadata (`characters`, `locations`, `items`, `concepts`, `importance`, `DateTime`, etc.) — not just a description string.
-
-If Tav had a long shopping trip with Astarion across 100 sentences of conversation among 3 other teammates and background story noise, EventBase might extract one event out of that wall of text:
-
-```
-{
-event_type:    item_acquired
-importance:    6
-text:          Tav and Astarion shopped for armor in Baldur's Gate. Astarion mocked the prices.
-               Tav bought a leather chestpiece for 80gp.
-DateTime:      1492-08-15T14:00:00
-cause:         Tav needed better armor before the Gauntlet of Shar expedition
-result:        Tav now wears the leather chestpiece; 80gp spent from party funds
-characters:    [Tav, Astarion]
-locations:     [Baldur's Gate, Sorcerous Sundries district]
-factions:      []
-items:         [leather chestpiece, 80gp]
-concepts:      [armor shopping, party economy]
-keywords:      [armor, leather, chestpiece, gold, shopping]
-open_threads:  [Gauntlet of Shar preparation]
-should_persist: false
-
-}
-```
-
-Later when you mention "remember the shopping trip?", VectFox retrieves **the event** — not 100 raw sentences, and not a blurry summary that averaged the shopping trip with the unrelated banter that surrounded it.
-
-### 2. Why a dedicated vector DB is the natural fit
-
-If you only do summary-per-reply, you don't really *need* a vector database. You're producing ~1 blob per reply, always the same shape, and you re-summarize them recursively as the chat grows. A simple text file would do — and that's exactly why many older memory extensions never bothered with a real DB.
-
-But once you commit to EventBase, the picture changes:
-
-- 2,000 replies → potentially **1,000–3,000 structured events** (some replies extract several, some extract none)
-- Each event has rich fields: characters, locations, items, concepts, keywords, importance, timestamps
-- You need to find the relevant 5–10 events by **meaning + keyword + metadata filtering**, in real time, while the user is mid-conversation
-
-That's exactly the workload a **dedicated vector database like Qdrant is designed for**: many small structured records with both dense vector similarity and sparse keyword search, plus metadata filtering, plus global BM25 weighting across the full corpus. Trying to do this with a flat file of summaries would mean linear scans, no keyword indexing, no metadata filters, and no scale beyond a few hundred entries.
-
-EventBase doesn't *force* you onto Qdrant — the A1/A2 light paths run on SillyTavern's built-in Vectra. But once your chat passes a few hundreds events, Qdrant is the storage layer that was actually built for this shape of data.
-
-### 3. Agent Mode — let an AI plan your search (optional, Qdrant / A3 only)
-
-Plain vector search has one weakness: it can only search for what you literally typed. Ask *"do you remember why I paid the ransom?"* and the search looks for events matching those words. But the real answer might involve the kidnapping that led to the ransom, the negotiation where the price was decided, and your character's reaction afterward — and your raw question doesn't mention any of those.
-
-**Agent Mode adds a small "planner" LLM** that reads your recent chat plus the top semantic matches, then asks: *"What other angles should I search for to really answer this?"* It outputs 1–4 follow-up queries that fan out in parallel against Qdrant.
-
-**Concrete example.** You type:
-
-> *I say to Mayla, "Do you remember why I paid your ransom back then?"*
-
-Without Agent Mode the search finds:
-
-- ✓ The ransom payment event itself (direct keyword match on "ransom")
-
-With Agent Mode the planner adds these angles automatically (illustrative planner output for this kind of query):
+**EventBase** inspects a window of recent messages and extracts **0, 1, or many structured events** depending on what actually happened:
 
 ```json
 {
-  "queries": [
-    "Critblade ransom Mayla reason",
-    "Mayla past fear of abandonment",
-    "Critblade promise to help find her father",
-    "Mayla leadership challenge moment"
-  ],
-  "filters": {
-    "characters_any": ["Critblade", "Mayla"],
-    "concepts_any": ["ransom", "abandonment", "leadership"]
-  }
+  "event_type": "item_acquired",
+  "importance": 6,
+  "text": "Tav and Astarion shopped for armor in Baldur's Gate. Astarion mocked the prices. Tav bought a leather chestpiece for 80gp.",
+  "DateTime": "1492-08-15T14:00:00",
+  "cause": "Tav needed better armor before the Gauntlet of Shar expedition",
+  "result": "Tav now wears the leather chestpiece; 80gp spent from party funds",
+  "characters": ["Tav", "Astarion"],
+  "locations": ["Baldur's Gate", "Sorcerous Sundries district"],
+  "factions": [],
+  "items": ["leather chestpiece", "80gp"],
+  "concepts": ["armor shopping", "party economy"],
+  "keywords": ["armor", "leather", "chestpiece", "gold", "shopping"],
+  "open_threads": ["Gauntlet of Shar preparation"],
+  "should_persist": false
 }
 ```
 
-Four parallel Qdrant searches return:
+Later, asking *"armor for the dungeon"* matches via `concepts`/`open_threads`, while *"Astarion 80gp"* hits via `characters`/`items`/`keywords`. Only the relevant events are injected in a compact chronological format (with soft token budgets and recent-context deduplication so events already visible in chat aren't repeated).
 
-- ✓ The ransom payment (direct)
-- ✓ Mayla's past fear of abandonment (emotional context)
-- ✓ The promise to find her missing father (a related narrative beat the planner inferred from recent chat context)
-- ✓ The leadership-challenge moment (a related arc the planner pulled in)
+### 2. EventBase vs Traditional Memory Extensions
 
-All four merge with the original search and feed the same 4-weight re-ranker. The main reply LLM then has the **full causal chain plus emotional context** instead of just the moment of payment.
+| Aspect | 📝 Rolling Summary *(most extensions)* | ✂️ Raw Chunking *(older vector RAG)* | 🧬 EventBase *(VectFox)* |
+| --- | --- | --- | --- |
+| **What gets stored** | One ever-growing summary blob | Raw chat messages cut into chunks | Structured event records with rich metadata |
+| **At 100 messages** | Mostly intact | Intact | Intact |
+| **At 200+ messages** | Heavily compressed — names & details drift | Budget overflow — older chunks drop out | **Intact** — old events stay in DB, surfaced by relevance |
+| **At 1,000+ messages** | Effectively a blur | Noisy retrieval over raw filler text | **Intact** — pulls only the 5–10 events relevant to the scene |
+| **Retrieval signal** | None (whole summary always injected) | Dense similarity over raw text | Dense + BM25/sparse hybrid over text + structured fields |
+| **Core tradeoff** | Detail is thrown away to save space | Retrieval noise grows with chat length | **Detail is kept; irrelevance is filtered** |
 
-**Why Agent Mode pairs with A3 (Qdrant)**:
+> 💡 **Tip on phrasing:** Retrieval is driven by your recent messages. Anchoring a callback with **story-meaningful words** (*"Do you remember why I paid the ransom?"*) retrieves much better than incidental numbers (*"why I paid 2,000 bucks?"*). Qdrant (A3) is more forgiving than Standard (A1/A2) because its sparse index searches every event in the database directly.
 
-- Each planner query is a separate Qdrant call. Qdrant fanout completes in 1–3 seconds for 4 parallel queries.
-- AgentMode requires Qdrant — on the Standard backend it skips entirely (logs `mode=SKIPPED reason=requires_qdrant_backend`) and just returns the pre-search unchanged. No graceful degradation, by design.
-- Qdrant's payload filters (`characters_any`, `locations_any`, `factions_any`, `items_any`, `concepts_any`, `event_type_any`, `importance_gte`) let the planner narrow each search precisely — the standard backend doesn't expose these.
+### 3. Agent Mode — LLM-planned multi-angle search (Optional, Qdrant / A3 only)
 
-**Cost & latency**: ~$0.0002 with GPT-4o-mini or Haiku as the planner, ~2–5 seconds added per turn. It's purely additive — never replaces normal search, and falls back cleanly to the standard flow if the planner fails. Configure it in the dedicated **AgentMode** tab; default off.
+Plain vector search only searches for what you literally typed. Ask *"Do you remember why I paid your ransom?"* and the full answer might involve the kidnapping, the negotiation, and a promise made afterward — none of which literally contain the word "ransom."
 
-> 💡 Agent Mode works best on **reflective questions** ("why...", "remember when..."), **vague callbacks** ("that thing about my father"), and **cause-chain queries** where the literal user message doesn't contain the search anchors. For direct lookups where your message already contains the right keywords, the standard pre-search already does most of the work; Agent Mode is incremental polish.
+When enabled (via the **Deep Recall** preset or **Advanced Settings → AgentMode**):
 
-### 🧠 Difference between traditional memory extensions
-
-Most existing memory extensions use one of two approaches. Both lose detail as the chat grows. Here's why — and how EventBase avoids it:
-
-| Aspect                      | 📝 Rolling Summary<br>*(most "memory" extensions)*                      | ✂️ Raw Chunking<br>*(older vector RAG)*                              | 🧬 EventBase<br>*(VectFox)*                                                                         |
-| --------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| **What gets stored**        | One ever-growing summary text                                            | Every message cut into raw chunks                                     | Structured event records with metadata                                                               |
-| **At msg 100**              | Mostly intact                                                            | Intact                                                                | Intact                                                                                               |
-| **At msg 200**              | Heavily compressed — names, numbers, and one-off details drift or vanish | Token budget overflow — older chunks score-pruned or dropped          | **Intact** — old events still in DB, surfaced by relevance                                           |
-| **At msg 1,000+**           | Effectively a blur                                                       | DB bloat; retrieval gets noisy because raw chunks are low signal      | **Intact** — only the few events relevant to the current scene are pulled                            |
-| **What "compression" does** | Re-summarizes the summary recursively, so every pass loses information   | None — but no synthesis either; raw text is hit-or-miss for retrieval | One-time, semantic — extracts*the meaningful event* and drops filler. Detail in the event itself is preserved. |
-| **Retrieval signal**        | None — the whole summary is always injected                              | Vector similarity over raw text (catches paraphrases but also noise)  | Vector + BM25 hybrid over rich fields (`characters`, `items`, `locations`, `concepts`, `keywords`, `open_threads`, plus dense meaning) |
-| **Where detail goes**       | Lost forever once compressed                                             | Lost when chunk drops below score threshold                           | **Doesn't go anywhere** — events live in the vector DB and surface when relevant                     |
-| **What gets injected**      | The whole running summary (every turn, every time)                       | A few semantically-close raw messages                                 | Only the events that matter for the current message                                                  |
-
-**The core insight:** rolling summaries lose detail because they *throw away* old content to make room. Raw chunking loses detail because *retrieval breaks* at scale. EventBase keeps every meaningful event around forever — and lets vector + keyword search decide which 5–10 of them are worth showing the AI right now. Detail isn't compressed; **irrelevance is filtered**.
-
-> 💡 **The way you phrase your message has a big impact on what gets retrieved.** Because retrieval is driven by the text of your reply, the words you use matter. For example, *"Mayla, Do you remember why I paid the ransom?"* and *"Mayla, Do you remember why I paid 2,000 bucks?"* will return very different events — "ransom" pulls in every event tied to that storyline (the kidnapping, the negotiation, the drop-off), while "2,000 bucks" mostly matches events that literally mention the number 2,000. If you want the AI to recall a specific scene, anchor your message with the **story-meaningful words** from that scene rather than incidental details like exact numbers.
->
-> In side-by-side testing on a 1,500-event chat, A3 (Qdrant) ranked the ransom events at **#1 / #2** for the well-anchored query and still surfaced them at the top for the numeric-detail query. A1 / A2 (standard backend) *did* find the same ransom events but ranked them lower (around **#3 / #5** for the well-anchored query, often outside the top events that actually get injected into the prompt). The difference is structural — A3 searches the full corpus via a sparse keyword index, while A1 / A2 score only the candidates the dense vector layer happened to surface (see the Path comparison below). Anchor wording matters on every backend; A3 is just more forgiving when you guess wrong.
+- **Multi-angle planning:** A small planner LLM reads recent turns plus initial pre-search hits and fans out 1–4 parallel Qdrant queries with structured entity filters (`characters_any`, `locations_any`, `concepts_any`, `importance_gte`, etc.).
+- **Cross-pipeline lore search:** The planner can also emit `0–2` `lore_queries` that fan out in parallel into your active ChunkBase wikis and lorebooks.
+- **Smart Turn Gate (on by default):** Automatically skips the planner on short or routine messages when the normal pre-search already found strong hits — saving both latency and API cost.
+- **Purely additive & safe:** If the planner times out or fails, VectFox falls back seamlessly to the standard pre-search results. Leave provider/model blank in the **AgentMode** tab to inherit your summarizer model.
 
 ---
 
 ## 🔍 Hybrid Search: A1 vs A2 vs A3 Path
 
-VectFox combines **two signals** to find the best results:
+VectFox combines **two signals** to rank memories:
 
-- **Signal 1 - Vector similarity** — meaning-based ("hungry" matches "let's grab lunch")
-- **Signal 2 - BM25 keyword score** — exact word match ("Astarion" matches "Astarion")
+- **Signal 1 — Vector similarity:** Matches *meaning* ("hungry" ↔ "let's grab lunch")
+- **Signal 2 — BM25 / sparse keywords:** Matches *exact names and terms* ("Astarion" ↔ "Astarion")
 
-There are **three paths** for combining them, depending on backend and settings:  (From your browser to dedicated vector database on a docker)
+How those two signals combine depends on your backend:
 
 ### A1 — Standard backend + BM25
+Finds the top ~100 dense candidates by meaning, then re-scores those 100 with BM25 keywords (`α·vector + β·bm25`). Fast and lightweight, but cannot find a keyword match that wasn't already in the top ~100 dense candidates.
 
-VectFox first finds about **100 events that *feel* related** to your message (by meaning), then re-checks only those 100 for your exact words and blends the two scores. It's fast and light, so it's a good fit for slower computers.
+### A2 — Standard backend + Hybrid *(best without Qdrant)*
+Ranks the same ~100 dense candidates twice (meaning + BM25) and blends them with **RRF (Reciprocal Rank Fusion)** plus a dual-signal bonus for entries that rank well on both. Still bounded by the initial ~100 dense candidates.
 
-**The catch:** if the event with the perfect keyword wasn't in that first batch of 100, it never gets looked at — it's invisible to the keyword step.
-
-<details>
-<summary>⚙️ Technical detail</summary>
-
-Browser does a vector search to get the top ~100 candidates, then computes BM25 keyword scores on just those candidates. Simple weighted sum: `α × vectorScore + β × bm25Score`.
-
-</details>
-
-### A2 — Standard backend + Hybrid (Recommend for most users that don't go the A3 path)
-
-Same first step as A1 — grab the ~100 events that *feel* related — but A2 is **smarter about ordering** them. It ranks that same batch two ways (once by meaning, once by keyword), blends the two lists, and gives a bonus to events that score well on *both* signals. Recommended for most users who aren't on A3.
-
-**The catch:** it's the same as A1's. A2 can only re-order the 100 events it already grabbed — it still can't pull in a keyword match that was missed in that first step. (Only A3 fixes this.)
+### A3 — Qdrant native sparse + server-side RRF + formula rerank *(best accuracy)*
+Searches your **entire collection** with both dense vectors (meaning) and sparse vectors (keywords + 2× title boost) in parallel inside Qdrant, fuses them server-side via native RRF, applies the 4-weight importance/recency/persistence rerank formula, and filters out low-importance or recent-context events — all in **one server round-trip**. Even a rare keyword buried in a single event from 1,500 messages ago surfaces directly.
 
 <details>
-<summary>⚙️ Technical detail</summary>
+<summary>⚙️ Compare A1, A2, and A3 side by side</summary>
 
-Browser does a vector search to get the top ~100 candidates, then ranks **the same candidate pool** two ways — once by vector similarity, once by BM25 — and fuses the two ranked lists via:
-
-- **RRF (Reciprocal Rank Fusion)** — combines results by *position* in each list instead of raw score
-- **Dual-signal bonus** — results that appear in *both* lists get up to +8% boost; single-signal results take a small penalty (×0.55 vector-only / ×0.60 text-only)
-
-> ⚠️ **A2 is not independent sparse retrieval.** Both ranked lists are drawn from the *same dense ANN candidate pool*. BM25 can re-order what the dense layer already returned, but it cannot surface a keyword-only match that the dense ANN missed. Only **A3** stores a true sparse vector per event and runs sparse retrieval over the full corpus.
-
-**Example:** Searching "Astarion drinks blood." If the dense ANN returned an event mentioning Astarion and blood (e.g. because "vampires/hunger" is semantically close), both rankings will surface it and the dual-signal bonus pushes it up. If a rare keyword-only event is outside the top-100 window, A2 won't find it — A3 would.
-
-</details>
-
-### A3 — Qdrant native sparse + server-side RRF + formula rerank (best accuracy)
-
-A3 is the big upgrade. Instead of grabbing ~100 events first, Qdrant searches your **entire history two ways at once** — by meaning **and** by exact keyword — and does all the ranking and filtering on the server in a single request. So even a rare word buried in one event from 1,500 chats ago gets found directly, instead of being missed because it didn't make the first cut.
-
-If you use **AgentMode**, it goes further: it breaks your question into several angles (*how did this happen? what led up to it? who else was involved?*) and narrows the search by who/where/what *before* searching, so irrelevant events never compete for a slot.
-
-**Tradeoff:** Best accuracy, fastest at scale. Requires a Qdrant instance (free, open-source). → [Qdrant installation guide](Doc/Qdrant_install.md)
-
-<details>
-<summary>⚙️ Technical detail</summary>
-
-A3 runs **everything inside Qdrant in a single API call**. The key structural advantage over A1 / A2 isn't just "faster" — it's that **A3 actually searches the full corpus by keywords**, while A1 / A2 only search by dense vectors:
-
-1. **Dense + sparse hybrid retrieval over the FULL corpus** — Qdrant stores a sparse keyword vector on every event at upsert time. At query time it runs the dense index (meaning) and the sparse index (keywords) **in parallel against every event in the collection**, then fuses the two result lists via native RRF. This is the part that genuinely scales: if a rare keyword only appears in one obscure event from 1,500 chats ago, the sparse index finds it directly — no dependence on the dense vector layer happening to surface it. (A1 / A2 only score the ANN top-K candidates the dense layer returned, so events outside that window are invisible no matter how well their keywords match.) BM25 IDF is also computed globally on the server, so rare-word scoring is correct by construction.
-2. **Server-side formula rerank** — Qdrant then applies a 4-weight rerank formula to those hybrid results inside the same call. Each `w_X` is a user-tunable weight slider; the term it multiplies is normalized so weights compose cleanly: `w_cosine × RRF_score + w_importance × (importance/10) + w_persist × (1 if should_persist else 0) + w_recency × exp_decay(source_window_end → chatLength)`. The final ranked list comes back already sorted. No extra round-trip. No browser JavaScript doing the scoring.
-3. **Server-side filtering** — Minimum importance threshold and context dedup cutoff (events already visible in recent chat) are enforced inside Qdrant, not after the results arrive. Events below the threshold never leave the server.
-4. **AgentMode semantic pre-filtering + multi-angle querying** — AgentMode does two things that compound each other. First, the planner LLM decomposes the user's question into multiple sub-queries from different angles — not just the surface meaning, but also *how did this happen?*, *what led up to it?*, *what were the consequences?*, *who else was involved?* Each angle runs as a separate vector search. Second, the planner emits structured entity filters (`characters_any`, `locations_any`, `factions_any`, `items_any`, `concepts_any`, `event_type_any`, `importance_gte`) applied as Qdrant payload clauses in the same call, narrowing the candidate pool *before* vector search even runs. The combination is powerful: multi-angle queries cast a wide semantic net while pinpoint filters ensure every search stays scoped to the right entities — irrelevant characters, locations, or event types never compete for recall slots.
-
-The browser only handles anchor boost (phrase matching), pairwise dedup, and the final merge across multiple collections.
-
-**Example:** Searching "I cast Fireball at the dragon." Qdrant searches dense (spell/attack meanings) and sparse (literal "Fireball" + "dragon") at the same time, fuses via RRF, ranks by importance/recency formula, filters low-importance events — and returns the final ready-to-inject list in one call.
-
-**AgentMode example:** Asking "What deal did we make with Shadowheart?" The planner emits `characters_any: ["Shadowheart"]` and fans out into sub-queries: the original question, *"what agreement or promise involving Shadowheart"*, *"what event led to the deal with Shadowheart"*, *"what did Shadowheart ask for in return"*. Each sub-query runs against a Qdrant candidate pool already restricted to Shadowheart-tagged events — broad semantic recall, zero cross-character noise.
+| Capability | A1 — Standard + BM25 | A2 — Standard + Hybrid | A3 — Qdrant Native |
+| --- | --- | --- | --- |
+| Requires Qdrant | ❌ No | ❌ No | ✅ Yes (free, open-source) |
+| **Keyword search scope** | Top ~100 dense candidates only | Top ~100 dense candidates only | **Full collection (true sparse index)** |
+| BM25 IDF weights | Corpus-wide (default on) | Corpus-wide (default on) | Corpus-wide (server-side) |
+| Score fusion | Weighted sum (browser JS) | RRF + dual-signal bonus (browser JS) | **Server-side native RRF, 1 call** |
+| Importance / recency rerank | Browser JS | Browser JS | **Server-side formula** (Qdrant ≥ 1.13) |
+| Min importance & dedup filter | Browser JS | Browser JS | **Server-side** |
+| Agent Mode entity filters | ❌ Not supported | ❌ Not supported | **✅ Server-side payload filters** |
+| Scale ceiling | Hundreds of events | Hundreds of events | **Thousands–10,000+ events** |
 
 </details>
-
-| What runs where                  | A1 — Standard + BM25                                        | A2 — Standard + Hybrid                                                           | A3 — Qdrant Native                                                       |
-| -------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Requires Qdrant                  | ❌ No                                                       | ❌ No                                                                            | ✅ Yes (free, open-source)                                               |
-| **Keyword search scope**         | Scores top ~100 dense candidates only (`topK × 2`, cap 100) | Scores top ~100 dense candidates only (`topK × 3`, cap 100)                      | **Searches every event in the collection by keywords** (sparse index)    |
-| BM25 IDF weights                 | Corpus-wide (default on)                                    | Corpus-wide (default on)                                                         | Corpus-wide (server-side, always)                                        |
-| Recall ceiling                   | Bounded by dense vector top-K                               | Bounded by dense vector top-K                                                    | **Union of dense + sparse results** — keyword-only matches still surface |
-| Vector + BM25 score fusion       | Weighted-sum `0.5·v + 0.5·bm25`, browser                    | RRF + dual-signal bonus (+0–8%) + single-signal penalty (×0.55 / ×0.60), browser | **Server-side native RRF over dense + sparse vectors, 1 call**           |
-| Importance / recency re-ranking  | Browser JS                                                  | Browser JS                                                                       | **Server-side formula** (Qdrant ≥ 1.13)                                  |
-| Minimum importance filter        | Browser JS                                                  | Browser JS                                                                       | **Server-side**                                                          |
-| Context dedup filter             | Browser JS                                                  | Browser JS                                                                       | **Server-side**                                                          |
-| AgentMode semantic pre-filtering | ❌ Not supported                                            | ❌ Not supported                                                                 | **Server-side** (characters, locations, factions, concepts, event type)  |
-| Network calls per query          | 1                                                           | 1                                                                                | **1** (hybrid + rerank + filter, all in one)                             |
-| Scale ceiling                    | Hundreds of events (sub-second BM25 over ANN top-K)         | Hundreds of events (sub-second BM25 over ANN top-K)                              | **Thousands+ events** (sparse index, server-side rerank)                 |
-
-| Backend setting                                                 | Path you get |
-| --------------------------------------------------------------- | ------------ |
-| Standard (Vectra - standard SillyTavern vector format) + BM25   | A1           |
-| Standard (Vectra - standard SillyTavern vector format) + Hybrid | A2           |
-| Qdrant (dedicated vector DB)                                    | A3           |
 
 ---
 
-## ✨ Features
+## ✨ Key Features & Settings
 
-### 🧬 EventBase — LLM-extracted chat memory
+### 🎛️ Simple View + 8 Advanced Tabs
 
-LLM summarizes chat into structured events with importance/recency/persistence weights. A 4-weight re-ranker decides what gets injected. Built-in dedup suppresses events already visible in recent messages.
+Everything most users need sits in **Simple View** (Actions, Presets, Auto-Sync & Semantic World Info toggles, Backend/Language/Models, Memory Amount, Relevance Strictness, Injection Placement). Expand **Advanced Settings** whenever you want full control across 8 two-way-synced tabs:
 
-Each event is a structured record, not raw text. Example of what the LLM produces from the Astarion shopping window:
+- **Action** — Vectorize Content, Sync Chat, Database Browser, Diagnostics, Debug Query (Query Tester), Text Cleaning, Progress, Purge / Cleanup Corrupted, Console verbosity.
+- **Core** — Vector backend (Qdrant Cloud / Local / Standard Basic Mode), embedding provider & API keys, Summarize Before Store LLM, Auto-Reformat LLM, rate limiting, batch grouping & hedging, Story Language / tokenizer.
+- **EventBase** — Retrieval Top-K, min similarity floor, injection format (`compact` / `densetext` / `jsonarray`), soft token budget, Last-N chronological turn injection, 4-weight re-ranker sliders, anchor boost, extraction prompt.
+- **ChunkBase** — Chunk retrieval Top-K, max injected chunks, soft token budget, keyword boost & scoring options.
+- **AutoSync** — Enable/disable Auto-Sync, independent **Auto-Sync Window** (in turns, default `1` turn = 2 messages), silent vs progress modal popups. *(Bulk backfill window size & overlap live inside the **Vectorize Content** modal.)*
+- **WorldInfo** — Semantic World Info toggle, per-lorebook Top-K, similarity threshold, soft token budget, auto-reindex on lorebook edits.
+- **RAG** — Global injection placement, depth, XML wrapper tag (`<VectFoxMemory>`), and prompt context.
+- **AgentMode** — Master toggle, Smart Turn Gate, planner LLM override (or inherit summarizer), chat depth, max queries, timeout, and structured filter toggle.
 
-```
-event_type:    item_acquired
-importance:    6
-text:          Tav and Astarion shopped for armor in Baldur's Gate. Astarion mocked the prices.
-               Tav bought a leather chestpiece for 80gp.
-DateTime:      1492-08-15T14:00:00
-cause:         Tav needed better armor before the Gauntlet of Shar expedition
-result:        Tav now wears the leather chestpiece; 80gp spent from party funds
-characters:    [Tav, Astarion]
-locations:     [Baldur's Gate, Sorcerous Sundries district]
-factions:      []
-items:         [leather chestpiece, 80gp]
-concepts:      [armor shopping, party economy]
-keywords:      [armor, leather, chestpiece, gold, shopping]
-open_threads:  [Gauntlet of Shar preparation]
-should_persist: false
-```
+### 🌏 Multi-Language Support
 
-Both signals (meaning + keywords) operate over this rich field set, so a query like "armor for the dungeon" hits via concepts/open_threads, while "Astarion 80gp" hits via characters/items/keywords.  The structure is native to Qdrant vector database so that hit rate is WAY higher than any other kind of memory extension.
-
-### 🤖 Agent Mode — LLM-planned multi-angle retrieval (Qdrant / A3 only)
-
-A small planner LLM reads your recent chat plus the top pre-search candidates, then emits 1–4 follow-up Qdrant queries each targeting a different angle of what you asked about. Results fan out in parallel and merge through the same 4-weight re-ranker — purely additive, never replaces normal search. Falls back cleanly to the standard flow on any failure. Best for **reflective questions, vague callbacks, and cause-chain queries** where the literal user message doesn't contain the right search anchors.
-
-- **Provider/model inheritance** — leave blank in AgentMode tab to inherit from your summarizer config; override with a cheaper model (e.g. Haiku 4.5, GPT-4o-mini) to cut planner cost.
-- **Language-matching prompt** — planner emits queries in the chat language (Chinese, Japanese, Korean, Latin-script, English), preserving proper nouns. No cross-language pollution.
-- **Configurable sliders** — past chat turns sent to planner (1–10), candidates shown to planner (5–20), max queries (1–4), timeout (1–60s), debug logging.
-- **Real cost** — ~$0.0002 per turn with a small fast model, ~2–5 seconds added latency. Disabled by default — opt in when long-form recall matters.
-
-See the **AgentMode** tab in settings, or the "How It Works → Agent Mode" section above for the full architecture.
-
-### 🌏 Multi-language support
-
-VectFox tokenizes and indexes any language — the BM25/keyword half is fully language-neutral. Every language works out of the box; five have extra stop-word tuning.
+VectFox tokenizes and indexes any language out of the box, with per-mode stop-word lists (so a Korean or Japanese collection never gets polluted by Chinese stop words) and combining-mark preservation for Indic and Arabic scripts:
 
 | Language | Segmenter | Stop-word list | Notes |
-|---|---|---|---|
-| **English** | Intl.Segmenter | ✅ 667 words | Always-on baseline; present in every mode |
-| **Japanese** | TinySegmenter | ✅ 672 words | Particles 「は・を・の…」 stripped |
-| **Korean** | Intl.Segmenter | ✅ 679 words | Particles 「의・은・는…」 stripped |
-| **Traditional Chinese** | Jieba WASM (TW dict) | ✅ 899 words | `jieba_tw` mode only; distinct from Simplified |
-| **Simplified Chinese** | Jieba WASM | ✅ 994 words | `jieba` mode only; distinct from Traditional |
-| **Spanish, French, German, Arabic, Hindi, …** | Intl.Segmenter | — | Tokenize and index correctly; English stop-word baseline only (no dedicated list yet) |
+| --- | --- | --- | --- |
+| **English** | `Intl.Segmenter` | ✅ 667 words | Baseline present in every mode |
+| **Japanese** | `TinySegmenter` | ✅ 672 words | Particles (`は・を・の…`) stripped |
+| **Korean** | `Intl.Segmenter` | ✅ 679 words | Particles (`의・은・는…`) stripped |
+| **Traditional Chinese** | Jieba WASM (TW dict) | ✅ 899 words | `jieba_tw` mode |
+| **Simplified Chinese** | Jieba WASM | ✅ 994 words | `jieba` mode |
+| **Spanish, French, German, Arabic, Hindi, …** | `Intl.Segmenter` | English baseline | Full tokenization & combining-mark support |
 
-**Stop-word lists are per-mode, not a global union.** A Korean collection consults only English + Korean (~1 346 words) — never the 2 200+ Chinese entries it used to. This prevents a Sino-Korean word from being silently dropped because it happened to match a Chinese grammar particle.
+### 🛡️ Resilient Vectorization & Parallel Windows
 
-**Combining-mark scripts** (Indic: Hindi, Tamil, Bengali…; Arabic harakat) tokenize as whole words — matras and virama (`्`) are preserved rather than stripped, so `युद्ध` ("war") indexes intact instead of shattering into fragments. Dense/semantic search has always been language-neutral; this extends the same quality to the BM25/keyword half.
+Long chats and big wikis shouldn't stall out on flaky cloud providers:
 
-**Adding a language's stop list** is a one-file PR: add the word array + one line in the locale registry + one record in the mode table. Nothing else changes.
-
-- CJK tokenizer mode is **locked per Qdrant collection** at upsert — switching modes shows a warning modal
-
-### 🛡️ Resilient vectorization — built to finish, no matter what
-
-Long stories on bad connections are where naive vectorizers die: one stalled embedding call, one flaky timeout, and a 2,000-message ingest is wrecked halfway through. VectFox is built so vectorization **always makes forward progress and always recovers** — three independent safety nets, each containing a different failure mode.
-
-- **Request hedging** — when an embedding call goes quiet past a threshold (15s by default), VectFox fires a *duplicate* request on a fresh connection instead of waiting. Up to 3 hedges race the original; first to answer wins, stragglers are dropped. A single stuck SiliconFlow worker or a bad OpenRouter routing decision no longer freezes the whole run — a new connection simply routes around it. (Skipped for local GPU endpoints, where a new connection lands on the same server anyway.)
-
-- **Parallel-split embedding** — instead of one giant batched POST where a *single* stuck item hangs everything (we measured 555-second monster batches), VectFox splits the batch into one-item requests fired in concurrent waves of up to 16. The blast radius of any bad item is exactly one item: it retries in isolation while everything else sails through.
-
-- **Pipelined extract → insert with overlap** — batch N's vector insert overlaps batch N+1's LLM extraction, so the pipeline never idles on a single slow phase (~35% faster wall-clock on long chats). Overlapping extraction windows capture events that straddle a window boundary, and a fingerprint cache that survives Chrome restarts lets a half-finished run resume exactly where it stopped instead of starting over.
-
-Together these compound: the worse the environment — longer story, flakier connection, slower provider — the harder they work. Vectorization recovers and completes rather than stalling out.
-
-### 🔍 Native sparse-vector hybrid search (Qdrant)
-
-A3 path described above — server-side RRF with globally-accurate BM25 IDF. Single round-trip per query.
-
-### 📝 Summarize before store
-
-Mandatory LLM summarization before vector storage. Supports OpenRouter and local vLLM-compatible endpoints. Configurable prompt template.
-
-### ⏯️ Better vectorization controls
-
-Stop button, pause/resume, fingerprint cache that survives Chrome restarts mid-run.
-
-### 🔒 Per-chat collection scoping
-
-New collections auto-activate for the current chat. "Active for current chat" checkbox controls the chat lock. Lock button in the Database Browser shows whether a lock is for *this* chat or another.
-
-### 📡 Smarter status indicators
-
-Auto-Sync card shows whether the current chat is vectorized and how many events exist. World Info card shows vectorized lorebooks by name. Both link to the right vectorizer if something's missing.
-
-### 🗂️ Tabbed interface
-
-Settings split into **Core** (backend, embedding, hybrid), **EventBase** (chat hsitory/archive chat file .jsonl), **ChunkBase** (lorebook/docs/URLs/wiki), **Action** (diagnostics, dev tools).
-
-### ⚡ Parallel Windows — Vectorization Speedup
-
-Vectorizing a long chat normally processes one window at a time: send window 1 to the LLM → wait → embed → send window 2 → wait → embed → ... For a 2000-message chat that's a lot of serialized waiting.
-
-The **Parallel Windows** slider (Chunking Strategy section in Vectorize Content) lets you spawn up to **8 LLM extraction + embedding calls at the same time**. Window 1 is being extracted while windows 2–8 are also in flight, dramatically cutting total ingestion time.
-
-| Slider value   | Behavior                                                                                             |
-| -------------- | ---------------------------------------------------------------------------------------------------- |
-| **1 (safe)**   | One window at a time. Lowest provider load, no risk of rate limits, slowest.                         |
-| **2–4**        | Mild parallelism. Good middle ground for most providers.                                             |
-| **5–8 (fast)** | Aggressive parallelism. Best for cloud providers with high rate limits (OpenRouter, OpenAI, vLLM). May trip rate limits on free tiers. |
-
-Use **1** if you're on a strict rate-limited free tier or a single local GPU. Crank to **8** if you're on a paid cloud provider and want a 2000-message chat ingested in minutes instead of an hour.
-
-### 🧹 Multilingual keyword quality
-
-Better single-character filtering for CJK, mode-specific exceptions for high-signal 1-character RPG/Slice of Life/school terms.
-
-### 🧹 Major cleanup
-
-Numerous bug fixes around mixed-backend search, handle ID filtering, and other enhancement from the original VectHare.
+- **Request hedging (on by default, 20s):** If a cloud embedding call hangs past 20 seconds, VectFox races a duplicate request on a fresh connection (up to 3 hedges, first reply wins) and skips hedging automatically on local providers (Ollama / Transformers).
+- **Group embedding calls (on by default):** Packs batches into a single embedding POST for speed and lower overhead; uncheck it under **Advanced Settings → Core** to switch to one-item-per-request parallel waves if an upstream gateway starts throwing batch-wide `500` errors.
+- **Pipelined extract → insert & resume cache:** Overlaps LLM extraction of the next batch with vector insertion of the current batch (~35% faster), with a fingerprint cache that survives browser restarts so interrupted runs pick up where they left off.
+- **Parallel Windows (1–8):** In the **Vectorize Content** modal, raise Parallel Windows to run multiple chat extraction windows concurrently (`1` for strict free tiers / single local GPU, `2–4` balanced, `5–8` for high-rate-limit cloud providers).
+- **Shared per-turn query embedding:** EventBase, ChunkBase, and Semantic World Info run in parallel and share a single dense query embedding per turn via Similharity `/get-embedding` (cutting per-turn embedding calls by ~70–85%).
 
 ---
 
-## 🎭 Activation Rules
+## 🎭 Activation Rules & Locks
 
-Each collection card has an Activation panel. The priority chain is:
+Open **Settings & Locks** on any collection card in the **Database Browser** to inspect or change when it activates. Priority order:
 
-1. **Disabled** (pause button) → never queries
-2. **Triggers** → keywords match recent messages → activates
-3. **Advanced Conditions** → if triggers empty/no match, evaluate condition rules → activates
-4. **Active for current chat / Character lock** → manual always-on fallback
+1. **Paused** (`⋯` → Pause) → never queries
+2. **Activation Triggers** → keywords match recent messages → activates
+3. **Advanced Conditions** → pattern, speaker, emotion, message/turn count, group chat, time of day, random chance (AND/OR) → activates
+4. **Chat lock (`Use here` / `Active here`) or Character lock** → always active in that chat or with that character
 5. **Nothing matched** → does not activate
 
-Conditions support emotion (via Character Expressions sprite detection), keywords, message/turn count, and combined AND/OR rules.
-
-> ⚠️ **Legacy feature note:** Triggers and condition-based activation are **inherited from VectHare** and kept here for backward compatibility only. Due to major architectural changes in VectFox, **users should always make collections "Active for current chat" or use Character lock** instead of relying on triggers/conditions. The whole point of vector search is to let the search engine search everything — selective activation based on keyword triggers defeats that purpose.
->
-> **CJK note:** Triggers and emotion/keyword conditions are also **English-only** — the keyword dictionary is English and regex `\b` word boundaries don't fire between CJK characters. For Chinese/Japanese/Korean stories, use **"Active for current chat" / Character lock** instead. Message Count / Turn Count conditions are numeric and work fine for any language.
-
----
-
-## 📦 Backends
-
-| Backend                                                   | Best for                                      | Notes                                                                                 |
-| --------------------------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------- |
-| **Standard (Vectra - SillyTavern default vector format)** | Small datasets, multilingual, getting started | No dependencies. Limited to A1/A2 hybrid.                                             |
-| **Qdrant**                                                | Large chats, multilingual, production         | A3 hybrid (best accuracy). Requires Qdrant + Similharity plugin (installation below). |
-
-Use **Qdrant vector database** for any ultra fast and accurate delopment — A3 is materially more accurate than A1/A2, especially for CJK and multi-language content, and it is free and opensource.  2000+ events in the database takes less than 3 seconds round trip search.
-
----
-
-## 💾 Installation
-
-> **Recommended: Use Qdrant Cloud (Free)**
-> A free Qdrant Cloud account is available at https://qdrant.tech/ — it includes **4 GB of storage**, which comfortably fits **100 000+ messages** with no cost. After registration you receive an **API URL** and **API Key** that you paste directly into VectFox — no server to manage.
->
-> We encourage Qdrant over the Standard backend because it uses the **A3 hybrid search algorithm**, which is materially more accurate than A1/A2 — especially for CJK and long-form narratives.
->
-> Prefer lower latency? A **local Qdrant installation** is significantly faster (no network round-trip). See [Doc/Qdrant_install.md](Doc/Qdrant_install.md) for setup instructions.
-
-### Step 1: Install the Extension
-
-1. Open SillyTavern in your browser
-2. Go to **Extensions** panel (puzzle piece icon)
-3. Click **"Install Extension"**
-4. Paste this URL:
-
-   ```
-   https://github.com/Cheesedozer/VectFox
-   ```
-5. Click **Install**
-
-That's it! VectFox will be downloaded and enabled automatically.
-
-### Step 2: Install Similharity Plugin (Required for Qdrant — Optional but recommended for Standard)
-
-**Required if using Qdrant backend.** Optional if using the Standard backend, but installing it unlocks additional functionality even there:
-
-| Feature                              | Standard without plugin             | Standard with plugin            | **Qdrant (Cloud or Local)** ⭐                                   |
-| ------------------------------------ | ----------------------------------- | ------------------------------- | ---------------------------------------------------------------- |
-| Event search & injection             | ✅ Full functionality               | ✅ Full functionality           | ✅ Full functionality                                            |
-| Embedding & vectorization            | ✅ Works                            | ✅ Works                        | ✅ Works                                                         |
-| Keywords stored in DB (boost search) | ❌ Saved to local settings only     | ✅ Stored in vector DB          | ✅ Stored in vector DB                                           |
-| Event importance score               | ❌ Lost (native API drops metadata) | ⚠️ Stored, not used in re-rank | ✅ Stored & used in re-rank                                      |
-| View Chunks in Database Browser      | ❌ Not available                    | ✅ Available                    | ✅ Available                                                     |
-| Edit individual chunks               | ❌ Not available                    | ✅ Available                    | ✅ Available                                                     |
-| Search algorithm                     | A1/A2 hybrid                        | A1/A2 hybrid                    | **A3 hybrid (best accuracy)**                                    |
-| Scales to large datasets             | ⚠️ Degrades on long story          | ⚠️ Degrades on long story      | ✅ 10 k+ messages, stays fast                                    |
-| Setup                                | None                                | Plugin install                  | Plugin install + Free cloud account **or** [local install](Doc/Qdrant_install.md) |
-
-If you are on the Standard backend and do not install the plugin, event search and injection still work correctly — you just won't have chunk inspection or keyword metadata. For the best retrieval quality, **Qdrant is strongly recommended** — the free cloud tier at https://qdrant.tech/ requires no local setup at all.
-
-#### Instruction on installing the plugin:
-
-```bash
-Open Command prompt on Windows or Terminal on Linux/Mac or Get into Console if you are on docker
-cd SillyTavern/plugins        (or SillyBunny/plugins)
-git clone -b Similharity-Plugin https://github.com/Cheesedozer/VectFox.git similharity
-cd similharity
-npm install
-```
-
-Search the following key in `config.yaml` and change to true:  (Windows will be at SillyTavern\config.yaml while linux/Mac should be at SillyTavern\config\config.yaml)
-
-```yaml
-enableServerPlugins: true
-```
-
-Restart SillyTavern.
-
-### Wiki scraping — built-in, no plugin needed
-
-Wiki import (ChunkBase → Wiki Page) scrapes Fandom and MediaWiki wikis **directly from your browser** using the MediaWiki API — it works out of the box, with no server plugin and no `config.yaml` changes. The title filter is a **regular expression matched against page titles** (e.g. `Astarion|Gale`); leave it empty to index the whole wiki and pick pages afterwards.
-
-The external [Fandom Scraper plugin](https://github.com/SillyTavern/SillyTavern-Fandom-Scraper) is now optional: if it is installed, VectFox automatically falls back to it for the rare wikis that block browser access (very old MediaWiki versions or wikis with cross-origin requests disabled).
-
-### 📚 Wiki Library — persistent, searchable, stop-anytime scraping (v4)
-
-Scraping is no longer an all-or-nothing gamble. Every page the scraper retrieves is saved **immediately** to a persistent library in your browser (IndexedDB), so nothing is ever lost to a cancel, a crash, or a reload:
-
-- **Index Titles** — list every page of a wiki in seconds (titles, categories, sizes, links) *without* downloading content. Then search and pick exactly the pages you want; content is fetched only for your selection.
-- **Fetch Everything** — the classic full scrape, now resumable and saved as it goes.
-- **Stop & Keep** — a real stop button: ends the scrape but keeps everything retrieved so far, with a checkpoint you can **Resume** from later. (Hard Cancel also keeps already-saved pages.)
-- **Live results** — watch titles stream in while the scrape runs, so you know the moment your page has been found.
-- **Wiki Library browser** — search titles (plain text or `/regex/`), full-text search fetched pages, and filter by wiki category, size, and fetched status with live facet counts.
-- **Selection basket** — collect pages across *multiple wikis* (e.g. a Fandom character page plus related e621 tag entries) and vectorize or Auto-Reformat exactly that set. Accepted Auto-Reformats are pinned to the selection and warn you if it changes.
-- **e621 quick lookup** — grab a single tag's wiki entry by exact title with one request, no corpus walk.
-- **Storage tab** — see what each wiki costs on disk and delete libraries you no longer need.
-
-### Step 3: Configure VectFox
-
-1. Open **VectFox Settings** (Core tab in the extensions panel).
-2. Choose your vector storage (Standard or Qdrant).
-3. Select your embedding provider (Transformers, vLLM, Ollama, OpenRouter, etc.).
-
-   - 💡 **Recommended:** use `qwen/qwen3-embedding-8b` through **OpenRouter**. It's extremely cheap ($0.00000015/run), multilingual (excellent CJK + Latin), and produces high-quality dense vectors for the corpus size VectFox targets.
-4. Select your Summarization LLM (OpenRouter or vLLM) — used by EventBase extraction during vectorization.
-
-   - 💡 **Recommended OpenRouter models:** for a cheap & fast extraction path, use `openai/gpt-4o-mini` or `google/gemini-3.1-flash-lite` — both keep cost and ingestion latency low. If you want higher extraction quality and don't mind paying more, `x-ai/grok-4.3` is a stronger but more expensive option. Avoid older model IDs such as `x-ai/grok-4.1-fast` if OpenRouter returns a 404/deprecation error; model availability changes over time, so verify the exact ID on OpenRouter before long ingestion runs. The same recommendation applies to the **Agent Mode LLM** (configured separately in the AgentMode tab) — if you leave the AgentMode model field blank it inherits this summarizer setting.
-5. Configure API keys if using cloud providers (OpenRouter / vLLM ).
-6. Under **Keyword Extraction**, choose the language of your story.
-7. Most settings work fine on default — feel free to tweak.
-8. Open your chat in SillyTavern, then click the VectFox extension icon again. You **HAVE** to click "Vectorize Content" and choose **Chat History** to vectorize your first DB.
-9. Enable Auto-Sync if needed in the **AutoSync** tab. Frequency is controlled by the EventBase tab under *Extraction > Window Size*.
-10. Vectorize your lorebook / World Info if needed in the **WorldInfo** tab.
-11. (Optional) Turn on **Agent Mode** in the AgentMode tab once everything else works. Leave provider/model/API-key blank to inherit from your summarizer config — that way the same cheap/fast model used in step 4 also drives the planner. See "How It Works → Agent Mode" above for what it does.
+> 💡 **Recommended approach:** Use **Use here / Active here** (chat lock) or **Character lock** rather than keyword triggers. Vector search already decides what's relevant — locking collections to the chat/character lets retrieval work across the full collection. Keyword triggers and emotion conditions are also English-only (`\b` regex boundaries do not fire between CJK characters).
 
 ---
 
 ## 🔄 Auto-Updates
 
-VectFox has `auto_update: true` in its manifest. If you installed via `git clone`, SillyTavern will automatically check for and apply updates!
+VectFox sets `auto_update: true` in `manifest.json`. SillyTavern will check for updates automatically in the Extensions panel, or you can update manually with **Check for Updates**.
 
-Look for the update notification in the Extensions panel, or manually check with the "Check for Updates" button.
-
-Setting enableServerPlugin to true is required for Qdrant backend.
+If you also use the **Similharity** server plugin, update it occasionally by running `git pull` inside `SillyTavern/plugins/similharity` and restarting SillyTavern.
 
 ---
 
 ## ❓ FAQ
 
-**Why are there two separate pipelines under the hood?**
-Internally VectFox routes content through one of two retrieval paths, picked by content type:
+**Why are there two pipelines (EventBase vs ChunkBase)?**
+- **EventBase** handles chat history (live chats + `.jsonl` archives).
+- **ChunkBase** handles everything else: lorebooks, wikis, documents, URLs, character cards, and YouTube transcripts.
+Keeping them separate ensures a chat message can't be retrieved twice and gives each type the storage format it fits best.
 
-| Pipeline             | What it handles                                                                              |
-| -------------------- | -------------------------------------------------------------------------------------------- |
-| **EventBase**        | Your chat history (live chat + uploaded`.jsonl` archives)                                    |
-| **Standard (Chunk)** | Everything else: Lorebook, Character Cards, URLs, documents, wiki pages, YouTube transcripts |
-
-They never see each other's content — so the same chat message can't get retrieved twice (once as an event and once as a raw chunk). You don't normally need to think about this; it just means EventBase owns chat, and the standard chunk pipeline owns everything else.
-
-**Can I change the CJK Tokenizer Mode mid-chat?**
-No — don't do it. The CJK Tokenizer Mode is **locked into each Qdrant collection at upsert time** via a sentinel point. Switching modes after you've already vectorized content will trigger a "Tokenizer mismatch" warning modal on the next query, and your only real options are:
-
-1. **Revert** to the original mode (preserve existing vectors), or
-2. **Re-vectorize the collection from scratch** with the new mode (throw away all extracted events and start over).
-
-Pick your tokenizer mode *before* you start vectorizing a chat and stick with it. There's no in-place migration — sparse vectors were tokenized with the original mode, so they're incompatible with a different tokenizer's output.  Pick your embedding model *before* you start vectorizing a chat and stick with it.
-
-**Can I use triggers/emotion conditions on Chinese/Japanese/Korean chats?**
-Not reliably. The keyword dictionary is English-only and regex `\b` word boundaries don't fire between CJK characters. Use "Active for current chat" / Character lock instead, or numeric Message Count / Turn Count conditions.
+**Can I change Story Language (CJK Tokenizer Mode) or my Embedding Model mid-chat?**
+Pick both *before* vectorizing. On Qdrant, the tokenizer mode and embedding model are recorded per collection. Switching models later triggers a **Wrong embedding model** warning in the Database Browser (where Qdrant users can run **Re-embed now** under **Settings & Locks** → **Status Check**). Switching CJK tokenizer modes requires reverting or re-vectorizing the collection so sparse vectors stay compatible.
 
 **How do I delete a collection safely?**
-**ALWAYS use the Database Browser inside VectFox** (Action tab → "Database Browser" button) to delete collections. Click the red "Delete" button on the collection card. This properly cleans up both the vector database **and** VectFox's internal registry + metadata. Never delete collections manually from Qdrant's web UI or by editing SillyTavern's `settings.json` — doing so leaves orphaned metadata that causes sync conflicts, "collection not found" errors, and other strange behavior.
+Always delete collections inside VectFox's **Database Browser** — click **`⋯` → Delete** on a single card, or click **Select** in the filter bar to delete several at once. Never delete collections directly from Qdrant's web dashboard or by hand-editing `settings.json`, as that leaves orphaned metadata.
 
-**Why "scene" settings can't be found?  It was in the original VectHare**
-Scene support was removed (it was a chunk-based-chat-era feature, and chat now runs through EventBase). Grouping events together is not quite logical, so the feature was removed.
+**Why aren't "Scenes" in VectFox (from the original VectHare)?**
+Scene grouping was a raw-chat-chunking feature from VectHare. Because chat history now runs through structured EventBase extraction, scene grouping was removed.
 
-**The explanation of the system sounds way too technical and I can't understand!**
-I agree. This extension might be overkill for a typical SillyTavern chat. Who the hell will chat for 10,000+ replies? But the quality of retrieval does matter.
+**Is VectFox safe for multi-user or public-facing servers?**
+VectFox + Similharity is designed for **personal use on your own machine or a trusted private LAN**, not shared public multi-user deployments. Default Qdrant and Similharity installations do not enforce per-user ACLs across collections; if you need strict multi-user isolation, run a separate Qdrant instance and SillyTavern instance per user.
 
-**Is this extension safe for multi-user or public-facing deployments?**
-VectFox + Similharity is designed for **personal use on your own machine or a trusted private LAN** — not for public internet or shared multi-user environments. Two reasons:
-
-- **Qdrant** ships without per-user access control in its default installation. On a shared Qdrant instance, anyone who can reach the port can read and write all collections. Two users sharing the same Qdrant server can read and modify each other's VectFox collections.
-- **The Similharity plugin** has no per-user authentication. It relays embedding and query requests to your backend (OpenAI, Ollama, vLLM, etc.) without user-level isolation.
-
-Adding proper RBAC to Qdrant and per-user ACLs to the plugin is significant engineering work that is out of scope for a drop-in vector memory extension. If you need multi-user isolation, run a separate Qdrant instance and a separate SillyTavern install per user, or use containerised deployments.
-
-Note: SillyTavern itself does support per-user data isolation via `enableUserAccounts = true` — that isolates ST's own data (chats, settings, characters) per user, but does not extend to the shared Qdrant server.
-
-**I keep getting long timeouts or "500" errors while vectorizing. What can I do?**
-Try **unchecking "Group embedding calls"** (Core tab → Embedding section).
-
-By default VectFox packs a whole batch of text into **one** request to your embedding provider — faster and cheaper when everything is healthy. But if the provider, or the gateway in front of it (OpenRouter, a cloud relay, etc.), is having a bad moment, that single big request can hang or come back as a `500`, and the **entire batch fails together**.
-
-Unchecking the box switches VectFox to **one request per item**. Now if a single item lands on a stuck server worker, only that one item is affected and the rest go through. It's a bit more network chatter, but it routes *around* an unstable upstream instead of going down with it.
-
-> 💡 Leave it **checked** normally. The moment you start seeing batch-wide timeouts or `500`s, **uncheck it** as a quick rescue and re-run.
-
-**What does "Hedge slow embedding calls" do, and do I need it?**
-It's an automatic safety net for **stuck** embedding requests. It's **on by default (15 seconds)** and most people never need to touch it.
-
-The problem it solves: sometimes a request to a cloud embedding provider doesn't fail — it just **hangs**. The connection gets routed to a frozen worker and sits there doing nothing, often until SillyTavern finally gives up about 2 minutes later. That one stuck request can stall your whole vectorization run for no reason.
-
-Hedging fixes this. If a request hasn't answered within the time limit (15s), VectFox quietly fires a **second, identical request on a fresh connection** — without cancelling the first. Whichever one replies first wins; the loser is thrown away. The fresh connection usually gets routed to a *healthy* worker, so you recover in seconds instead of waiting out the full timeout. (Sending the same text twice is harmless — a duplicate just overwrites the same database entry with identical data.)
-
-> 💡 Leave it on — it only ever activates when something is already going wrong, and it makes flaky cloud providers far less painful. It's automatically skipped for **local** models (Ollama, Transformers, llama.cpp, KoboldCpp), where a second connection wouldn't change anything. Set it to `0` to disable.
+**I keep getting timeouts or `500` errors while vectorizing — what should I do?**
+Open **Advanced Settings → Core → Embedding** and **uncheck "Group embedding calls"**. By default VectFox batches items into one POST (faster when the provider is healthy). Unchecking it switches to one request per item so a single stuck upstream worker can't fail an entire batch. Leave **Hedge slow embedding calls** on (default **20 seconds**) — it automatically races a fresh connection when a cloud provider hangs, and skips local models automatically.
 
 ---
 
 ## 🐛 Troubleshooting
 
-**"No embeddings available"** — Click the Vectorize Content icon, Enable Vectors extension in main ST settings, select an embedding provider, add API key if needed, run Diagnostics.
-
-**Events/chunks not retrieved** — Make sure you are already in the chat, not in the lobby of Sillytavern, Click Database Browser icon, click on the collection of the chat, confirm the collection is "Active for current chat".
-
-**"What would the AI actually recall for this message?"** — Use the **Debug Query** button in the Actions tab for "what-if" testing. Type any text and run it against the live database to see exactly which events would be retrieved and their scores, without sending a real chat message. Useful for tuning thresholds and verifying that important events are indexed correctly.
-
-**"Backend health check failed"** — On Qdrant, make sure the Qdrant server is running and the Similharity plugin is installed.
-
-**Slow performance** — Switch to Qdrant + A3 (single round-trip, server-side fusion). Reduce EventBase Top K. Use API embedding providers (parallel) instead of local GPU (sequential).
-
-**Vectorization is slow on large chat histories** — VectFox applies API rate limiting by default (60 calls per 60 seconds) to protect free-tier backends. To speed up vectorization: **Settings → Core Tab → Embedding → API Rate Limiting → set "Max Calls" to 0 to disable**. For production Qdrant, you can increase it to 100+ calls/min depending on your server capacity.
-
----
-
-## 🙏 Credits
-
-**VectFox** is branched from VectHare, originally created by **Coneja Chibi**. Thanks to the SillyTavern community for feedback and testing.
-
-GPLv3 License — see LICENSE.
+- **"No embeddings available" / setup check:** Click **Diagnostics** in Simple View to see exactly which check failed (plugin, Qdrant, embedding provider, or API key).
+- **Memories or lorebooks aren't showing up in chat:**
+  1. Make sure you are inside an active chat (not the welcome screen).
+  2. Open **Database Browser** and confirm the collection shows the green **Active here** badge (or click **Use here**).
+  3. Still missing? Click **Settings & Locks** on that card and check the **Status Check** banner at the top — it tells you plainly if the collection is paused, empty, locked to another chat, or using a different embedding model.
+- **"What would VectFox retrieve for this message?"** Open **Advanced Settings → Action → Debug Query** to run a live test query against your database and inspect retrieved entries and scores without sending a chat message.
+- **"Backend health check failed":** Verify Qdrant is running (or your Qdrant Cloud URL/API key is set under **Advanced Settings → Core**) and that the Similharity plugin is installed with `enableServerPlugins: true` followed by a SillyTavern restart.
+- **Vectorization feels slow on large chats:**
+  - VectFox applies API rate limiting by default (60 calls per 60 seconds) to protect free tiers. Under **Advanced Settings → Core → Embedding → API Rate Limiting**, set **Max Calls** to `0` (unlimited) or a higher value if your provider allows it.
+  - Increase **Parallel Windows** inside the **Vectorize Content** modal (`2–4` for moderate speed, `5–8` for paid cloud APIs).
+- **Slow retrieval during chat:** Switch from Standard (Basic Mode) to **Qdrant (A3)** for single-round-trip server-side search, and use the **Balanced RP** or **Fast & Lean** preset in Simple View.
 
 ---
 
-*"Let's make memory hardcore!"* 🦊✨
+## 🙏 Credits & License
+
+**VectFox** is built on the foundation of **VectHare** (originally created by **Coneja Chibi**), originally forked and expanded into EventBase/Qdrant by **KritBlade**, and actively developed here by **Cheesedozer**. Thanks to the SillyTavern and SillyBunny communities for testing and feedback.
+
+Licensed under **GPLv3** — see [LICENSE](LICENSE).

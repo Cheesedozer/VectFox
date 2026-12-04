@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 4.5.0
+
+### Database Browser & Entry Viewer (Chunk Visualizer) Redesign
+
+- **Unified top search bar (no separate Search tab):** Pressing **Enter** runs an instant, free **Exact Text** search with matched words highlighted and title hits ranked above body mentions; clicking **AI Search** runs semantic search when you only remember the gist. Topic tags populate automatically from results (no manual Scan step), results support **Best match** vs **Group by collection** and keyboard navigation (`↑`/`↓`/`Enter`), and edits/deletes in the Entry Viewer sync live back to open search results.
+- **Single filter bar, inline Select mode & calmer cards:** Consolidated four separate filters into one bar (**All / Active here / Paused**, Type, Sort, **Other personas**, and **Select**). Replaced the separate Bulk Operations tab with in-place checkboxes and a contextual bottom bar (single confirmation for bulk delete). Simplified collection cards to surface status/warning pills (**Active here**, **Empty**, **Wrong embedding model**, **Paused**), **Use here / Active here**, **View Entries**, **Settings & Locks**, and a `⋯` overflow menu.
+- **Merged maintenance & unified Settings & Locks:** Merged **Refresh Scan** and **Resync** into one **Refresh** button, moved **+ Import** to the header, and moved **Entry Size Check** (Size Inspector) and **Clear Saved Source Copies** into a **Tools ▾** menu. Combined activation rules, inline chat/character locks, and a plain-English **Status Check** (with Qdrant **Re-embed now**) into one **Settings & Locks** modal with unsaved-changes protection and topmost-modal `Escape` handling.
+- **Data accuracy & Entry Viewer upgrades:** Fixed display name resolution across registry keys, aligned **Active here** with runtime activation (both chat and character locks count across all collection types), cleaned up metadata at both keys on delete, replaced `contenteditable` with an auto-sizing `<textarea>` and unified **Save Changes / Discard** header, added windowed deep jumps with **Load earlier**, fixed condition rule formatting, scoped CSS cleanly for SillyTavern & SillyBunny (desktop and phone widths), and split `ui/database-browser.js` into focused modules (`ui/db-search.js`, `ui/db-collection-settings.js`, `ui/db-transfer.js`).
 
 ### Wiki Picker & Rendered-HTML Scraping Redesign
 
@@ -30,11 +37,6 @@
 - **Compact chronological EventBase format & soft token budgets:** EventBase defaults to a leaner chronological `'compact'` injection format with soft token budgets to reduce prompt overhead.
 - **Independent Auto-Sync window & Last-N turn injection:** Auto-Sync now uses its own `eventbase_autosync_window_turns` setting (decoupled from backfill window sliders, which moved to the Vectorize Content modal), persists `eventbase_vectorization_tip`, and can always inject the last N turns (`core/eventbase-last-n-injection.js`).
 - **Smart Turn Gate & Cross-Pipeline Agent Mode:** Agent Mode now skips the planner LLM on short routine messages that already have strong pre-search hits (`shouldInvokePlanner`, toggleable via `#VectFox_agentic_gate_enabled`, logs `mode=GATED_SKIP`), allows `queries: []` escape hatches, and lets the planner emit `0–2` `lore_queries` fanned out in parallel into active ChunkBase wikis and lorebooks.
-
-### Database Browser & Chunk Visualizer
-
-- **Unified Search tab (Exact Text + Semantic AI):** Search across collections with a free **Exact Text** mode or **Semantic (AI)** mode (parallel `embedQueryOnce` queries), a Collection/Type scope dropdown, fixed persona scoping (`👥 Show all` synced on open), live client-side keyword re-filtering without re-querying, expandable previews, inline **Delete**, and **Jump to Entry (Edit)**.
-- **Upgraded Chunk Visualizer:** Jumping from Search highlights and scrolls straight to the target entry; added per-collection filter/sort reset, EventBase `event_type` & `importance` quick filters, unified atomic Save (inline text edit via `updateChunkText` + metadata), fixed Copy Hash button, depth `0` handling, and a fixed Condition Editor (`negate` + dynamic type-specific inputs).
 
 ### Similharity Server Plugin (`v3.4.0`, `Similharity-Plugin` branch)
 

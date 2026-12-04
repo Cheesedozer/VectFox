@@ -6,10 +6,10 @@
     "generate_interceptor": "vectfox_rearrangeChat",
     "js": "index.js",
     "css": "vectfox.css",
-    "author": "Kritbalde",
-    "version": "4.0.0",
-    "homePage": "https://github.com/KritBlade/VectFox",
-    "description": "Advanced RAG system with temporal decay, importance weighting, and intelligent chunking",
+    "author": "Kritblade / Cheesedozer",
+    "version": "4.5.0",
+    "homePage": "https://github.com/Cheesedozer/VectFox",
+    "description": "Long-term memory & RAG for SillyTavern and SillyBunny with EventBase extraction, Qdrant hybrid search, Wiki Picker, Auto-Reformat, and Agent Mode",
     "auto_update": true,
     "hooks": {
         "update": "onUpdate"
