@@ -754,25 +754,22 @@ export function getCollectionCharacterLockCount(collectionId) {
 }
 
 /**
- * Single source of truth for "Active for current chat" — the UI checkbox state and the
- * listing lock badge both derive from this. Scope decides which lock list is consulted:
- *   - scope='chat'      → chat-lock list, match against current chat
- *   - scope='character' → character-lock list, match against current character
+ * Single source of truth for "Active for current chat" — the UI lock indicator,
+ * "Active here" filter, and Semantic WI status all derive from this.
+ * Matches shouldCollectionActivate(): a collection is active for the current
+ * context when it is locked to the current chat OR locked to the current
+ * character (regardless of its default scope).
  * @param {string} collectionId
  * @param {{chatId?: string, characterId?: string|number}} context
  * @returns {boolean}
  */
 export function isCollectionActiveForContext(collectionId, { chatId, characterId } = {}) {
     if (!collectionId) return false;
-    const meta = getCollectionMeta(collectionId);
-    // Infer missing scope from type so old collections (created before scope stamping)
-    // still resolve correctly instead of silently returning false.
-    const scope = (meta.scope && meta.scope !== 'unknown') ? meta.scope : (meta.type || 'chat');
-    if (scope === 'chat') {
-        return Boolean(chatId && isCollectionLockedToChat(collectionId, chatId));
+    if (chatId && isCollectionLockedToChat(collectionId, chatId)) {
+        return true;
     }
-    if (scope === 'character') {
-        return Boolean(characterId && isCollectionLockedToCharacter(collectionId, String(characterId)));
+    if (characterId && isCollectionLockedToCharacter(collectionId, String(characterId))) {
+        return true;
     }
     return false;
 }

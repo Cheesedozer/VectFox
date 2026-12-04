@@ -1859,20 +1859,18 @@ export async function refreshWIStatus() {
         return;
     }
 
-    const activeIds = ownLorebookEntries
-        .filter(e => e.isActive)
-        .map(e => e.collectionId);
+    const activeEntries = ownLorebookEntries.filter(e => e.isActive);
 
-    if (activeIds.length === 0) {
+    if (activeEntries.length === 0) {
         $status.html(
             '<i class="fa-solid fa-circle-exclamation" style="color: var(--warning-color, #f39c12);"></i> ' +
-            'Lorebook vectorized but not active for this chat — lock it in Database Browser → Collection Settings'
+            'Lorebook vectorized but not active here — click "Use here" in Database Browser'
         );
         _setWIEnabled(false);
         return;
     }
 
-    const names = activeIds.map(id => getCollectionMeta(id)?.sourceName || id);
+    const names = activeEntries.map(e => e.meta?.displayName || e.meta?.sourceName || e.collectionId);
     const nameList = names.map(n => `<span style="font-style:italic;">${StringUtils.escapeHtml(n)}</span>`).join(', ');
     $status.html(
         `<i class="fa-solid fa-circle-check" style="color: var(--success-color, #27ae60);"></i> ` +
@@ -3349,22 +3347,22 @@ function bindSettingsEvents(_initialSettings, callbacks) {
                 const hasActive = ownLorebookEntries.some(e => e.isActive);
                 if (!hasActive) {
                     $checkbox.prop('checked', false);
-                    toastr.info('Lock a lorebook to this chat in Database Browser → Collection Settings');
-                    openDatabaseBrowser();
+                    toastr.info('Activate a lorebook here by clicking "Use here" in Database Browser');
+                    openDatabaseBrowser({ typeFilter: 'lorebook' });
                     return;
                 }
             } else {
-                // Uncheck mirrors Collection Settings uncheck: remove the lock that's making each
-                // active own-persona lorebook active. After this, isActive returns false for all
-                // of them and the listing badge drops the 🔒.
+                // Uncheck clears whichever lock(s) (chat or character) are making each
+                // active own-persona lorebook active for this context.
                 let removed = 0;
                 for (const e of ownLorebookEntries) {
                     if (!e.isActive) continue;
                     const lockKey = e.registryKey || e.collectionId;
-                    if (e.meta.scope === 'chat' && chatId) {
+                    if (chatId) {
                         removeCollectionLock(lockKey, chatId);
                         removed++;
-                    } else if (e.meta.scope === 'character' && characterId) {
+                    }
+                    if (characterId) {
                         removeCollectionCharacterLock(lockKey, String(characterId));
                         removed++;
                     }

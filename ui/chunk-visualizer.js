@@ -41,11 +41,12 @@ let filteredChunks = [];
 let allChunksMap = new Map(); // uniqueId -> chunk
 let filteredChunksMap = new Map(); // uniqueId -> index in filteredChunks
 let selectedChunkId = null; // Use uniqueId, not hash (hashes can be duplicated)
+let displayStart = 0;
 let displayLimit = 50;
 let chunkFetchLimit = 0; // 0 = no limit (fetch all)
 let onReloadCallback = null;
 let sortBy = 'index'; // 'index', 'length-desc', 'length-asc', 'keywords', 'modified'
-let filterBy = 'all'; // 'all', 'enabled', 'disabled', 'conditions', 'blind'
+let filterBy = 'all'; // 'all', 'enabled', 'disabled', 'conditions', 'keywords'
 let searchQuery = '';
 let bulkSelectMode = false;
 let selectedChunksSet = new Set(); // uniqueIds checked in bulk mode
@@ -59,16 +60,21 @@ let plaintextKeywordMode = false; // Toggle for plaintext keyword editing
 // ============================================================================
 
 /**
- * Gets the appropriate icon for the collection type
+ * Gets the appropriate Font Awesome icon for the collection type
  */
 function getCollectionIcon() {
-    const icons = {
-        chat: '💬',
-        file: '📄',
-        lorebook: '📚',
-        document: '📝',
+    const iconMap = {
+        chat: 'fa-comments',
+        archive_event: 'fa-comments',
+        file: 'fa-file-lines',
+        lorebook: 'fa-book-open',
+        document: 'fa-file-lines',
+        character: 'fa-user',
+        wiki: 'fa-globe',
+        url: 'fa-globe',
     };
-    return icons[currentResults?.collectionType] || '📦';
+    const cls = iconMap[currentResults?.collectionType] || 'fa-box';
+    return `<i class="fa-solid ${cls}"></i>`;
 }
 
 /**
@@ -157,19 +163,36 @@ function getChunkData(chunk) {
     };
 }
 
+function _syncSaveButtonState() {
+    const count = pendingChanges.size;
+    const hasTextEdit = [...pendingChanges.values()].some(
+        (u) => typeof u?.text === 'string' && u.text.trim().length > 0,
+    );
+    const $save = $('#VectFox_visualizer_save');
+    const $discard = $('#VectFox_visualizer_discard');
+    if (count > 0) {
+        const label = hasTextEdit
+            ? `Save &amp; Re-embed (${count})`
+            : `Save Changes (${count})`;
+        $save.addClass('has-unsaved').html(`<i class="fa-solid fa-floppy-disk"></i> ${label}`);
+        $discard.show();
+    } else {
+        $save.removeClass('has-unsaved').html('<i class="fa-solid fa-floppy-disk"></i> Save');
+        $discard.hide();
+    }
+}
+
 function updateChunkData(hash, updates) {
     const existing = pendingChanges.get(hash) || {};
     pendingChanges.set(hash, { ...existing, ...updates });
-    hasUnsavedChanges = true;
-        // refresh the chunk data
-        allChunks.forEach(chunk => {
-            if (chunk.hash === hash) {
-                // merge pending changes into the chunk for fresh data if chunks end up with same hash somehow.
-                const stored = getChunkMetadata(hash) || {};
-                const pending = pendingChanges.get(hash) || {};
-                chunk.data = { ...chunk.data, ...pending };
-            }
-        });
+    hasUnsavedChanges = pendingChanges.size > 0;
+    allChunks.forEach(chunk => {
+        if (chunk.hash === hash) {
+            const pending = pendingChanges.get(hash) || {};
+            chunk.data = { ...chunk.data, ...pending };
+        }
+    });
+    _syncSaveButtonState();
 }
 
 async function saveAllChanges() {
@@ -179,22 +202,31 @@ async function saveAllChanges() {
         return;
     }
 
+    const $save = $('#VectFox_visualizer_save');
+    $save.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Saving…');
+
     try {
         for (const [hash, updates] of pendingChanges) {
-            // Check what kind of update is needed
+            let activeHash = hash;
+            let savedText = undefined;
+
             if (typeof updates.text === 'string' && updates.text.trim().length > 0) {
-                // Text changed - re-embed dense + sparse vector via updateChunkText
-                await updateChunkText(currentCollectionId, hash, updates.text, currentSettings);
+                const updateRes = await updateChunkText(currentCollectionId, hash, updates.text, currentSettings);
+                savedText = updates.text;
+                if (updateRes && (updateRes.newHash != null || updateRes.hash != null)) {
+                    activeHash = updateRes.newHash ?? updateRes.hash;
+                }
                 allChunks.forEach(c => {
                     if (c.hash === hash) {
+                        c.hash = activeHash;
                         c.text = updates.text;
+                        c.data.hash = activeHash;
                         c.data.text = updates.text;
                         c.metadata = { ...(c.metadata || {}), text: updates.text };
                     }
                 });
             }
 
-            // Handle new summaries - vectorize them
             if (updates._newSummaries?.length > 0) {
                 for (const summaryText of updates._newSummaries) {
                     const summaryHash = getStringHash(summaryText);
@@ -205,7 +237,7 @@ async function saveAllChanges() {
                         keywords: [],
                         metadata: {
                             isSummary: true,
-                            parentHash: hash,
+                            parentHash: activeHash,
                             contentType: 'summary',
                         },
                     };
@@ -213,7 +245,6 @@ async function saveAllChanges() {
                 }
             }
 
-            // Handle deleted summaries - remove vectors
             if (updates._deletedSummaries?.length > 0) {
                 const hashesToDelete = updates._deletedSummaries.map(text => getStringHash(text));
                 await deleteVectorItems(currentCollectionId, hashesToDelete, currentSettings);
@@ -229,59 +260,66 @@ async function saveAllChanges() {
                 if (k in updates) clientOnly[k] = updates[k];
             }
             if (Object.keys(clientOnly).length > 0) {
-                const existing = getChunkMetadata(hash) || {};
-                saveChunkMetadata(hash, { ...existing, ...clientOnly });
+                const existing = getChunkMetadata(activeHash) || {};
+                saveChunkMetadata(activeHash, { ...existing, ...clientOnly });
             }
 
-            // Send per-chunk metadata to the backend (the only durable store now).
             const metadataUpdates = { ...updates };
             delete metadataUpdates.text;
             delete metadataUpdates._newSummaries;
             delete metadataUpdates._deletedSummaries;
 
-            if (Object.keys(metadataUpdates).length > 0 ) {
-                // Send metadata updates (keywords, conditions, etc.) to backend
+            if (Object.keys(metadataUpdates).length > 0) {
                 try {
-                    await updateChunkMetadata(currentCollectionId, hash, metadataUpdates, currentSettings);
-                    // Keep the in-memory backend payload fresh so backend-first reads
-                    // (getChunkData) reflect the save without a full reload from the backend.
+                    await updateChunkMetadata(currentCollectionId, activeHash, metadataUpdates, currentSettings);
                     allChunks.forEach(c => {
-                        if (c.hash === hash) {
+                        if (c.hash === activeHash) {
                             c.metadata = { ...(c.metadata || {}), ...metadataUpdates };
                         }
                     });
                 } catch (e) {
-                    // Backend is now the only store for these fields, so a failure means the
-                    // change did NOT persist — surface it instead of swallowing it.
                     console.error('VectFox: Failed to save chunk metadata to backend:', e);
-                    toastr.error(`Failed to save chunk metadata to the backend — change not persisted: ${e.message}`, 'VectFox');
+                    toastr.error(`Failed to save entry metadata — change not persisted: ${e.message}`, 'VectFox');
                     throw e;
                 }
             }
+
+            // Notify Database Browser Search cache & live results of the edit
+            document.dispatchEvent(new CustomEvent('vectfox:chunk-updated', {
+                detail: {
+                    collectionId: currentCollectionId,
+                    oldHash: hash,
+                    newHash: activeHash,
+                    text: savedText,
+                    metadata: metadataUpdates,
+                },
+            }));
         }
 
         pendingChanges.clear();
         hasUnsavedChanges = false;
-        $('#VectFox_save_text').addClass('vectfox-hidden');
+        _syncSaveButtonState();
         renderChunkList();
         renderDetailPanel();
-        toastr.success(`Saved changes to ${count} chunk(s)`, 'VectFox');
+        toastr.success(`Saved changes to ${count} entr${count === 1 ? 'y' : 'ies'}`, 'VectFox');
     } catch (error) {
         console.error('VectFox: Failed to save changes', error);
         toastr.error(`Failed to save changes: ${error.message}`, 'VectFox');
+    } finally {
+        $save.prop('disabled', false);
+        _syncSaveButtonState();
     }
 }
 
 function discardAllChanges() {
     pendingChanges.clear();
     hasUnsavedChanges = false;
-    // Reload chunk data from stored metadata
     allChunks = allChunks.map(chunk => ({
         ...chunk,
         data: getChunkData(chunk)
     }));
-    // PERF: Rebuild lookup map after allChunks modification
     allChunksMap = new Map(allChunks.map(c => [c.uniqueId, c]));
+    _syncSaveButtonState();
     renderChunkList();
     renderDetailPanel();
 }
@@ -291,7 +329,6 @@ function discardAllChanges() {
 // ============================================================================
 
 export function openVisualizer(results, collectionId, settings, onReload = null) {
-    // Reset filter/sort when opening a different collection so stale filters don't hide entries
     if (lastOpenedCollectionId !== collectionId) {
         filterBy = 'all';
         sortBy = 'index';
@@ -303,6 +340,7 @@ export function openVisualizer(results, collectionId, settings, onReload = null)
     currentSettings = settings;
     onReloadCallback = onReload;
     selectedChunkId = null;
+    displayStart = 0;
     displayLimit = 50;
     searchQuery = '';
     bulkSelectMode = false;
@@ -310,16 +348,13 @@ export function openVisualizer(results, collectionId, settings, onReload = null)
     pendingChanges.clear();
     hasUnsavedChanges = false;
 
-    // Process chunks - add unique identifier for each chunk
     allChunks = (results?.chunks || []).map((chunk, idx) => ({
         ...chunk,
-        uniqueId: `chunk_${idx}_${chunk.hash}`, // Create truly unique ID
+        uniqueId: `chunk_${idx}_${chunk.hash}`,
         data: getChunkData(chunk)
     }));
-    // PERF: Build lookup map for O(1) chunk access
     allChunksMap = new Map(allChunks.map(c => [c.uniqueId, c]));
 
-    // Support direct Jump to Entry from Database Browser Search
     const targetHash = results?.targetHash ?? null;
     if (targetHash !== null && targetHash !== undefined) {
         filterBy = 'all';
@@ -332,22 +367,22 @@ export function openVisualizer(results, collectionId, settings, onReload = null)
         if (targetIdx !== -1) {
             selectedChunkId = filteredChunks[targetIdx].uniqueId;
             if (targetIdx >= displayLimit) {
-                displayLimit = targetIdx + 25;
+                // Window around targetIdx instead of rendering 1,400+ rows synchronously (DB-11)
+                displayStart = Math.max(0, targetIdx - 20);
+                displayLimit = targetIdx + 30;
             }
         }
     }
 
     createModal();
-    // Sync persisted UI state into the freshly-rendered dropdowns. createModal()
-    // rebuilds the HTML, so without this the dropdowns silently revert to their
-    // first option on reload while sortBy/filterBy retain the user's choice.
     $('#VectFox_chunk_sort').val(sortBy);
     $('#VectFox_chunk_filter').val(filterBy);
+    _syncSaveButtonState();
     renderChunkList();
     renderDetailPanel();
     bindEvents();
 
-    $('#VectFox_visualizer_modal').fadeIn(200, () => {
+    $('#VectFox_visualizer_modal').fadeIn(180, () => {
         if (selectedChunkId) {
             const safeUid = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
                 ? CSS.escape(selectedChunkId)
@@ -357,19 +392,15 @@ export function openVisualizer(results, collectionId, settings, onReload = null)
         }
     });
 
-    // Async fetch collection-level metadata (sentinel point) and render in footer.
-    // Read-only — surfaces internal lock state without making it look editable.
     _loadAndRenderCollectionMetaFooter(collectionId, settings).catch(err => {
         console.debug('[VectFox] Collection metadata footer load skipped:', err?.message);
     });
 }
 
 async function _loadAndRenderCollectionMetaFooter(collectionId, settings) {
-    // Only Qdrant collections carry the sentinel today.
     if ((settings?.vector_backend || 'standard') !== 'qdrant') return;
     const backend = 'qdrant';
 
-    // Strip any registry prefix (e.g. "qdrant:foo:bar" → "foo:bar") and resolve actual collection name.
     const stripped = String(collectionId).startsWith('qdrant:')
         ? String(collectionId).substring(7)
         : String(collectionId);
@@ -390,7 +421,6 @@ async function _loadAndRenderCollectionMetaFooter(collectionId, settings) {
     const payload = data?.payload;
     if (!payload || typeof payload !== 'object') return;
 
-    // Surface only the keys that matter for diagnostics. Skip vector/zero junk.
     const interesting = {};
     if (payload.cjk_tokenizer_mode) interesting.cjk_tokenizer_mode = payload.cjk_tokenizer_mode;
     if (payload.migrated_at)        interesting.migrated_at        = new Date(payload.migrated_at).toISOString();
@@ -404,18 +434,24 @@ async function _loadAndRenderCollectionMetaFooter(collectionId, settings) {
         .join('');
 
     $('#VectFox_collection_meta_footer')
-        .html(`<span style="margin-right:0.8em;">🔒 Collection metadata (read-only, internal — do not delete the sentinel point in Qdrant):</span>${lines}`)
+        .html(`<details><summary style="cursor:pointer;"><i class="fa-solid fa-circle-info"></i> Technical storage info (read-only)</summary><div style="margin-top:6px;">${lines}</div></details>`)
         .show();
 }
 
 export async function closeVisualizer() {
     if (hasUnsavedChanges) {
-        if (!await confirmDialog('You have unsaved text changes. Are you sure you want to close?')) {
+        const count = pendingChanges.size;
+        if (!await confirmDialog(`You have unsaved changes to ${count} entr${count === 1 ? 'y' : 'ies'}. Discard them and close?`, {
+            okButton: 'Discard & Close',
+            cancelButton: 'Keep Editing',
+        })) {
             return;
         }
     }
     hasUnsavedChanges = false;
-    $('#VectFox_visualizer_modal').fadeOut(200);
+    pendingChanges.clear();
+    $(document).off('keydown.vectfox_visualizer');
+    $('#VectFox_visualizer_modal').fadeOut(180);
     currentResults = null;
     currentCollectionId = null;
     selectedChunkId = null;
@@ -515,10 +551,9 @@ function applyFilters() {
 // ============================================================================
 
 function createModal() {
-    // Remove existing
     $('#VectFox_visualizer_modal').remove();
 
-    const collectionName = currentCollectionId || 'Collection';
+    const collectionName = currentResults?.collectionDisplayName || currentCollectionId || 'Collection';
     const icon = getCollectionIcon();
     const dbChunkCount = Number(currentResults?.dbChunkCount);
     const dbChunkText = Number.isFinite(dbChunkCount) && dbChunkCount >= 0
@@ -544,7 +579,7 @@ function createModal() {
         : '';
 
     const html = `
-        <div id="VectFox_visualizer_modal" class="vectfox-visualizer-modal">
+        <div id="VectFox_visualizer_modal" class="vectfox-visualizer-modal" role="dialog" aria-modal="true" aria-label="Entry Editor">
             <div class="vectfox-visualizer-container">
                 <!-- Header -->
                 <div class="vectfox-visualizer-header">
@@ -553,28 +588,32 @@ function createModal() {
                         <span>${StringUtils.escapeHtml(collectionName)}</span>
                     </div>
                     <div class="vectfox-visualizer-header-actions">
-                        <button class="vectfox-visualizer-save" id="VectFox_visualizer_save" title="Save all text and metadata changes">
+                        <button type="button" class="vectfox-visualizer-discard" id="VectFox_visualizer_discard" style="display: none;" title="Discard unsaved changes">
+                            <i class="fa-solid fa-rotate-left"></i> Discard
+                        </button>
+                        <button type="button" class="vectfox-visualizer-save" id="VectFox_visualizer_save" title="Save all text and metadata changes">
                             <i class="fa-solid fa-floppy-disk"></i> Save
                         </button>
-                        <button class="vectfox-visualizer-close" id="VectFox_visualizer_close">✕</button>
+                        <button type="button" class="vectfox-visualizer-close" id="VectFox_visualizer_close" aria-label="Close Entry Editor">
+                            <i class="fa-solid fa-xmark"></i>
+                        </button>
                     </div>
                 </div>
 
-                <!-- Body: Chunk Split Panel -->
+                <!-- Body: Entry Split Panel -->
                 <div class="vectfox-visualizer-body">
-                    <!-- Left: Chunk List -->
+                    <!-- Left: Entry List -->
                     <div class="vectfox-chunk-list-panel">
                         <div class="vectfox-list-toolbar">
-                            <input type="text" class="vectfox-list-search" id="VectFox_chunk_search" placeholder="🔍 Search text, name, keywords, hash, characters...">
+                            <input type="text" class="vectfox-list-search" id="VectFox_chunk_search" placeholder="Filter entries by text, title, tag, or character…">
                             <div class="vectfox-list-controls">
                                 <select class="vectfox-list-sort" id="VectFox_chunk_sort">
-                                    <option value="index">Sort: Message Order</option>
+                                    <option value="index">Sort: Original Order</option>
                                     <option value="length-desc">Sort: Longest First</option>
                                     <option value="length-asc">Sort: Shortest First</option>
                                     <option value="keywords">Sort: Most Keywords</option>
-                                    <option value="modified">Sort: Recently Modified</option>
-                                    <option value="index-r">Sort: Message order Reversed</option>
-
+                                    <option value="modified">Sort: Customized</option>
+                                    <option value="index-r">Sort: Reverse Order</option>
                                 </select>
                                 <select class="vectfox-list-filter" id="VectFox_chunk_filter">
                                     <option value="all">Filter: All</option>
@@ -585,23 +624,23 @@ function createModal() {
                                     ${eventBaseFilterOptions}
                                 </select>
                             </div>
-                                <div class="vectfox-fetch-limit-control">
-                                    <label>Fetch limit:</label>
-                                    <input type="number" id="VectFox_fetch_limit" min="0" max="99999" step="100" value="${chunkFetchLimit}" title="Max chunks loaded from server (0 = all)">
-                                    <button id="VectFox_reload_chunks" title="Reload chunks from server with new limit">↺ Reload</button>
-                                </div>
-                                <div class="vectfox-db-total" id="VectFox_db_chunk_total">DB max chunks: ${dbChunkText}</div>
+                            <div class="vectfox-fetch-limit-control">
+                                <label for="VectFox_fetch_limit">Load limit:</label>
+                                <input type="number" id="VectFox_fetch_limit" min="0" max="99999" step="100" value="${chunkFetchLimit}" title="Maximum entries loaded from storage (0 = all)">
+                                <button type="button" id="VectFox_reload_chunks" title="Reload entries from storage"><i class="fa-solid fa-rotate-right"></i> Reload</button>
+                            </div>
+                            <div class="vectfox-db-total" id="VectFox_db_chunk_total">Total stored: ${dbChunkText}</div>
                         </div>
                         <div class="vectfox-chunk-list" id="VectFox_chunk_list"></div>
                         <div class="vectfox-bulk-actions">
                             <label class="vectfox-bulk-toggle">
                                 <input type="checkbox" id="VectFox_bulk_mode">
-                                <span>Bulk Select Mode</span>
+                                <span>Select Multiple Entries</span>
                             </label>
                             <div class="vectfox-bulk-buttons" id="VectFox_bulk_buttons" style="display: none;">
-                                <button class="vectfox-bulk-btn" id="VectFox_bulk_enable">Enable All</button>
-                                <button class="vectfox-bulk-btn" id="VectFox_bulk_disable">Disable All</button>
-                                <button class="vectfox-bulk-btn vectfox-bulk-btn-danger" id="VectFox_bulk_delete">Delete Selected</button>
+                                <button type="button" class="vectfox-bulk-btn" id="VectFox_bulk_enable">Enable</button>
+                                <button type="button" class="vectfox-bulk-btn" id="VectFox_bulk_disable">Disable</button>
+                                <button type="button" class="vectfox-bulk-btn vectfox-bulk-btn-danger" id="VectFox_bulk_delete">Delete Selected</button>
                             </div>
                         </div>
                         <div class="vectfox-list-status" id="VectFox_list_status"></div>
@@ -609,12 +648,12 @@ function createModal() {
 
                     <!-- Right: Detail Panel -->
                     <div class="vectfox-chunk-detail-panel" id="VectFox_detail_panel">
-                        <div class="vectfox-detail-empty">Select a chunk to view details</div>
+                        <div class="vectfox-detail-empty">Select an entry to read or edit it</div>
                     </div>
                 </div>
 
-                <!-- Read-only collection metadata footer (sentinel point). Populated async after modal opens. -->
-                <div class="vectfox-visualizer-meta-footer" id="VectFox_collection_meta_footer" style="display:none; padding: 8px 16px; border-top: 1px solid var(--grey30, #555); font-size: 0.78em; color: var(--SmartThemeBodyColor); opacity: 0.7; font-family: monospace;"></div>
+                <!-- Read-only technical metadata footer. Populated async after modal opens. -->
+                <div class="vectfox-visualizer-meta-footer" id="VectFox_collection_meta_footer" style="display:none;"></div>
             </div>
         </div>
     `;
@@ -628,12 +667,18 @@ function createModal() {
 
 function renderChunkList() {
     const container = $('#VectFox_chunk_list');
-    const displayChunks = filteredChunks.slice(0, displayLimit);
+    const start = Math.max(0, Math.min(displayStart, Math.max(0, filteredChunks.length - 1)));
+    const displayChunks = filteredChunks.slice(start, displayLimit);
 
-    let html = displayChunks.map((chunk, idx) => renderChunkItem(chunk, idx)).join('');
+    let html = '';
+    if (start > 0) {
+        html += `<div class="vectfox-load-more" id="VectFox_load_earlier"><i class="fa-solid fa-angles-up"></i> Load ${Math.min(50, start)} earlier entries…</div>`;
+    }
+
+    html += displayChunks.map((chunk, offset) => renderChunkItem(chunk, start + offset)).join('');
 
     if (filteredChunks.length > displayLimit) {
-        html += `<div class="vectfox-load-more" id="VectFox_load_more">[Load ${Math.min(50, filteredChunks.length - displayLimit)} more...]</div>`;
+        html += `<div class="vectfox-load-more" id="VectFox_load_more"><i class="fa-solid fa-angles-down"></i> Load ${Math.min(50, filteredChunks.length - displayLimit)} more entries…</div>`;
     }
 
     container.html(html);
@@ -791,14 +836,14 @@ function renderDetailPanel() {
 
         <!-- Content -->
         <div class="vectfox-detail-content">
-            <!-- Text Block - Inline Editable -->
+            <!-- Text Block - Editable Textarea -->
             <div class="vectfox-detail-text-block">
-                <div class="vectfox-detail-text" id="VectFox_chunk_text" contenteditable="true">${StringUtils.escapeHtml(data.text)}</div>
+                <label class="vectfox-detail-text-label" for="VectFox_chunk_text">
+                    <i class="fa-solid fa-pen"></i> Entry text <span class="vectfox-section-hint">(edit directly, then click Save above)</span>
+                </label>
+                <textarea class="vectfox-detail-text vectfox-detail-text-area" id="VectFox_chunk_text" rows="6">${StringUtils.escapeHtml(data.text)}</textarea>
                 <div class="vectfox-detail-text-meta">
-                    <span>${wordCount} words • ~${tokenEstimate} tokens</span>
-                    <button class="vectfox-detail-save-btn vectfox-hidden" id="VectFox_save_text">
-                        <i class="fa-solid fa-save"></i> Save & Re-embed
-                    </button>
+                    <span id="VectFox_text_stats">${wordCount} words • ~${tokenEstimate} tokens</span>
                 </div>
             </div>
 
@@ -1010,40 +1055,62 @@ function renderDetailPanel() {
     bindDetailEvents();
 }
 
-function formatConditionRule(rule) {
+export function formatConditionRule(rule) {
     if (!rule || !rule.type) return 'Unknown condition';
 
-    const negation = rule.negated ? 'NOT ' : '';
-    const value = rule.settings?.value || rule.value || '';  // Support both formats
+    const isNegated = Boolean(rule.negate ?? rule.negated);
+    const negation = isNegated ? 'NOT ' : '';
+    const s = rule.settings || {};
+    const legacyVal = s.value ?? rule.value ?? '';
 
     switch (rule.type) {
-        case 'pattern':
-            return `${negation}Pattern: "${value}"`;
-        case 'speaker':
-            return `${negation}Speaker: ${value || 'undefined'}`;
-        case 'messageCount':
-            // Extract operator and number if value is like ">=100" or just "100"
-            const match = value.match(/^([><=!]+)?(\d+)$/);
-            if (match) {
-                const operator = match[1] || '>=';
-                const count = match[2];
-                return `${negation}Message Count ${operator} ${count}`;
+        case 'pattern': {
+            const patterns = Array.isArray(s.patterns) && s.patterns.length
+                ? s.patterns.join(', ')
+                : legacyVal;
+            return `${negation}Pattern: "${patterns}"`;
+        }
+        case 'speaker': {
+            const speakers = Array.isArray(s.values) && s.values.length
+                ? s.values.join(', ')
+                : legacyVal;
+            return `${negation}Speaker: ${speakers || '(none)'}`;
+        }
+        case 'messageCount': {
+            if (s.count != null) {
+                const op = s.operator || '>=';
+                return `${negation}Message Count ${op} ${s.count}`;
             }
-            return `${negation}Message Count: ${value}`;
-        case 'emotion':
-            return `${negation}Emotion: ${value}`;
-        case 'isGroupChat':
-            return `${negation}Is Group Chat`;
-        case 'timeOfDay':
-            // Handle different time formats
-            if (!value) return `${negation}Time of Day: (no time set)`;
-            return `${negation}Time of Day: ${value}`;
-        case 'randomChance':
-            // Value should be a percentage
-            const percent = value || rule.settings?.percent || '50';
+            const match = String(legacyVal).match(/^([><=!]+)?(\d+)$/);
+            if (match) {
+                return `${negation}Message Count ${match[1] || '>='} ${match[2]}`;
+            }
+            return `${negation}Message Count: ${legacyVal || '(empty)'}`;
+        }
+        case 'emotion': {
+            const emotions = Array.isArray(s.values) && s.values.length
+                ? s.values.join(', ')
+                : legacyVal;
+            return `${negation}Emotion: ${emotions || '(none)'}`;
+        }
+        case 'isGroupChat': {
+            const expected = s.expected ?? s.isGroup;
+            if (expected === false) return `${negation}Solo Chat Only`;
+            return `${negation}Group Chat Only`;
+        }
+        case 'timeOfDay': {
+            if (s.startTime || s.endTime) {
+                return `${negation}Time of Day: ${s.startTime || '00:00'}–${s.endTime || '23:59'}`;
+            }
+            if (!legacyVal) return `${negation}Time of Day: (no time set)`;
+            return `${negation}Time of Day: ${legacyVal}`;
+        }
+        case 'randomChance': {
+            const percent = s.probability ?? s.percent ?? (legacyVal || 50);
             return `${negation}Random Chance: ${percent}%`;
+        }
         default:
-            return `${negation}${rule.type}: ${value || '(empty)'}`;
+            return `${negation}${rule.type}: ${legacyVal || '(empty)'}`;
     }
 }
 
@@ -1052,23 +1119,56 @@ function formatConditionRule(rule) {
 // ============================================================================
 
 function bindEvents() {
-    // Save
+    // Save & Discard
     $('#VectFox_visualizer_save').on('click', saveAllChanges);
+    $('#VectFox_visualizer_discard').on('click', async function() {
+        if (!hasUnsavedChanges) return;
+        const ok = await confirmDialog('Discard all unsaved changes?', {
+            okButton: 'Discard',
+            cancelButton: 'Keep Editing',
+        });
+        if (ok) {
+            discardAllChanges();
+            toastr.info('Unsaved changes discarded', 'VectFox');
+        }
+    });
 
     // Close
     $('#VectFox_visualizer_close').on('click', closeVisualizer);
-    // Stop mousedown propagation (ST closes drawers on mousedown/touchstart)
     $('#VectFox_visualizer_modal').on('mousedown touchstart', function(e) {
         e.stopPropagation();
     });
-    // Close on background click
     $('#VectFox_visualizer_modal').on('click', function(e) {
         if (e.target === this) closeVisualizer();
     });
 
+    // Escape key closes condition/link sub-overlay first, then Visualizer (with unsaved check)
+    $(document)
+        .off('keydown.vectfox_visualizer')
+        .on('keydown.vectfox_visualizer', function(e) {
+            if (e.key !== 'Escape') return;
+            if (!$('#VectFox_visualizer_modal').is(':visible')) return;
+            if ($('.popup:visible').length > 0) return;
+
+            if ($('#VectFox_condition_editor').length) {
+                e.preventDefault();
+                $('#VectFox_condition_editor').remove();
+                return;
+            }
+            if ($('#VectFox_link_editor').length) {
+                e.preventDefault();
+                $('#VectFox_link_editor').remove();
+                return;
+            }
+            e.preventDefault();
+            closeVisualizer();
+        });
+
     // Search
     $('#VectFox_chunk_search').on('input', debounce(function() {
         searchQuery = $(this).val();
+        displayStart = 0;
+        displayLimit = 50;
         applyFilters();
         renderChunkList();
     }, 200));
@@ -1076,6 +1176,8 @@ function bindEvents() {
     // Sort
     $('#VectFox_chunk_sort').on('change', function() {
         sortBy = $(this).val();
+        displayStart = 0;
+        displayLimit = 50;
         applyFilters();
         renderChunkList();
     });
@@ -1083,6 +1185,8 @@ function bindEvents() {
     // Filter
     $('#VectFox_chunk_filter').on('change', function() {
         filterBy = $(this).val();
+        displayStart = 0;
+        displayLimit = 50;
         applyFilters();
         renderChunkList();
     });
@@ -1099,21 +1203,18 @@ function bindEvents() {
         if (onReloadCallback) onReloadCallback(chunkFetchLimit);
     });
 
-    // Chunk selection - bind to container, not document (because modal stops propagation)
+    // Entry selection
     $('#VectFox_visualizer_modal').on('click', '.vectfox-chunk-item', async function(e) {
-        // Let the checkbox handle its own click/change — e.preventDefault() below would cancel the toggle
         if ($(e.target).hasClass('vectfox-bulk-checkbox')) return;
         e.preventDefault();
         e.stopPropagation();
         const uid = $(this).attr('data-uid');
-        log.verbose('VectFox: Clicked chunk with uniqueId:', uid);
-        if (!uid) {
-            console.error('VectFox: No uniqueId found on clicked element');
-            return;
-        }
-        // Warn if switching chunks with unsaved changes
+        if (!uid) return;
         if (hasUnsavedChanges && uid !== selectedChunkId) {
-            if (!await confirmDialog('You have unsaved changes. Discard them and switch chunks?')) {
+            if (!await confirmDialog('You have unsaved changes. Discard them and switch entries?', {
+                okButton: 'Discard & Switch',
+                cancelButton: 'Keep Editing',
+            })) {
                 return;
             }
             discardAllChanges();
@@ -1123,7 +1224,11 @@ function bindEvents() {
         renderDetailPanel();
     });
 
-    // Load more
+    // Load earlier / Load more
+    $('#VectFox_visualizer_modal').on('click', '#VectFox_load_earlier', function() {
+        displayStart = Math.max(0, displayStart - 50);
+        renderChunkList();
+    });
     $('#VectFox_visualizer_modal').on('click', '#VectFox_load_more', function() {
         displayLimit += 50;
         renderChunkList();
@@ -1141,7 +1246,7 @@ function bindEvents() {
         renderChunkList();
     });
 
-    // Per-chunk bulk checkboxes (delegated — list is re-rendered frequently)
+    // Per-entry bulk checkboxes
     $('#VectFox_chunk_list').on('change', '.vectfox-bulk-checkbox', function(e) {
         e.stopPropagation();
         const uid = $(this).data('uid');
@@ -1150,13 +1255,11 @@ function bindEvents() {
         } else {
             selectedChunksSet.delete(uid);
         }
-        // Update the row highlight without a full re-render
         $(this).closest('.vectfox-chunk-item').toggleClass('bulk-checked', $(this).is(':checked'));
-        // Update button labels to show selection count
         const count = selectedChunksSet.size;
         const label = count > 0 ? ` (${count})` : '';
-        $('#VectFox_bulk_enable').text(`Enable All${label}`);
-        $('#VectFox_bulk_disable').text(`Disable All${label}`);
+        $('#VectFox_bulk_enable').text(`Enable${label}`);
+        $('#VectFox_bulk_disable').text(`Disable${label}`);
         $('#VectFox_bulk_delete').text(count > 0 ? `Delete Selected (${count})` : 'Delete Selected');
     });
 
@@ -1166,23 +1269,32 @@ function bindEvents() {
 }
 
 function bindDetailEvents() {
-    // PERF: Use Map for O(1) lookup instead of O(n) find()
     const chunk = allChunksMap.get(selectedChunkId);
     if (!chunk) return;
 
     const originalText = chunk.text;
 
+    // Auto-size textarea to content
+    const $textArea = $('#VectFox_chunk_text');
+    const resizeTextArea = () => {
+        const el = $textArea[0];
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(480, Math.max(120, el.scrollHeight + 4))}px`;
+    };
+    resizeTextArea();
+
     // Copy hash to clipboard
     $('#VectFox_copy_hash').off('click').on('click', async function() {
         try {
             await navigator.clipboard.writeText(String(chunk.hash));
-            toastr.success('Chunk hash copied to clipboard', 'VectFox');
+            toastr.success('Entry ID copied to clipboard', 'VectFox');
         } catch {
-            toastr.info(`Hash: ${chunk.hash}`, 'VectFox');
+            toastr.info(`ID: ${chunk.hash}`, 'VectFox');
         }
     });
 
-    // Chunk name input
+    // Entry name input
     $('#VectFox_chunk_name').on('input', debounce(function() {
         const name = $(this).val().trim();
         chunk.data.name = name || null;
@@ -1190,12 +1302,16 @@ function bindDetailEvents() {
         renderChunkList();
     }, 300));
 
-    // Inline text editing — feeds into the unified pendingChanges/Save system
-    $('#VectFox_chunk_text').on('input', function() {
-        const newText = $(this).text().trim();
+    // Inline textarea editing — preserves newlines cleanly and feeds into unified Save
+    $textArea.on('input', function() {
+        resizeTextArea();
+        const newText = String($(this).val() ?? '');
+        const trimmed = newText.trim();
+        const wc = trimmed ? trimmed.split(/\s+/).length : 0;
+        $('#VectFox_text_stats').text(`${wc} words • ~${Math.round(wc * 1.3)} tokens`);
+
         if (newText !== originalText) {
             updateChunkData(chunk.hash, { text: newText });
-            $('#VectFox_save_text').removeClass('vectfox-hidden');
         } else {
             const existing = pendingChanges.get(chunk.hash);
             if (existing) {
@@ -1205,23 +1321,7 @@ function bindDetailEvents() {
                 }
             }
             hasUnsavedChanges = pendingChanges.size > 0;
-            $('#VectFox_save_text').addClass('vectfox-hidden');
-        }
-    });
-
-    // Save & Re-embed button delegates to unified saveAllChanges (atomic text + metadata)
-    $('#VectFox_save_text').on('click', async function() {
-        const newText = $('#VectFox_chunk_text').text().trim();
-        if (!newText) {
-            toastr.warning('Chunk text cannot be empty', 'VectFox');
-            return;
-        }
-        updateChunkData(chunk.hash, { text: newText });
-        $(this).prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Saving...');
-        try {
-            await saveAllChanges();
-        } finally {
-            $(this).prop('disabled', false).html('<i class="fa-solid fa-save"></i> Save & Re-embed');
+            _syncSaveButtonState();
         }
     });
 
@@ -1717,24 +1817,30 @@ function openLinkEditor(chunk) {
 // ============================================================================
 
 async function deleteChunk(chunk) {
-    if (!await confirmDialog(`Delete chunk #${chunk.index}?`)) return;
+    if (!await confirmDialog(`Delete entry #${chunk.index}? This cannot be undone.`, {
+        okButton: 'Delete',
+        cancelButton: 'Cancel',
+    })) return;
 
     try {
         await deleteVectorItems(currentCollectionId, [chunk.hash], currentSettings);
         deleteChunkMetadata(chunk.hash);
 
-        // Remove from local state by uniqueId
         const idx = allChunks.findIndex(c => c.uniqueId === chunk.uniqueId);
         if (idx !== -1) allChunks.splice(idx, 1);
+
+        document.dispatchEvent(new CustomEvent('vectfox:chunk-deleted', {
+            detail: { collectionId: currentCollectionId, hashes: [chunk.hash] },
+        }));
 
         selectedChunkId = null;
         applyFilters();
         renderChunkList();
         renderDetailPanel();
-        toastr.success('Chunk deleted', 'VectFox');
+        toastr.success('Entry deleted', 'VectFox');
     } catch (error) {
-        console.error('Failed to delete chunk:', error);
-        toastr.error('Failed to delete chunk', 'VectFox');
+        console.error('Failed to delete entry:', error);
+        toastr.error('Failed to delete entry', 'VectFox');
     }
 }
 
@@ -1747,10 +1853,13 @@ async function bulkDelete() {
         ? filteredChunks.filter(c => selectedChunksSet.has(c.uniqueId))
         : [];
     if (targets.length === 0) {
-        toastr.warning('No chunks selected', 'VectFox');
+        toastr.warning('No entries selected', 'VectFox');
         return;
     }
-    if (!await confirmDialog(`Delete ${targets.length} selected chunk${targets.length !== 1 ? 's' : ''}? This cannot be undone.`)) return;
+    if (!await confirmDialog(`Delete ${targets.length} selected entr${targets.length !== 1 ? 'ies' : 'y'}? This cannot be undone.`, {
+        okButton: 'Delete Selected',
+        cancelButton: 'Cancel',
+    })) return;
 
     try {
         const hashes = targets.map(c => c.hash);
@@ -1760,16 +1869,21 @@ async function bulkDelete() {
             const idx = allChunks.findIndex(c => c.uniqueId === chunk.uniqueId);
             if (idx !== -1) allChunks.splice(idx, 1);
         }
+
+        document.dispatchEvent(new CustomEvent('vectfox:chunk-deleted', {
+            detail: { collectionId: currentCollectionId, hashes },
+        }));
+
         selectedChunksSet.clear();
         if (targets.some(c => c.uniqueId === selectedChunkId)) selectedChunkId = null;
         $('#VectFox_bulk_delete').text('Delete Selected');
         applyFilters();
         renderChunkList();
         renderDetailPanel();
-        toastr.success(`Deleted ${targets.length} chunk${targets.length !== 1 ? 's' : ''}`, 'VectFox');
+        toastr.success(`Deleted ${targets.length} entr${targets.length !== 1 ? 'ies' : 'y'}`, 'VectFox');
     } catch (error) {
-        console.error('Failed to bulk delete chunks:', error);
-        toastr.error('Failed to delete chunks', 'VectFox');
+        console.error('Failed to bulk delete entries:', error);
+        toastr.error('Failed to delete entries', 'VectFox');
     }
 }
 

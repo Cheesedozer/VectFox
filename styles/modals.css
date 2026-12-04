@@ -1329,6 +1329,11 @@
     z-index: 9999;
 }
 
+/* Explicit stacking tiers (DB-04: modals are siblings on <body>, not DOM-nested) */
+.vectfox-modal.vectfox-modal-tier-browser  { z-index: 9999; }
+.vectfox-modal.vectfox-modal-tier-settings { z-index: 10005; }
+.vectfox-modal.vectfox-modal-tier-sub      { z-index: 10015; }
+
 /* Higher z-index for nested modals */
 .vectfox-modal .vectfox-modal {
     z-index: 10000;

@@ -16,6 +16,7 @@ import {
     getCharacterLockKey,
     getCharacterLockDisplayName,
     setCollectionCharacterLock,
+    setCollectionLock,
     isCollectionActiveForContext,
     getCollectionCharacterLocks,
     migrateLegacyCharacterLocks,
@@ -59,6 +60,24 @@ describe('character lock survives character list changes', () => {
         const characters = [alice, carol, bob];
         expect(isCollectionActiveForContext(coll, { characterId: getCharacterLockKey({ characterId: '1', characters }) })).toBe(false);
         expect(isCollectionActiveForContext(coll, { characterId: getCharacterLockKey({ characterId: '2', characters }) })).toBe(true);
+    });
+
+    it('treats chat locks as active on character-scoped lorebooks and documents (DB-02 parity)', () => {
+        const lore = 'qdrant:vf_lorebook_qdrant_user_world_1234567890';
+        mockSettings.vectfox.collections[lore] = { scope: 'character' };
+
+        setCollectionLock(lore, 'chat-42');
+        expect(isCollectionActiveForContext(lore, { chatId: 'chat-42', characterId: 'Alice.png' })).toBe(true);
+        expect(isCollectionActiveForContext(lore, { chatId: 'chat-99', characterId: 'Alice.png' })).toBe(false);
+    });
+
+    it('treats character locks as active on chat-scoped collections (DB-02 parity)', () => {
+        const chatColl = 'qdrant:vf_eventbase_qdrant_user_alice_uuid123';
+        mockSettings.vectfox.collections[chatColl] = { scope: 'chat' };
+
+        setCollectionCharacterLock(chatColl, 'Alice.png');
+        expect(isCollectionActiveForContext(chatColl, { chatId: 'chat-99', characterId: 'Alice.png' })).toBe(true);
+        expect(isCollectionActiveForContext(chatColl, { chatId: 'chat-99', characterId: 'Bob.png' })).toBe(false);
     });
 });
 

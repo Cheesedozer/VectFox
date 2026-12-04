@@ -27,9 +27,10 @@
     width: calc(100% - 48px);
     max-width: 1600px;
     height: calc(100% - 48px);
-    background: var(--SmartThemeBlurTintColor);
+    background: var(--SmartThemeBlurTintColor, #1a1b26);
+    color: var(--SmartThemeBodyColor, #e5e7eb);
     border-radius: 12px;
-    border: 1px solid var(--SmartThemeBorderColor);
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -45,8 +46,8 @@
     align-items: center;
     justify-content: space-between;
     padding: 14px 20px;
-    background: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, transparent);
-    border-bottom: 1px solid var(--SmartThemeBorderColor);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 5%, transparent);
+    border-bottom: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
 }
 
 .vectfox-visualizer-title {
@@ -55,11 +56,11 @@
     gap: 10px;
     font-size: 1.1em;
     font-weight: 600;
-    color: var(--SmartThemeBodyColor);
+    color: var(--SmartThemeBodyColor, #e5e7eb);
 }
 
 .vectfox-visualizer-title-icon {
-    font-size: 1.2em;
+    font-size: 1.15em;
 }
 
 .vectfox-visualizer-header-actions {
@@ -68,23 +69,48 @@
     gap: 8px;
 }
 
-.vectfox-visualizer-save {
-    display: flex;
+.vectfox-visualizer-discard {
+    display: inline-flex;
     align-items: center;
     gap: 6px;
     padding: 6px 12px;
-    background: var(--vectfox-primary);
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 25%, transparent);
+    border-radius: 6px;
+    color: var(--SmartThemeBodyColor, #e5e7eb);
+    font-size: 0.85em;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s;
+}
+
+.vectfox-visualizer-discard:hover {
+    background: color-mix(in srgb, var(--vectfox-danger, #ef4444) 16%, transparent);
+    border-color: var(--vectfox-danger, #ef4444);
+}
+
+.vectfox-visualizer-save {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    background: var(--vectfox-primary, #6366f1);
     border: none;
     border-radius: 6px;
     color: white;
     font-size: 0.85em;
-    font-weight: 500;
+    font-weight: 600;
     cursor: pointer;
-    transition: background 0.2s;
+    transition: background 0.2s, box-shadow 0.2s;
 }
 
 .vectfox-visualizer-save:hover {
-    background: var(--vectfox-primary-bright);
+    background: var(--vectfox-primary-bright, #818cf8);
+}
+
+.vectfox-visualizer-save.has-unsaved {
+    background: var(--vectfox-success, #10b981);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--vectfox-success, #10b981) 35%, transparent);
 }
 
 .vectfox-visualizer-close {
@@ -409,10 +435,10 @@
     color: var(--vectfox-primary);
 }
 
-/* Bulk Actions */
-.vectfox-bulk-actions {
+/* Bulk Actions (scoped to Chunk Visualizer so it never collides with Database Browser — DB-03) */
+.vectfox-visualizer-modal .vectfox-bulk-actions {
     padding: 10px 12px;
-    border-top: 1px solid var(--SmartThemeBorderColor);
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -633,42 +659,70 @@
 
 /* Text Block */
 .vectfox-detail-text-block {
-    background: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, transparent);
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 4%, transparent);
     border-radius: 10px;
-    padding: 16px;
-    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 50%, transparent);
+    padding: 14px;
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)) 70%, transparent);
+}
+
+.vectfox-detail-text-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.82em;
+    font-weight: 600;
+    color: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 78%, transparent);
+    margin-bottom: 8px;
 }
 
 .vectfox-detail-text {
     font-size: 0.95em;
-    line-height: 1.7;
-    color: var(--SmartThemeBodyColor);
+    line-height: 1.65;
+    color: var(--SmartThemeBodyColor, #e5e7eb);
     white-space: pre-wrap;
     word-break: break-word;
+}
+
+.vectfox-detail-text-area {
+    width: 100%;
+    min-height: 120px;
+    max-height: 480px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1.5px solid color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 18%, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)));
+    background: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 4%, var(--SmartThemeBlurTintColor, #1a1b26));
+    color: var(--SmartThemeBodyColor, #e5e7eb);
+    font-family: inherit;
+    font-size: 0.94em;
+    line-height: 1.6;
+    resize: vertical;
+    box-sizing: border-box;
+    transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.vectfox-detail-text-area:focus {
+    outline: none;
+    border-color: var(--vectfox-primary, #6366f1);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--vectfox-primary, #6366f1) 18%, transparent);
 }
 
 .vectfox-detail-text-meta {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 50%, transparent);
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14)) 50%, transparent);
     font-size: 0.8em;
-    color: color-mix(in srgb, var(--SmartThemeBodyColor) 50%, transparent);
+    color: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 55%, transparent);
 }
 
-/* Inline editable text */
-.vectfox-detail-text[contenteditable="true"] {
-    outline: none;
-    cursor: text;
-}
-
-.vectfox-detail-text[contenteditable="true"]:focus {
-    background: color-mix(in srgb, var(--vectfox-primary) 5%, transparent);
-    border-radius: 6px;
-    padding: 8px;
-    margin: -8px;
+.vectfox-visualizer-meta-footer {
+    padding: 8px 16px;
+    border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    font-size: 0.78em;
+    color: color-mix(in srgb, var(--SmartThemeBodyColor, #e5e7eb) 72%, transparent);
+    font-family: var(--monoFontFamily, monospace);
 }
 
 .vectfox-detail-save-btn {

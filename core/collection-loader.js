@@ -285,9 +285,13 @@ export async function deleteCollection(collectionId, settings, registryKey = nul
         log.warn(`VectFox: ✗ Failed to unregister ${collectionId}:`, error.message);
     }
 
-    // Step 3: Delete metadata
+    // Step 3: Delete metadata (try both registryKey and bare collectionId)
     try {
-        deleteCollectionMeta(collectionId);
+        const metaKey = registryKey || collectionId;
+        deleteCollectionMeta(metaKey);
+        if (registryKey && registryKey !== collectionId) {
+            deleteCollectionMeta(collectionId);
+        }
         metadataDeleted = true;
         log.verbose(`VectFox: ✓ Deleted metadata for ${collectionId}`);
     } catch (error) {
@@ -412,58 +416,134 @@ export function cleanupTestCollections() {
 // parseCollectionId is now imported from collection-ids.js
 
 /**
- * Gets display name for a collection
- * @param {string} collectionId Collection identifier
- * @param {object} metadata Parsed collection metadata
+ * Prettifies a raw collection ID segment into a human-readable label.
+ * Strips backend tags (qdrant/standard/vectra), creator handle prefix when known,
+ * and trailing 10-14 digit epoch timestamps, then converts underscores to spaces.
+ * @param {string} raw
+ * @param {string} [creatorHandle]
+ * @returns {string}
+ */
+export function prettifyCollectionSegment(raw, creatorHandle = '') {
+    let s = String(raw || '').trim();
+    if (!s) return '';
+
+    // Strip optional backend segment at the start (e.g. "qdrant_", "standard_", "vectra_")
+    s = s.replace(/^(?:qdrant|standard|vectra)_/i, '');
+
+    // Strip creator handle prefix when known (e.g. "cooper_flanders_")
+    if (creatorHandle) {
+        const handlePrefix = `${String(creatorHandle).toLowerCase()}_`;
+        if (s.toLowerCase().startsWith(handlePrefix) && s.length > handlePrefix.length) {
+            s = s.slice(handlePrefix.length);
+        }
+    }
+
+    // Strip trailing epoch timestamp (10-14 digits)
+    s = s.replace(/_\d{10,14}$/, '');
+
+    // Convert common trailing file extensions (_md, _txt, _json, _pdf, _html) back to .ext
+    s = s.replace(/_(md|txt|json|pdf|html|docx|epub)$/i, '.$1');
+
+    // Replace remaining underscores with spaces and collapse whitespace
+    s = s.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+    return s;
+}
+
+/**
+ * Gets display name for a collection.
+ * Checks custom `displayName` (at registryKey first, then bare collectionId),
+ * then `sourceName`, then falls back to a clean human-readable name derived
+ * from the collection type and ID.
+ * @param {string} collectionId Bare collection identifier
+ * @param {object} metadata Parsed collection metadata ({ type, rawId })
+ * @param {string|null} [registryKey] Full registry key ("backend:id")
  * @returns {string} Human-readable name
  */
-function getCollectionDisplayName(collectionId, metadata) {
-    // Check for custom display name first
-    const collectionMeta = getCollectionMeta(collectionId);
-    if (collectionMeta.displayName) {
-        return collectionMeta.displayName;
+export function getCollectionDisplayName(collectionId, metadata = {}, registryKey = null) {
+    // Check for custom display name first (registryKey is canonical; bare ID is legacy fallback)
+    const regMeta = registryKey ? getCollectionMeta(registryKey) : null;
+    const bareMeta = getCollectionMeta(collectionId);
+
+    const customName = regMeta?.displayName || bareMeta?.displayName;
+    if (customName) {
+        return customName;
     }
+
+    const sourceName = regMeta?.sourceName || bareMeta?.sourceName;
+    const creatorHandle = regMeta?.creatorHandle || bareMeta?.creatorHandle || '';
 
     // Generate name based on type
     const context = getContext();
 
-    switch (metadata.type) {
+    switch (metadata?.type) {
         case 'chat': {
-            // Try to get chat name from ST
-            const chatId = metadata.rawId;
+            const chatId = metadata.rawId || collectionId;
 
-            // Check if it's the current chat
-            if (context.chatId === chatId && context.name2) {
-                return `💬 Chat: ${context.name2}`;
+            if (context?.chatId === chatId && context?.name2) {
+                return `Chat: ${context.name2}`;
             }
 
-            // Try to find in characters list
-            const character = characters.find(c => c.chat === chatId);
-            if (character) {
-                return `💬 Chat: ${character.name}`;
+            const character = Array.isArray(characters)
+                ? characters.find(c => c.chat === chatId)
+                : null;
+            if (character?.name) {
+                return `Chat: ${character.name}`;
             }
 
-              // Fallback: extract character name from rawId if it follows pattern: charName_uuid
-            // Format: assistant_503c1099-b769-41e7-8e15-0d652cd6d1b4
-            const underscoreIndex = chatId.lastIndexOf('_');
+            // Strip backend/handle and trailing UUID segment if present
+            let cleaned = String(chatId || '').replace(/^(?:qdrant|standard|vectra)_/i, '');
+            if (creatorHandle) {
+                const hp = `${String(creatorHandle).toLowerCase()}_`;
+                if (cleaned.toLowerCase().startsWith(hp) && cleaned.length > hp.length) {
+                    cleaned = cleaned.slice(hp.length);
+                }
+            }
+            const underscoreIndex = cleaned.lastIndexOf('_');
             if (underscoreIndex > 0) {
-                // Extract everything before the last underscore (the character name)
-                const charName = chatId.substring(0, underscoreIndex);
-                return `💬 Chat: ${charName}`;
+                const charName = cleaned.substring(0, underscoreIndex).replace(/_+/g, ' ').trim();
+                if (charName) return `Chat: ${charName}`;
             }
 
-            // Final fallback to just the ID
-            return `💬 Chat #${chatId.substring(0, 8)}`;
+            return `Chat #${String(chatId).substring(0, 8)}`;
         }
 
+        case 'archive_event': {
+            if (sourceName) return `Archive: ${sourceName}`;
+            const pretty = prettifyCollectionSegment(metadata.rawId || collectionId, creatorHandle);
+            return pretty ? `Archive: ${pretty}` : collectionId;
+        }
+
+        case 'lorebook': {
+            if (sourceName) return sourceName;
+            const pretty = prettifyCollectionSegment(metadata.rawId || collectionId, creatorHandle);
+            return pretty || collectionId;
+        }
+
+        case 'character':
+        case 'persona': {
+            if (sourceName) return sourceName;
+            const pretty = prettifyCollectionSegment(metadata.rawId || collectionId, creatorHandle);
+            return pretty || collectionId;
+        }
+
+        case 'document':
         case 'file':
-            return `📄 File: ${metadata.rawId}`;
+        case 'doc':
+        case 'paste':
+        case 'select':
+        case 'current':
+        case 'wiki':
+        case 'url':
+        case 'youtube': {
+            if (sourceName) return sourceName;
+            const pretty = prettifyCollectionSegment(metadata.rawId || collectionId, creatorHandle);
+            return pretty || collectionId;
+        }
 
-        case 'lorebook':
-            return `📚 Lorebook: ${metadata.rawId}`;
-
-        default:
+        default: {
+            if (sourceName) return sourceName;
             return collectionId;
+        }
     }
 }
 
@@ -1106,7 +1186,7 @@ export async function loadAllCollections(settings, autoDiscover = true) {
                 }
             }
 
-            const displayName = getCollectionDisplayName(collectionId, metadata);
+            const displayName = getCollectionDisplayName(collectionId, metadata, registryKey);
             log.trace(`VectFox:   Display name: ${displayName}`);
 
             // Metadata is stored under the registry-key form ("backend:id") so it

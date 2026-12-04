@@ -2,642 +2,552 @@
  * ============================================================================
  * VECTFOX DATABASE BROWSER
  * ============================================================================
- * Comprehensive vector database browser UI
- * Main entry point for browsing, managing, and editing all vector collections
- *
- * @author Kritblade
- * @version 3.3.1
+ * Main entry point for browsing, searching, and managing vector collections.
+ * Split into focused modules:
+ *   - ui/database-browser.js      (modal shell, state, Collections list & cards, Select bar)
+ *   - ui/db-search.js             (unified Exact Text + Semantic AI search, cache, highlighting)
+ *   - ui/db-collection-settings.js(Settings & Locks modal, Status Check, triggers/conditions)
+ *   - ui/db-transfer.js           (Import/Export JSON & PNG, Rename, Model Switcher, Re-embed)
+ *   - ui/size-inspector.js        (Entry Size Check modal)
  * ============================================================================
  */
 
 import {
   loadAllCollections,
   setCollectionEnabled,
-  clearCollectionRegistry,
   deleteCollection,
   sanitizeHandleId,
   getCollectionListing,
   checkPluginAvailable,
 } from "../core/collection-loader.js";
 import { COLLECTION_PREFIXES } from "../core/collection-ids.js";
-import {
-  queryMultipleCollections,
-  queryCollection,
-  embedQueryOnce,
-  deleteVectorItems,
-} from "../core/core-vector-api.js";
-import { stripKeywordTail } from "../core/chunk-assembly.js";
 import { log } from "../core/log.js";
 import { confirmDialog, promptDialog } from "./popup-dialogs.js";
-import { getRequestHeaders, getCurrentChatId, eventSource, event_types } from "../../../../../script.js";
+import { getRequestHeaders, getCurrentChatId } from "../../../../../script.js";
 import {
   cleanupOrphanedMeta,
-  getCollectionConditions,
-  setCollectionConditions,
-  getCollectionTriggers,
-  getCollectionMeta,
-  setCollectionMeta,
   getCollectionActivationSummary,
-  // Locking API
-  getCollectionLocks,
+  getCollectionLockCount,
+  getCollectionCharacterLockCount,
+  isCollectionLockedToChat,
+  isCollectionLockedToCharacter,
   setCollectionLock,
   removeCollectionLock,
-  isCollectionLockedToChat,
-  getCollectionLockCount,
-  // Character Locking API
-  getCollectionCharacterLocks,
   setCollectionCharacterLock,
   removeCollectionCharacterLock,
-  isCollectionLockedToCharacter,
   getCharacterLockKey,
   getCharacterLockDisplayName,
-  getCollectionCharacterLockCount,
-  isCollectionActiveForContext,
 } from "../core/collection-metadata.js";
 import { getContext } from "../../../../extensions.js";
-import {
-  VALID_EMOTIONS,
-  VALID_GENERATION_TYPES,
-  getExpressionsExtensionStatus,
-} from "../core/conditional-activation.js";
-import { world_names, loadWorldInfo } from "../../../../world-info.js";
-import { icons } from "./icons.js";
 import StringUtils from "../utils/string-utils.js";
 import { openVisualizer } from "./chunk-visualizer.js";
+import { exportCollection, downloadExport } from "../core/collection-export.js";
+import { createSearchController } from "./db-search.js";
 import {
-  exportCollection,
-  importCollection,
-  downloadExport,
-  readImportFile,
-  validateImportData,
-  getExportInfo,
-  MAX_IMPORT_FILE_BYTES,
-  revectorizeCollection,
-} from "../core/collection-export.js";
-import { getModelFromSettings } from "../core/providers.js";
+  openCollectionSettings,
+  closeCollectionSettings,
+  isCollectionSettingsOpen,
+  getCollectionCardStatus,
+} from "./db-collection-settings.js";
 import {
-  embedDataInPNG,
-  extractDataFromPNG,
-  downloadPNG,
-  readPNGFile,
-  convertToPNG,
-} from "../core/png-export.js";
-import { renderSizeInspectorTab } from "./size-inspector.js";
+  handleImportFile,
+  exportCollectionAsJson,
+  startPngExport,
+  performPngExport,
+  openRenameDialog,
+  closeRenameDialog,
+  openModelSwitcher,
+  closeModelSwitcher,
+  revectorizeCollectionWithConfirm,
+  clearReformatOriginalsWithConfirm,
+} from "./db-transfer.js";
+import {
+  openSizeInspectorModal,
+  closeSizeInspectorModal,
+  isSizeInspectorOpen,
+} from "./size-inspector.js";
 
-// Browser state
-// checkPluginAvailable() is imported from ../core/collection-loader.js —
-// that is the canonical implementation shared across the UI layer.
+// ============================================================================
+// BROWSER STATE
+// ============================================================================
+
+const COLLECTIONS_PAGE_SIZE = 100;
+
 let browserState = {
   isOpen: false,
   pluginAvailable: null,
+  settings: null,
+  allCollections: [],
   collections: [],
-  selectedCollection: null,
+  viewMode: "collections", // 'collections' | 'search'
   filters: {
-    scope: "all", // 'all', 'character', 'chat'
-    collectionType: "all", // 'all', 'chat', 'file', 'lorebook'
+    status: "all", // 'all' | 'active' | 'paused'
+    collectionType: "all", // 'all' | 'chat' | 'lorebook' | 'document' | 'character'
+    sortBy: "active", // 'active' | 'name' | 'entries'
     searchQuery: "",
-    onlyActiveForChat: false, // when true, only show collections active for the current chat (matches the 🔒 badge)
-    // Display-only bypass of the persona filter (weaker than superadmin: isOwn
-    // stays false for foreign collections, so activation/locks are untouched).
-    // Deliberately NOT persisted — resets off on every browser open.
     showAllPersonas: false,
   },
-  allCollections: [], // unfiltered listing, cached so the persona toggle re-applies without a backend round-trip
-  settings: null,
-  // Bulk operations state
+  displayLimit: COLLECTIONS_PAGE_SIZE,
+  // Cached lookups refreshed once per listing change (not per keystroke)
+  isActiveById: new Map(),
+  ownershipById: new Map(),
+  // In-place bulk selection state
+  selectMode: false,
   bulkSelected: new Set(),
-  bulkFilter: "all", // 'all', 'enabled', 'disabled'
   // Search state
-  searchMode: "exact", // 'exact' (instant, free) | 'semantic' (AI similarity)
-  searchScope: "enabled", // 'enabled' | 'all' | 'active_chat' | 'wikis_docs' | 'lorebooks' | 'chats' | 'collection:<key>'
+  searchMode: "exact", // 'exact' | 'semantic'
+  searchScope: "enabled",
+  searchGroupMode: "relevance", // 'relevance' | 'collection'
+  searchOptionsOpen: false,
   lastSearchQuery: "",
   searchResults: null,
   isSearching: false,
-  exactSearchCache: new Map(), // registryKey -> items[]
-  // Keyword filter state
-  keywordFilter: '',
-  availableKeywords: [],
+  exactSearchCache: new Map(), // registryKey -> items[] (persists across reopens until mutated/refreshed)
+  availableResultTags: [],
+  activeResultTags: [],
   // PNG export state
   pendingPngExport: null,
 };
 
-// Event binding flags (module-level for proper reset on modal close)
-let searchEventsBound = false;
-let bulkEventsBound = false;
+let _searchController = null;
+let _searchDebounceTimer = null;
 
-/**
- * Initializes the database browser
- * @param {object} settings VECTFOX settings
- */
+function _getSearchController() {
+  if (!_searchController) {
+    _searchController = createSearchController({
+      getState: () => browserState,
+      findCollectionByKey,
+      openChunkVisualizer,
+      onEnterSearchView: () => _setViewMode("search"),
+      onExitSearchView: () => _setViewMode("collections"),
+    });
+  }
+  return _searchController;
+}
+
+// ============================================================================
+// PUBLIC API
+// ============================================================================
+
 export function initializeDatabaseBrowser(settings) {
   browserState.settings = settings;
-  console.log("VECTFOX Database Browser: Initialized");
+  log.verbose("VECTFOX Database Browser: Initialized");
 }
 
 /**
- * Opens the database browser modal
+ * Opens the Database Browser modal.
+ * @param {{ typeFilter?: string, statusFilter?: string }} [options]
  */
-export async function openDatabaseBrowser() {
-  console.log("VECTFOX Database Browser: openDatabaseBrowser called, isOpen=", browserState.isOpen);
+export async function openDatabaseBrowser(options = {}) {
   if (browserState.isOpen) {
-    console.log("VECTFOX Database Browser: Already open (early return)");
+    if (options?.typeFilter) {
+      browserState.filters.collectionType = options.typeFilter;
+      $("#vectfox_type_filter_select").val(options.typeFilter);
+      _setViewMode("collections");
+      renderCollections();
+    }
     return;
   }
 
   browserState.isOpen = true;
-  // "Show all" is deliberately per-open: default back to the persona-scoped
-  // view so a shared install never lingers in the everything-visible state.
+  // Per-open reset for privacy/freshness
   browserState.filters.showAllPersonas = false;
-  browserState.exactSearchCache.clear();
-  try {
-    // Check plugin availability
-    browserState.pluginAvailable = await checkPluginAvailable();
-    console.log("VECTFOX Database Browser: pluginAvailable=", browserState.pluginAvailable);
+  browserState.selectMode = false;
+  browserState.bulkSelected.clear();
+  browserState.displayLimit = COLLECTIONS_PAGE_SIZE;
+  browserState.searchOptionsOpen = false;
+  if (options?.typeFilter) {
+    browserState.filters.collectionType = options.typeFilter;
+  }
+  if (options?.statusFilter) {
+    browserState.filters.status = options.statusFilter;
+  }
 
-    // Create modal if it doesn't exist
+  try {
+    browserState.pluginAvailable = await checkPluginAvailable();
+
     if ($("#vectfox_database_browser_modal").length === 0) {
-      console.log("VECTFOX Database Browser: creating modal");
       createBrowserModal();
-    } else {
-      console.log("VECTFOX Database Browser: modal already in DOM");
     }
 
-    // Keep DOM checkbox aligned with reset showAllPersonas flag
-    $("#vectfox_show_all_toggle").prop("checked", false);
-
-    // Show/hide plugin warning banner
+    // Sync controls with state
+    const isSuperadmin = browserState.settings?.superadmin === true;
+    $("#vectfox_show_all_toggle")
+      .prop("checked", isSuperadmin)
+      .prop("disabled", isSuperadmin);
+    $("#vectfox_type_filter_select").val(browserState.filters.collectionType);
+    $("#vectfox_sort_select").val(browserState.filters.sortBy);
+    $("#vectfox_search_options_popover").hide();
+    _syncStatusPillsUI();
+    _syncSelectModeUI();
+    _setViewMode("collections");
     updatePluginWarningBanner();
 
-    // Force a fresh plugin scan on open so collections created since last scan
-    // (e.g. just-vectorized EventBase collections) land in pluginCollectionData with
-    // their real source/model — otherwise View Chunks sends source: 'unknown' and
-    // the plugin queries the wrong on-disk path.
-    console.log("VECTFOX Database Browser: about to refreshCollections(true)");
     await refreshCollections(true);
-    console.log("VECTFOX Database Browser: refreshCollections done");
 
-    // Show modal
-    $("#vectfox_database_browser_modal").fadeIn(200);
-    console.log("VECTFOX Database Browser: Opened (fadeIn fired)");
+    _getSearchController().bindSearchEvents();
+
+    $("#vectfox_database_browser_modal").fadeIn(180, () => {
+      $("#vectfox_unified_search").focus();
+    });
   } catch (err) {
-    // Never leave isOpen=true on error — that would jam the button forever
-    // (the early-return guard above would block every subsequent click).
     console.error("VECTFOX Database Browser: openDatabaseBrowser threw, resetting isOpen=false", err);
     browserState.isOpen = false;
     throw err;
   }
 }
 
-/**
- * Updates the plugin warning banner visibility
- */
-function updatePluginWarningBanner() {
-  const banner = $("#vectfox_plugin_warning_banner");
-  if (browserState.pluginAvailable) {
-    banner.hide();
-  } else {
-    banner.show();
-  }
-}
-
-/**
- * Closes the database browser modal
- */
 export function closeDatabaseBrowser() {
-  $("#vectfox_database_browser_modal").fadeOut(200);
+  _closeAllPopovers();
+  $("#vectfox_database_browser_modal").fadeOut(180);
   browserState.isOpen = false;
-  // Reset event bound flags for clean rebind on next open
-  resetEventFlags();
+  browserState.selectMode = false;
+  browserState.bulkSelected.clear();
+  _getSearchController().resetEventBinding();
   log.verbose("VECTFOX Database Browser: Closed");
 }
 
-/**
- * Resets event bound flags (called on modal close)
- */
-function resetEventFlags() {
-  // Reset flags so events rebind properly on next modal open
-  bulkEventsBound = false;
-  searchEventsBound = false;
+function updatePluginWarningBanner() {
+  const $banner = $("#vectfox_plugin_warning_banner");
+  if (browserState.pluginAvailable) {
+    $banner.hide();
+  } else {
+    $banner.show();
+  }
 }
 
-/**
- * Creates the browser modal HTML structure
- */
+function _setViewMode(mode) {
+  browserState.viewMode = mode === "search" ? "search" : "collections";
+  const isSearch = browserState.viewMode === "search";
+  $("#vectfox_view_collections").toggle(!isSearch);
+  $("#vectfox_view_search").toggle(isSearch);
+  if (!isSearch) {
+    $("#vectfox_search_options_popover").hide();
+    browserState.searchOptionsOpen = false;
+  }
+}
+
+function _closeAllPopovers() {
+  $("#vectfox_tools_menu").hide();
+  $("#vectfox_tools_btn").attr("aria-expanded", "false");
+  $("#vectfox_search_options_popover").hide();
+  browserState.searchOptionsOpen = false;
+  $(".vectfox-db-overflow-menu.open").removeClass("open");
+}
+
+// ============================================================================
+// MODAL HTML STRUCTURE
+// ============================================================================
+
 function createBrowserModal() {
   const modalHtml = `
-        <div id="vectfox_database_browser_modal" class="vectfox-modal">
-            <div class="vectfox-modal-content vectfox-database-browser-content">
-                <!-- Header -->
-                <div class="vectfox-modal-header">
-                    <h3>🗃️ VECTFOX Database Browser</h3>
-                    <div style="display:flex;gap:6px;align-items:center;">
-                        <button class="vectfox-btn vectfox-btn-sm" id="vectfox_browser_refresh_scan" title="Probe standard and qdrant backends, update the registry, and remove stale entries">
-                            ${icons.refreshCw(14)} Refresh Scan
-                        </button>
-                        <button class="vectfox-btn vectfox-btn-sm" id="vectfox_browser_clear_reformat_originals" title="Auto-Reformat retains each source's original text for audit. Clear it to reclaim settings.json space — the accepted chunks themselves are untouched.">
-                            🧹 Clear Auto-Reformat Originals
-                        </button>
-                        <button class="vectfox-btn-icon" id="vectfox_browser_close">✕</button>
-                    </div>
-                </div>
-
-                <!-- Plugin Warning Banner (hidden by default, shown when plugin unavailable) -->
-                <div id="vectfox_plugin_warning_banner" class="vectfox-warning-banner" style="display: none;">
-                    <i class="fa-solid fa-triangle-exclamation" style="color: var(--SmartThemeQuoteColor);"></i>
-                    <div class="vectfox-warning-text">
-                        <strong>Limited Discovery Mode</strong>
-                        <span>Similharity plugin not detected. Only registered collections and current chat can be discovered.
-                        Collections created outside VECTFOX won't appear here.
-                        <a href="https://github.com/Cheesedozer/VectFox/tree/Similharity-Plugin" target="_blank">Install the plugin</a> for full filesystem scanning.</span>
-                    </div>
-                    <button class="vectfox-btn vectfox-btn-sm" id="vectfox_plugin_setup_guide_btn" style="white-space:nowrap;">
-                        🛠 Setup guide
-                    </button>
-                </div>
-
-                <!-- Browser Tabs -->
-                <div class="vectfox-browser-tabs">
-                    <button class="vectfox-tab-btn active" data-tab="collections">
-                        ${icons.folder(16)} Collections
-                    </button>
-                    <button class="vectfox-tab-btn" data-tab="search">
-                        ${icons.search(16)} Search
-                    </button>
-                    <button class="vectfox-tab-btn" data-tab="bulk">
-                        ${icons.listChecks(16)} Bulk Operations
-                    </button>
-                    <button class="vectfox-tab-btn" data-tab="size" title="Diagnose oversized collections / runaway injection">
-                        ${icons.layers(16)} Size Inspector
-                    </button>
-                </div>
-
-                <!-- Tab Content -->
-                <div class="vectfox-browser-content">
-                    <!-- Collections Tab -->
-                    <div id="vectfox_tab_collections" class="vectfox-tab-content active">
-                        <!-- Scope Filters (V1-style) -->
-                        <div class="vectfox-scope-filters">
-                            <button class="vectfox-scope-filter active" data-scope="all" title="Show all collections">All</button>
-                            <button class="vectfox-scope-filter" data-scope="character" title="Character = collections locked to at least one character">Character</button>
-                            <button class="vectfox-scope-filter" data-scope="chat" title="Chat = collections locked to at least one chat">Chat</button>
-
-                            <!-- Small badge and hint describing current scope filter -->
-                        </div>
-
-                        <!-- Type Filters -->
-                        <div class="vectfox-type-filters">
-                            <label>
-                                <input type="radio" name="vectfox_type_filter" value="all" checked>
-                                All Types
-                            </label>
-                            <label>
-                                <input type="radio" name="vectfox_type_filter" value="chat">
-                                ${icons.messageSquare(14)} Chats
-                            </label>
-                            <label>
-                                <input type="radio" name="vectfox_type_filter" value="lorebook">
-                                ${icons.bookOpen(14)} Lorebooks
-                            </label>
-                            <label>
-                                <input type="radio" name="vectfox_type_filter" value="character">
-                                ${icons.user(14)} Characters
-                            </label>
-                            <label>
-                                <input type="radio" name="vectfox_type_filter" value="document">
-                                ${icons.fileText(14)} Documents
-                            </label>
-                            <label>
-                                <input type="radio" name="vectfox_type_filter" value="web">
-                                ${icons.globe(14)} Web
-                            </label>
-                        </div>
-
-                        <!-- Search Box + Active-only toggle -->
-                        <div class="vectfox-search-box" style="display:flex; gap:8px; align-items:center;">
-                            <input type="text"
-                                   id="vectfox_collection_search"
-                                   placeholder="Search collections..."
-                                   autocomplete="off"
-                                   style="flex:1;">
-                            <label id="vectfox_only_active_toggle_label"
-                                   title="Show only collections active for the current chat (the ones with the 🔒 badge)"
-                                   style="display:flex; gap:6px; align-items:center; white-space:nowrap; cursor:pointer; font-size:0.85em;">
-                                <input type="checkbox" id="vectfox_only_active_toggle">
-                                🔒 Active here only
-                            </label>
-                            <label id="vectfox_show_all_toggle_label"
-                                   title="Also show chat memories and lorebooks created by other personas (documents and character cards are always listed). Display-only: foreign collections stay inactive for this chat."
-                                   style="display:flex; gap:6px; align-items:center; white-space:nowrap; cursor:pointer; font-size:0.85em;">
-                                <input type="checkbox" id="vectfox_show_all_toggle">
-                                👥 Show all
-                            </label>
-                        </div>
-
-                        <!-- Collections List -->
-                        <div id="vectfox_collections_list" class="vectfox-collections-list">
-                            <div class="vectfox-loading">Loading collections...</div>
-                        </div>
-
-                        <!-- Stats Footer -->
-                        <div class="vectfox-browser-stats">
-                            <span id="vectfox_browser_stats_text">No collections</span>
-                            <div class="vectfox-browser-actions">
-                                <button id="vectfox_import_collection" class="vectfox-btn-sm" title="Import collection from file">
-                                    📥 Import
-                                </button>
-                                <button id="vectfox_reset_registry" class="vectfox-reset-btn" title="Clear registry and rescan from disk">
-                                    <i class="fa-solid fa-arrows-rotate"></i> Resync
-                                </button>
-                            </div>
-                        </div>
-                        <!-- Hidden file inputs for import -->
-                        <input type="file" id="vectfox_import_file" accept=".json,.vectfox.json,.png,image/png" style="display: none;">
-                        <input type="file" id="vectfox_png_image_picker" accept="image/*" style="display: none;">
-                    </div>
-
-                    <!-- Search Tab -->
-                    <div id="vectfox_tab_search" class="vectfox-tab-content">
-                        <div class="vectfox-search-panel">
-                            <!-- Search Input -->
-                            <div class="vectfox-search-input-row">
-                                <input type="text"
-                                       id="vectfox_semantic_search"
-                                       class="vectfox-search-input"
-                                       placeholder="Search across all collections..."
-                                       autocomplete="off">
-                                <button id="vectfox_search_btn" class="vectfox-btn vectfox-btn-primary">
-                                    ${icons.search(16)} Search
-                                </button>
-                            </div>
-
-                            <!-- Search Mode & Scope -->
-                            <div class="vectfox-search-options" style="flex-wrap: wrap; gap: 10px; align-items: center;">
-                                <div class="vectfox-search-option" style="display:flex; gap:4px;">
-                                    <button type="button" class="vectfox-btn-sm vectfox-search-mode-btn active" data-mode="exact" title="Instant free text/title/metadata match across stored entries">
-                                        <i class="fa-solid fa-font"></i> Exact Text (Free)
-                                    </button>
-                                    <button type="button" class="vectfox-btn-sm vectfox-search-mode-btn" data-mode="semantic" title="AI vector + hybrid similarity search">
-                                        <i class="fa-solid fa-brain"></i> Semantic (AI)
-                                    </button>
-                                </div>
-                                <div class="vectfox-search-option">
-                                    <label for="vectfox_search_scope">Scope:</label>
-                                    <select id="vectfox_search_scope" style="max-width: 240px;">
-                                        <option value="enabled">All Enabled</option>
-                                        <option value="all">All Visible</option>
-                                        <option value="active_chat">Active in This Chat</option>
-                                        <option value="wikis_docs">Wikis &amp; Documents</option>
-                                        <option value="lorebooks">Lorebooks</option>
-                                        <option value="chats">Chats &amp; Archives</option>
-                                    </select>
-                                </div>
-                                <div class="vectfox-search-option">
-                                    <label>Max per collection:</label>
-                                    <input type="number" id="vectfox_search_topk" value="10" min="1" max="100">
-                                </div>
-                                <div class="vectfox-search-option" id="vectfox_search_threshold_wrap" style="display:none;">
-                                    <label>Min score:</label>
-                                    <input type="number" id="vectfox_search_threshold" value="0" min="0" max="1" step="0.05" title="0 = no threshold (recommended for Qdrant hybrid RRF). Use ~0.55 for Gemini dense cosine.">
-                                </div>
-                            </div>
-
-                            <!-- Keyword Filter -->
-                            <div class="vectfox-keyword-filter-section">
-                                <div class="vectfox-keyword-filter-header">
-                                    ${icons.filter(16)} <span>Keyword Filter (live)</span>
-                                    <button id="vectfox_scan_keywords" class="vectfox-btn-sm" title="Scan collections in scope for keywords">
-                                        <i class="fa-solid fa-sync"></i> Scan
-                                    </button>
-                                </div>
-                                <div class="vectfox-keyword-filter-input-row">
-                                    <input type="text"
-                                           id="vectfox_keyword_filter"
-                                           class="vectfox-keyword-filter-input"
-                                           placeholder="Filter results by keywords (comma-separated, live)..."
-                                           autocomplete="off">
-                                    <button id="vectfox_clear_keyword_filter" class="vectfox-btn-sm" title="Clear filter">
-                                        ${icons.x(14)}
-                                    </button>
-                                </div>
-                                <div id="vectfox_keyword_tags" class="vectfox-keyword-tags">
-                                    <span class="vectfox-keyword-hint">Click "Scan" to discover keywords in your collections</span>
-                                </div>
-                            </div>
-
-                            <!-- Search Results -->
-                            <div id="vectfox_search_results" class="vectfox-search-results">
-                                <div class="vectfox-search-empty">
-                                    ${icons.search(48)}
-                                    <p>Enter a word, title, character, or phrase to search</p>
-                                    <small>Exact Text mode is instant &amp; free; switch to Semantic (AI) for meaning-based search.</small>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Bulk Operations Tab -->
-                    <div id="vectfox_tab_bulk" class="vectfox-tab-content">
-                        <div class="vectfox-bulk-panel">
-                            <!-- Selection Info -->
-                            <div class="vectfox-bulk-header">
-                                <div class="vectfox-bulk-select-all">
-                                    <label>
-                                        <input type="checkbox" id="vectfox_bulk_select_all">
-                                        Select All Visible
-                                    </label>
-                                    <span id="vectfox_bulk_count">0 selected</span>
-                                </div>
-                                <div class="vectfox-bulk-filter">
-                                    <select id="vectfox_bulk_filter">
-                                        <option value="all">All Collections</option>
-                                        <option value="enabled">Enabled Only</option>
-                                        <option value="disabled">Disabled Only</option>
-                                    </select>
-                                </div>
-                            </div>
-
-                            <!-- Bulk Actions -->
-                            <div class="vectfox-bulk-actions">
-                                <button id="vectfox_bulk_enable" class="vectfox-btn vectfox-btn-sm" disabled>
-                                    ${icons.toggleRight(16)} Enable Selected
-                                </button>
-                                <button id="vectfox_bulk_disable" class="vectfox-btn vectfox-btn-sm" disabled>
-                                    ${icons.toggleLeft(16)} Disable Selected
-                                </button>
-                                <button id="vectfox_bulk_export" class="vectfox-btn vectfox-btn-sm" disabled>
-                                    ${icons.download(16)} Export Selected
-                                </button>
-                                <button id="vectfox_bulk_delete" class="vectfox-btn vectfox-btn-sm vectfox-btn-danger" disabled>
-                                    ${icons.trash(16)} Delete Selected
-                                </button>
-                            </div>
-
-                            <!-- Collection List with Checkboxes -->
-                            <div id="vectfox_bulk_list" class="vectfox-bulk-list">
-                                <div class="vectfox-loading">Loading collections...</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Size Inspector Tab -->
-                    <div id="vectfox_tab_size" class="vectfox-tab-content">
-                        <!-- Populated lazily by renderSizeInspectorTab() in switchTab() -->
-                    </div>
-                </div>
+    <div id="vectfox_database_browser_modal" class="vectfox-modal vectfox-modal-tier-browser" role="dialog" aria-modal="true" aria-labelledby="vectfox_db_title">
+      <div class="vectfox-modal-content vectfox-database-browser-content">
+        <!-- Header -->
+        <div class="vectfox-modal-header vectfox-db-header">
+          <h3 id="vectfox_db_title"><i class="fa-solid fa-database"></i> VectFox Database</h3>
+          <div class="vectfox-db-header-actions">
+            <button type="button" class="vectfox-db-btn vectfox-db-btn-sm" id="vectfox_browser_refresh" title="Check for new or removed collections across local and Qdrant storage">
+              <i class="fa-solid fa-arrows-rotate"></i> <span>Refresh</span>
+            </button>
+            <button type="button" class="vectfox-db-btn vectfox-db-btn-sm" id="vectfox_import_collection" title="Import a collection from a JSON or PNG file">
+              <i class="fa-solid fa-file-import"></i> <span>Import</span>
+            </button>
+            <div class="vectfox-db-dropdown-wrap">
+              <button type="button" class="vectfox-db-btn vectfox-db-btn-sm" id="vectfox_tools_btn" aria-haspopup="true" aria-expanded="false" title="Maintenance and diagnostic tools">
+                <i class="fa-solid fa-wrench"></i> <span>Tools</span> <i class="fa-solid fa-caret-down"></i>
+              </button>
+              <div id="vectfox_tools_menu" class="vectfox-db-popover-menu" style="display:none;" role="menu">
+                <button type="button" class="vectfox-db-menu-item" id="vectfox_tool_size_inspector" role="menuitem">
+                  <i class="fa-solid fa-layer-group"></i>
+                  <div>
+                    <strong>Entry Size Check</strong>
+                    <small>Find oversized entries that could bloat prompts</small>
+                  </div>
+                </button>
+                <button type="button" class="vectfox-db-menu-item" id="vectfox_tool_clear_originals" role="menuitem">
+                  <i class="fa-solid fa-broom"></i>
+                  <div>
+                    <strong>Clear Saved Source Copies</strong>
+                    <small>Free storage from pre-reformat backup text</small>
+                  </div>
+                </button>
+              </div>
             </div>
+            <button type="button" class="vectfox-btn-icon" id="vectfox_browser_close" aria-label="Close Database Browser">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
         </div>
-    `;
+
+        <!-- Plugin Warning Banner -->
+        <div id="vectfox_plugin_warning_banner" class="vectfox-warning-banner" style="display:none;">
+          <i class="fa-solid fa-triangle-exclamation"></i>
+          <div class="vectfox-warning-text">
+            <strong>Limited Discovery Mode</strong>
+            <span>Similharity plugin not detected. Only previously registered collections can be shown.
+              <a href="https://github.com/Cheesedozer/VectFox/tree/Similharity-Plugin" target="_blank" rel="noopener">Install the plugin</a> for full collection discovery and entry editing.
+            </span>
+          </div>
+          <button type="button" class="vectfox-db-btn vectfox-db-btn-sm" id="vectfox_plugin_setup_guide_btn">
+            <i class="fa-solid fa-screwdriver-wrench"></i> Setup guide
+          </button>
+        </div>
+
+        <!-- Unified Top Search Bar -->
+        <div class="vectfox-db-searchbar-wrap">
+          <div class="vectfox-db-searchbar">
+            <div class="vectfox-db-search-input-box">
+              <i class="fa-solid fa-magnifying-glass vectfox-db-search-icon"></i>
+              <input type="text"
+                     id="vectfox_unified_search"
+                     class="vectfox-db-search-input"
+                     placeholder="Search entries (press Enter) or filter collections…"
+                     autocomplete="off"
+                     aria-label="Search entries or filter collections">
+              <button type="button" id="vectfox_unified_search_clear" class="vectfox-db-search-clear" style="display:none;" aria-label="Clear search">
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+            <button type="button" id="vectfox_search_exact_btn" class="vectfox-db-btn vectfox-db-btn-primary" title="Instant free text match across titles, characters, tags, and entry text">
+              <i class="fa-solid fa-magnifying-glass"></i> Search
+            </button>
+            <button type="button" id="vectfox_search_ai_btn" class="vectfox-db-btn vectfox-db-btn-accent" title="Find entries by meaning even if you don't remember the exact words (uses embedding AI)">
+              <i class="fa-solid fa-wand-magic-sparkles"></i> AI Search
+            </button>
+          </div>
+
+          <!-- Compact Search Options Popover (shown on demand from Results bar) -->
+          <div id="vectfox_search_options_popover" class="vectfox-db-search-options-panel" style="display:none;">
+            <div class="vectfox-db-opt-field">
+              <label for="vectfox_search_scope">Search in:</label>
+              <select id="vectfox_search_scope" class="vectfox-db-select vectfox-db-select-sm">
+                <option value="enabled">All Enabled</option>
+                <option value="all">All Collections (incl. paused)</option>
+                <option value="active_chat">Active in This Chat</option>
+                <option value="wikis_docs">Documents &amp; Wikis</option>
+                <option value="lorebooks">Lorebooks</option>
+                <option value="chats">Chats &amp; Archives</option>
+              </select>
+            </div>
+            <div class="vectfox-db-opt-field">
+              <label for="vectfox_search_topk">Max per collection:</label>
+              <input type="number" id="vectfox_search_topk" class="vectfox-db-num-input" value="10" min="1" max="100">
+            </div>
+            <div class="vectfox-db-opt-field">
+              <label for="vectfox_search_threshold" title="Leave blank for Auto (calibrated to your embedding model), or enter 0 to 1 for custom strictness">AI strictness:</label>
+              <input type="text" id="vectfox_search_threshold" class="vectfox-db-num-input" value="" placeholder="Auto" title="Leave blank for Auto, or enter a number from 0 (loose) to 1 (strict)">
+            </div>
+          </div>
+        </div>
+
+        <!-- Main Body -->
+        <div class="vectfox-browser-content">
+          <!-- Collections View -->
+          <div id="vectfox_view_collections" class="vectfox-db-view">
+            <!-- Single Compact Filter Bar -->
+            <div class="vectfox-db-filter-bar">
+              <div class="vectfox-db-status-pills" role="group" aria-label="Filter by status">
+                <button type="button" class="vectfox-db-pill-btn active" data-status-filter="all">All</button>
+                <button type="button" class="vectfox-db-pill-btn" data-status-filter="active">
+                  <i class="fa-solid fa-circle-check"></i> Active here <span id="vectfox_count_active" class="vectfox-db-pill-count">0</span>
+                </button>
+                <button type="button" class="vectfox-db-pill-btn" data-status-filter="paused">
+                  <i class="fa-solid fa-pause"></i> Paused <span id="vectfox_count_paused" class="vectfox-db-pill-count">0</span>
+                </button>
+              </div>
+
+              <div class="vectfox-db-filter-controls">
+                <select id="vectfox_type_filter_select" class="vectfox-db-select vectfox-db-select-sm" aria-label="Filter by type">
+                  <option value="all">All types</option>
+                  <option value="chat">Chats &amp; Archives</option>
+                  <option value="lorebook">Lorebooks</option>
+                  <option value="document">Documents &amp; Wikis</option>
+                  <option value="character">Characters</option>
+                </select>
+
+                <select id="vectfox_sort_select" class="vectfox-db-select vectfox-db-select-sm" aria-label="Sort collections">
+                  <option value="active">Sort: Active first</option>
+                  <option value="name">Sort: Name A–Z</option>
+                  <option value="entries">Sort: Most entries</option>
+                </select>
+
+                <label id="vectfox_show_all_toggle_label" class="vectfox-db-inline-toggle"
+                       title="Also show chat memories and lorebooks created by other personas. Display-only: they stay inactive in this chat.">
+                  <input type="checkbox" id="vectfox_show_all_toggle">
+                  <span><i class="fa-solid fa-users"></i> Other personas</span>
+                </label>
+
+                <button type="button" id="vectfox_select_mode_btn" class="vectfox-db-btn vectfox-db-btn-sm" title="Select multiple collections to enable, pause, export, or delete">
+                  <i class="fa-solid fa-list-check"></i> <span>Select</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Collections List -->
+            <div id="vectfox_collections_list" class="vectfox-collections-list">
+              <div class="vectfox-db-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading collections…</div>
+            </div>
+
+            <!-- Footer (switches to contextual Bulk Action bar when Select mode is active) -->
+            <div id="vectfox_browser_footer_normal" class="vectfox-browser-stats">
+              <span id="vectfox_browser_stats_text">No collections</span>
+              <span class="vectfox-db-footer-tip">Tip: Press <kbd>Enter</kbd> in the search bar to search inside entries</span>
+            </div>
+
+            <div id="vectfox_browser_footer_bulk" class="vectfox-db-bulk-bar" style="display:none;">
+              <div class="vectfox-db-bulk-left">
+                <label class="vectfox-db-inline-toggle">
+                  <input type="checkbox" id="vectfox_bulk_select_all">
+                  <span>All visible</span>
+                </label>
+                <span id="vectfox_bulk_count" class="vectfox-db-bulk-count">0 selected</span>
+              </div>
+              <div class="vectfox-db-bulk-buttons">
+                <button type="button" id="vectfox_bulk_enable" class="vectfox-db-btn vectfox-db-btn-sm" disabled>
+                  <i class="fa-solid fa-play"></i> Enable
+                </button>
+                <button type="button" id="vectfox_bulk_disable" class="vectfox-db-btn vectfox-db-btn-sm" disabled>
+                  <i class="fa-solid fa-pause"></i> Pause
+                </button>
+                <button type="button" id="vectfox_bulk_export" class="vectfox-db-btn vectfox-db-btn-sm" disabled>
+                  <i class="fa-solid fa-download"></i> Export
+                </button>
+                <button type="button" id="vectfox_bulk_delete" class="vectfox-db-btn vectfox-db-btn-sm vectfox-db-btn-danger" disabled>
+                  <i class="fa-solid fa-trash"></i> Delete
+                </button>
+                <button type="button" id="vectfox_bulk_done" class="vectfox-db-btn vectfox-db-btn-sm">
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Inline Search Results View -->
+          <div id="vectfox_view_search" class="vectfox-db-view" style="display:none;">
+            <div id="vectfox_search_results" class="vectfox-db-search-results"></div>
+          </div>
+        </div>
+
+        <!-- Hidden file inputs for import & PNG custom image -->
+        <input type="file" id="vectfox_import_file" accept=".json,.vectfox.json,.png,image/png" style="display:none;">
+        <input type="file" id="vectfox_png_image_picker" accept="image/*" style="display:none;">
+      </div>
+    </div>
+  `;
 
   $("body").append(modalHtml);
-
-  // Bind events
   bindBrowserEvents();
 }
 
-/**
- * Binds event handlers for browser UI
- */
+// ============================================================================
+// EVENT BINDING (delegated, zero duplicate bindings)
+// ============================================================================
+
 function bindBrowserEvents() {
-  // Refresh Scan button — probes both backends, removes stale entries, updates registry
-  $("#vectfox_browser_refresh_scan").on("click", async function (e) {
+  // Header: Refresh (merged safe scan — replaces both Refresh Scan and Resync)
+  $("#vectfox_browser_refresh").on("click", async function (e) {
     e.stopPropagation();
     e.preventDefault();
     const $btn = $(this);
-    $btn.prop("disabled", true).text("Scanning…");
+    $btn.prop("disabled", true).html('<i class="fa-solid fa-spinner fa-spin"></i> <span>Refreshing…</span>');
     try {
+      _getSearchController().invalidateCache(null);
       await refreshCollections(true);
-      toastr.success("Scan complete — registry updated", "VectFox");
+      toastr.success("Collection list refreshed", "VectFox");
     } catch (err) {
-      toastr.error(`Scan failed: ${err.message}`, "VectFox");
+      toastr.error(`Refresh failed: ${err.message}`, "VectFox");
     } finally {
-      $btn.prop("disabled", false).html(`${icons.refreshCw(14)} Refresh Scan`);
+      $btn.prop("disabled", false).html('<i class="fa-solid fa-arrows-rotate"></i> <span>Refresh</span>');
     }
   });
 
-  // Clear Auto-Reformat Originals — maintenance action for reformat-store.js's
-  // retained pre-reformat source text (kept for audit/revert; see reformat-store.js
-  // docstring). Only clears the audit copy, never the accepted chunks/runId, so this
-  // can never affect anything already vectorized.
-  $("#vectfox_browser_clear_reformat_originals").on("click", async function (e) {
+  // Header: Import
+  $("#vectfox_import_collection").on("click", (e) => {
     e.stopPropagation();
-    e.preventDefault();
-    try {
-      const { listReformatCacheEntries, clearAllReformatOriginals } = await import("../core/reformat-store.js");
-      const entries = listReformatCacheEntries();
-      const totalBytes = entries.reduce((sum, entry) => sum + entry.originalTextBytes, 0);
-
-      if (totalBytes === 0) {
-        toastr.info("No retained Auto-Reformat originals to clear.", "VectFox");
-        return;
-      }
-
-      const { callGenericPopup, POPUP_TYPE } = await import("../../../../popup.js");
-      const confirmed = await callGenericPopup(
-        `<div style="text-align:left;">
-                    <p><strong>Clear retained Auto-Reformat originals?</strong></p>
-                    <p>${entries.length} source(s), ~${Math.round(totalBytes / 1024)} KB of pre-reformat text.</p>
-                    <p style="margin-top:10px;">This only removes the audit copy of the original source text — the accepted, already-reformatted chunks are untouched and remain usable. You won't be able to review the original wording later.</p>
-                </div>`,
-        POPUP_TYPE.CONFIRM,
-        "",
-        { okButton: "Clear Originals", cancelButton: "Cancel" },
-      );
-      if (!confirmed) return;
-
-      const cleared = clearAllReformatOriginals();
-      toastr.success(`Cleared retained original text for ${cleared} Auto-Reformat entr${cleared === 1 ? "y" : "ies"}.`, "VectFox");
-    } catch (err) {
-      toastr.error(`Failed to clear Auto-Reformat originals: ${err.message}`, "VectFox");
-    }
+    $("#vectfox_import_file").click();
   });
 
-  // Close button
-  $("#vectfox_browser_close").on("click", function (e) {
+  $("#vectfox_import_file").on("change", async function (e) {
+    const file = e.target.files?.[0];
+    $(this).val("");
+    if (!file) return;
+    await handleImportFile(file, {
+      getState: () => browserState,
+      refreshCollections,
+    });
+  });
+
+  $("#vectfox_png_image_picker").on("change", async function (e) {
+    const file = e.target.files?.[0];
+    $(this).val("");
+    if (!file) {
+      browserState.pendingPngExport = null;
+      return;
+    }
+    await performPngExport(file, { getState: () => browserState });
+  });
+
+  // Header: Tools menu
+  $("#vectfox_tools_btn").on("click", function (e) {
+    e.stopPropagation();
+    const $menu = $("#vectfox_tools_menu");
+    const willOpen = !$menu.is(":visible");
+    _closeAllPopovers();
+    $menu.toggle(willOpen);
+    $(this).attr("aria-expanded", String(willOpen));
+  });
+
+  $("#vectfox_tool_size_inspector").on("click", function (e) {
+    e.stopPropagation();
+    _closeAllPopovers();
+    openSizeInspectorModal({
+      collections: browserState.collections,
+      openerEl: document.getElementById("vectfox_tools_btn"),
+      onJumpToEntry: async (registryKey, hash) => {
+        const col = findCollectionByKey(registryKey);
+        if (!col) {
+          toastr.warning("Collection not found", "VectFox");
+          return;
+        }
+        await openChunkVisualizer(col, { targetHash: hash });
+      },
+    });
+  });
+
+  $("#vectfox_tool_clear_originals").on("click", async function (e) {
+    e.stopPropagation();
+    _closeAllPopovers();
+    await clearReformatOriginalsWithConfirm();
+  });
+
+  // Header: Close
+  $("#vectfox_browser_close").on("click", (e) => {
     e.stopPropagation();
     e.preventDefault();
     closeDatabaseBrowser();
   });
 
-  // Stop propagation on mousedown (ST listens on mousedown to close drawers)
-  // This prevents the drawer from closing when clicking inside the modal
-  $("#vectfox_database_browser_modal").on("mousedown touchstart", function (e) {
-    e.stopPropagation();
-  });
+  // Prevent ST drawer auto-close on mousedown/touchstart
+  $("#vectfox_database_browser_modal").on("mousedown touchstart", (e) => e.stopPropagation());
 
-  // Close when clicking directly on the modal background (overlay)
+  // Backdrop click closes modal
   $("#vectfox_database_browser_modal").on("click", function (e) {
     if (e.target === this) {
       e.preventDefault();
       closeDatabaseBrowser();
+    } else if (
+      !$(e.target).closest(".vectfox-db-dropdown-wrap, .vectfox-db-overflow-wrap, #vectfox_search_options_popover, #vectfox_search_options_toggle").length
+    ) {
+      _closeAllPopovers();
     }
   });
 
-  // Tab switching
-  $("#vectfox_database_browser_modal .vectfox-tab-btn").on("click", function (e) {
-    e.stopPropagation();
-    e.preventDefault();
-    const tab = $(this).data("tab");
-    switchTab(tab);
-  });
-
-  // Scope filters
-  $("#vectfox_database_browser_modal .vectfox-scope-filter").on("click", function (e) {
-    e.stopPropagation();
-    e.preventDefault();
-    $("#vectfox_database_browser_modal .vectfox-scope-filter").removeClass("active");
-    $(this).addClass("active");
-    browserState.filters.scope = $(this).data("scope");
-    renderCollections();
-  });
-
-  // Type filters
-  $('#vectfox_database_browser_modal input[name="vectfox_type_filter"]').on("change", function (e) {
-    e.stopPropagation();
-    browserState.filters.collectionType = $(this).val();
-    renderCollections();
-  });
-
-  // Search input
-  $("#vectfox_collection_search").on("input", function (e) {
-    e.stopPropagation();
-    browserState.filters.searchQuery = $(this).val().toLowerCase();
-    renderCollections();
-  });
-
-  // "Active here only" toggle — filters down to the collections that currently
-  // carry the 🔒 badge for the current chat. Uses the canonical isActiveById
-  // lookup built from getCollectionListing inside renderCollections().
-  $("#vectfox_only_active_toggle").on("change", function (e) {
-    e.stopPropagation();
-    browserState.filters.onlyActiveForChat = $(this).prop("checked");
-    renderCollections();
-  });
-
-  // "Show all" toggle — display-only bypass of the persona filter. Re-applies
-  // from the cached unfiltered listing, no backend round-trip. With superadmin
-  // the filter is already bypassed unconditionally, so lock the toggle on.
-  if (browserState.settings?.superadmin === true) {
-    $("#vectfox_show_all_toggle").prop("checked", true).prop("disabled", true);
-    $("#vectfox_show_all_toggle_label").attr(
-      "title",
-      "superadmin is enabled in settings.json — every collection is always shown.",
-    ).css("opacity", "0.6");
-  }
-  $("#vectfox_show_all_toggle").on("change", function (e) {
-    e.stopPropagation();
-    browserState.filters.showAllPersonas = $(this).prop("checked");
-    _applyPersonaVisibility();
-    renderCollections();
-    if ($("#vectfox_tab_bulk").hasClass("active")) renderBulkList();
-  });
-
-  // Guided plugin setup from the missing-plugin warning banner
-  $("#vectfox_plugin_setup_guide_btn").on("click", async function (e) {
+  // Plugin setup guide button
+  $("#vectfox_plugin_setup_guide_btn").on("click", async (e) => {
     e.stopPropagation();
     const { showPluginSetupGuide } = await import("./plugin-setup-guide.js");
     await showPluginSetupGuide();
-    // The guide's "Check again" may have flipped availability — refresh the banner.
-    const { checkPluginAvailable } = await import("../core/collection-loader.js");
     if (await checkPluginAvailable()) {
       browserState.pluginAvailable = true;
       $("#vectfox_plugin_warning_banner").hide();
@@ -645,226 +555,204 @@ function bindBrowserEvents() {
     }
   });
 
-  // Resync button - clears registry and rescans from disk
-  $("#vectfox_reset_registry").on("click", async function (e) {
+  // Unified Search input (debounced collection filter on type; Enter searches entries)
+  $("#vectfox_unified_search").on("input", function () {
+    const val = String($(this).val() || "");
+    $("#vectfox_unified_search_clear").toggle(val.length > 0);
+    browserState.filters.searchQuery = val.trim().toLowerCase();
+    browserState.displayLimit = COLLECTIONS_PAGE_SIZE;
+
+    if (browserState.viewMode === "collections") {
+      clearTimeout(_searchDebounceTimer);
+      _searchDebounceTimer = setTimeout(() => renderCollections(), 150);
+    }
+  });
+
+  $("#vectfox_unified_search").on("keydown", function (e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      _getSearchController().performSearch("exact");
+    }
+  });
+
+  $("#vectfox_unified_search_clear").on("click", (e) => {
     e.stopPropagation();
-    e.preventDefault();
-
-    const confirmed = await confirmDialog(
-      "This will clear the collection registry and rescan from disk.\n\n" +
-        "Any ghost entries (collections that no longer exist on disk) will be removed.\n\n" +
-        "Continue?",
-    );
-
-    if (!confirmed) return;
-
-    try {
-      // Clear the registry
-      clearCollectionRegistry();
-
-      // Probe both backends to repopulate from scratch
-      await refreshCollections(true);
-
-      toastr.success("Registry cleared and resynced from disk", "VectFox");
-    } catch (error) {
-      console.error("VectFox: Failed to resync", error);
-      toastr.error(`Failed to resync: ${error.message}`, "VectFox");
+    $("#vectfox_unified_search").val("").focus();
+    $("#vectfox_unified_search_clear").hide();
+    browserState.filters.searchQuery = "";
+    if (browserState.viewMode === "search") {
+      _setViewMode("collections");
     }
+    renderCollections();
   });
 
-  // Keyboard shortcuts
-  $(document).on("keydown.vectfox_browser", function (e) {
-    if (!browserState.isOpen) return;
-
-    if (e.key === "Escape") {
-      // Do not close Database Browser if a child modal or ST popup is open above it
-      if (
-        $("#VectFox_visualizer_modal").is(":visible") ||
-        $("#vectfox_collection_settings_modal").is(":visible") ||
-        $("#vectfox_lock_dialog_modal").is(":visible") ||
-        $(".popup:visible").length > 0
-      ) {
-        return;
-      }
-      closeDatabaseBrowser();
-    }
-  });
-
-  // Import button
-  $("#vectfox_import_collection").on("click", function (e) {
+  // Filter bar: Status pills
+  $("#vectfox_database_browser_modal .vectfox-db-pill-btn").on("click", function (e) {
     e.stopPropagation();
-    $("#vectfox_import_file").click();
+    browserState.filters.status = $(this).attr("data-status-filter") || "all";
+    browserState.displayLimit = COLLECTIONS_PAGE_SIZE;
+    _syncStatusPillsUI();
+    renderCollections();
   });
 
-  // Import file handler (supports JSON and PNG)
-  $("#vectfox_import_file").on("change", async function (e) {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    // Reset input so same file can be selected again
-    $(this).val("");
-
-    // H-3 mitigation: reject oversized files at the picker before any read
-    // commitment. Cap (MAX_IMPORT_FILE_BYTES) is defined once in
-    // core/collection-export.js and shared between this PNG picker and the
-    // JSON file-reader path — keeps the two import paths in sync if the
-    // cap is ever retuned.
-    if (file.size > MAX_IMPORT_FILE_BYTES) {
-      const mb = (file.size / 1024 / 1024).toFixed(1);
-      toastr.error(
-        `File too large: ${mb} MB (max ${MAX_IMPORT_FILE_BYTES / 1024 / 1024} MB).`,
-        "VECTFOX Import",
-      );
-      return;
-    }
-
-    try {
-      toastr.info("Reading import file...", "VectFox");
-
-      let data;
-
-      // Check if it's a PNG file
-      if (
-        file.type === "image/png" ||
-        file.name.toLowerCase().endsWith(".png")
-      ) {
-        const pngData = await readPNGFile(file);
-        data = await extractDataFromPNG(pngData);
-
-        if (!data) {
-          toastr.error(
-            "This PNG does not contain VECTFOX data.",
-            "VECTFOX Import",
-          );
-          return;
-        }
-
-        toastr.info("Found VECTFOX data in PNG!", "VectFox");
-      } else {
-        // JSON file
-        data = await readImportFile(file);
-      }
-
-      const info = getExportInfo(data);
-      const validation = validateImportData(data, browserState.settings);
-
-      // Show import confirmation dialog
-      let message = `Import "${info.collections[0]?.name || "collection"}"?\n\n`;
-      message += `• ${info.totalChunks} chunks\n`;
-      message += `• ${info.totalChunksWithVectors} with vectors\n`;
-
-      if (info.embedding) {
-        message += `\nEmbedding: ${info.embedding.source}/${info.embedding.model || "default"}\n`;
-        message += `Dimension: ${info.embedding.dimension || "unknown"}\n`;
-
-        // Show backend transition so user knows if data is being migrated.
-        const _normBackend = b => (String(b || 'standard').toLowerCase() === 'vectra' ? 'standard' : String(b || 'standard').toLowerCase());
-        const srcBackend  = _normBackend(info.embedding.backend);
-        const destBackend = _normBackend(browserState.settings.vector_backend);
-        message += `Backend: ${srcBackend} → ${destBackend}${srcBackend !== destBackend ? ' (migration)' : ''}\n`;
-      }
-
-      if (validation.warnings.length > 0) {
-        message += `\n⚠️ Warnings:\n`;
-        validation.warnings.forEach((w) => {
-          message += `• ${w}\n`;
-        });
-      }
-
-      if (!validation.compatible && info.totalChunksWithVectors > 0) {
-        message += `\n⚠️ Your embedding settings don't match.\n`;
-        message += `To use existing vectors, change your settings to:\n`;
-        message += `  Source: ${info.embedding?.source || "unknown"}\n`;
-        message += `  Model: ${info.embedding?.model || "default"}\n`;
-        message += `\nOr continue to re-embed with current settings.`;
-      }
-
-      if (!validation.valid) {
-        toastr.error(
-          `Invalid export file:\n${validation.errors.join("\n")}`,
-          "VECTFOX Import",
-        );
-        return;
-      }
-
-      const confirmed = await confirmDialog(message);
-      if (!confirmed) return;
-
-      // Perform import
-      const result = await importCollection(data, browserState.settings, {
-        overwrite: true, // Overwrite if exists
-      });
-
-      if (result.success) {
-        const vectorMsg = result.usedVectors
-          ? "(used existing vectors)"
-          : "(re-embedded)";
-        toastr.success(
-          `Imported ${result.chunkCount} chunks ${vectorMsg}`,
-          "VECTFOX Import",
-        );
-
-        // Refresh collections list
-        await refreshCollections();
-      }
-    } catch (error) {
-      const isStopped = error?.name === 'AbortError' || String(error?.message || '').toLowerCase().includes('stopped by user');
-      if (isStopped) {
-        toastr.info('Import stopped', 'VectFox');
-        await refreshCollections();
-        return;
-      }
-      console.error("VectFox: Import failed", error);
-      toastr.error(`Import failed: ${error.message}`, "VectFox");
-    }
+  // Filter bar: Type & Sort dropdowns
+  $("#vectfox_type_filter_select").on("change", function () {
+    browserState.filters.collectionType = String($(this).val() || "all");
+    browserState.displayLimit = COLLECTIONS_PAGE_SIZE;
+    renderCollections();
   });
-}
 
+  $("#vectfox_sort_select").on("change", function () {
+    browserState.filters.sortBy = String($(this).val() || "active");
+    renderCollections();
+  });
 
-/**
- * Switches active tab
- * @param {string} tabName Tab identifier
- */
-function switchTab(tabName) {
-  $("#vectfox_database_browser_modal .vectfox-tab-btn").removeClass("active");
-  $(`#vectfox_database_browser_modal .vectfox-tab-btn[data-tab="${tabName}"]`).addClass("active");
-
-  $("#vectfox_database_browser_modal .vectfox-tab-content").removeClass("active");
-  $(`#vectfox_tab_${tabName}`).addClass("active");
-
-  // Initialize tab-specific content
-  if (tabName === "bulk") {
-    renderBulkList();
-    bindBulkEvents();
-  } else if (tabName === "search") {
-    bindSearchEvents();
-  } else if (tabName === "size") {
-    renderSizeInspectorTab(document.getElementById("vectfox_tab_size"));
+  // Filter bar: Other personas toggle
+  if (browserState.settings?.superadmin === true) {
+    $("#vectfox_show_all_toggle").prop("checked", true).prop("disabled", true);
+    $("#vectfox_show_all_toggle_label")
+      .attr("title", "superadmin is enabled in settings.json — every collection is always shown.")
+      .css("opacity", "0.6");
   }
+
+  $("#vectfox_show_all_toggle").on("change", function () {
+    browserState.filters.showAllPersonas = $(this).prop("checked");
+    _applyPersonaVisibility();
+    _rebuildCachedLookups();
+    renderCollections();
+  });
+
+  // Filter bar: Select mode toggle
+  $("#vectfox_select_mode_btn").on("click", (e) => {
+    e.stopPropagation();
+    browserState.selectMode = !browserState.selectMode;
+    if (!browserState.selectMode) browserState.bulkSelected.clear();
+    _syncSelectModeUI();
+    renderCollections();
+  });
+
+  $("#vectfox_bulk_done").on("click", (e) => {
+    e.stopPropagation();
+    browserState.selectMode = false;
+    browserState.bulkSelected.clear();
+    _syncSelectModeUI();
+    renderCollections();
+  });
+
+  // Bulk bar controls
+  $("#vectfox_bulk_select_all").on("change", function () {
+    const checked = $(this).is(":checked");
+    const visible = _getFilteredCollections();
+    browserState.bulkSelected.clear();
+    if (checked) {
+      for (const c of visible) browserState.bulkSelected.add(c.registryKey || c.id);
+    }
+    _updateBulkBarCounts();
+    renderCollections();
+  });
+
+  $("#vectfox_bulk_enable").on("click", () => _runBulkSetEnabled(true));
+  $("#vectfox_bulk_disable").on("click", () => _runBulkSetEnabled(false));
+  $("#vectfox_bulk_export").on("click", () => _runBulkExport());
+  $("#vectfox_bulk_delete").on("click", () => _runBulkDelete());
+
+  // Single delegated handler for ALL collection card interactions
+  $("#vectfox_collections_list").on("click", _handleCollectionsListClick);
+  $("#vectfox_collections_list").on("change", ".vectfox-db-card-checkbox", function (e) {
+    e.stopPropagation();
+    const key = $(this).attr("data-collection-key");
+    if ($(this).is(":checked")) {
+      browserState.bulkSelected.add(key);
+    } else {
+      browserState.bulkSelected.delete(key);
+    }
+    $(this).closest(".vectfox-db-card").toggleClass("selected", $(this).is(":checked"));
+    _updateBulkBarCounts();
+  });
+
+  // Topmost-modal Escape & keyboard navigation dispatcher (fixes DB-04 & DB-15)
+  $(document)
+    .off("keydown.vectfox_browser")
+    .on("keydown.vectfox_browser", function (e) {
+      if (!browserState.isOpen) return;
+
+      // Result list Up/Down/Enter keyboard nav
+      if (["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
+        if (_getSearchController().handleResultKeydown(e)) return;
+      }
+
+      if (e.key !== "Escape") return;
+
+      // Never intercept Escape while a SillyTavern popup is open above us
+      if ($(".popup:visible").length > 0) return;
+
+      // Close strictly the topmost visible child modal first
+      if ($("#vectfox_rename_modal").is(":visible")) {
+        e.preventDefault();
+        closeRenameDialog();
+        return;
+      }
+      if ($("#vectfox_model_switcher_modal").is(":visible")) {
+        e.preventDefault();
+        closeModelSwitcher();
+        return;
+      }
+      if (isSizeInspectorOpen()) {
+        e.preventDefault();
+        closeSizeInspectorModal();
+        return;
+      }
+      if ($("#VectFox_visualizer_modal").is(":visible")) {
+        // Chunk Visualizer handles its own Escape (with unsaved-changes check)
+        return;
+      }
+      if (isCollectionSettingsOpen()) {
+        e.preventDefault();
+        closeCollectionSettings(false);
+        return;
+      }
+
+      // Close open popovers before closing the browser
+      const hadPopover =
+        $("#vectfox_tools_menu").is(":visible") ||
+        $("#vectfox_search_options_popover").is(":visible") ||
+        $(".vectfox-db-overflow-menu.open").length > 0;
+      if (hadPopover) {
+        e.preventDefault();
+        _closeAllPopovers();
+        return;
+      }
+
+      // In Search results view, Escape returns to Collections first
+      if (browserState.viewMode === "search") {
+        e.preventDefault();
+        _setViewMode("collections");
+        return;
+      }
+
+      e.preventDefault();
+      closeDatabaseBrowser();
+    });
 }
 
-/**
- * Refreshes collections from storage
- */
-/**
- * Sanitize a persona name into a handleId — must match the logic used by collection-ids.js
- * builders (buildEventBaseCollectionId, buildArchiveEventCollectionId).
- * @param {string} name
- * @returns {string}
- */
-const _sanitizeHandleForFilter = sanitizeHandleId;
+// ============================================================================
+// PERSONA VISIBILITY & CACHED LOOKUPS
+// ============================================================================
 
-/**
- * Extract the persona handle embedded in a VECTFOX collection ID name.
- *
- * Naming convention (collection-ids.js):
- *   vectfox_<type>_<backend>_<handle>_<charname>_<uuid>   (new)
- *   vectfox_<type>_<handle>_<charname>_<uuid>             (legacy, no backend)
- *
- * Returns lowercased handle string, or null if the ID isn't persona-scoped
- * or can't be parsed.
- */
+const _PERSONA_SCOPED_PREFIXES = [
+  COLLECTION_PREFIXES.VECTFOX_EVENTBASE,
+  COLLECTION_PREFIXES.VECTFOX_ARCHIVE_EVENT,
+  COLLECTION_PREFIXES.VECTFOX_LOREBOOK,
+];
+
+const _HANDLE_BEARING_PREFIXES = [
+  ..._PERSONA_SCOPED_PREFIXES,
+  COLLECTION_PREFIXES.VECTFOX_CHARACTER,
+  COLLECTION_PREFIXES.VECTFOX_DOCUMENT,
+];
+
 const _KNOWN_BACKEND_TAGS = ["standard", "vectra", "qdrant"];
+
 function _extractHandleFromCollectionId(collectionId) {
   if (!collectionId) return null;
   const idLower = String(collectionId).toLowerCase();
@@ -873,67 +761,17 @@ function _extractHandleFromCollectionId(collectionId) {
     if (!idLower.startsWith(p)) continue;
     const segments = idLower.slice(p.length).split("_");
     if (segments.length === 0) return null;
-    // Skip the optional backend tag if present in segment 0.
     const handleIdx = _KNOWN_BACKEND_TAGS.includes(segments[0]) ? 1 : 0;
     return segments[handleIdx] || null;
   }
   return null;
 }
 
-/**
- * Collection prefixes the browser hides from other personas unless "Show all"
- * is on: the ones retrieval also limits to their own persona — chat memory
- * (EventBase / archive events) and lorebooks (world-info-integration.js skips
- * a lorebook another persona created). Documents and character cards are
- * retrieved through their character lock whoever created them, so they are
- * always listed.
- */
-const _PERSONA_SCOPED_PREFIXES = [
-  COLLECTION_PREFIXES.VECTFOX_EVENTBASE,
-  COLLECTION_PREFIXES.VECTFOX_ARCHIVE_EVENT,
-  COLLECTION_PREFIXES.VECTFOX_LOREBOOK,
-];
-
-/** Prefixes whose IDs carry the creator's handle (vf_<type>_<backend>_<handle>_…). */
-const _HANDLE_BEARING_PREFIXES = [
-  ..._PERSONA_SCOPED_PREFIXES,
-  COLLECTION_PREFIXES.VECTFOX_CHARACTER,
-  COLLECTION_PREFIXES.VECTFOX_DOCUMENT,
-];
-
-/**
- * Filter persona-scoped collections (see _PERSONA_SCOPED_PREFIXES) to the
- * current persona's. Documents and character cards are always kept.
- *
- * Authoritative source: `creatorHandle` stamped onto collection metadata at
- * registerCollection time (see core/collection-loader.js). Exact-equality check —
- * collision-proof regardless of underscores in handle or charName.
- *
- * Chat-scoped collections without a `creatorHandle` are treated as foreign and hidden.
- * loadAllCollections() calls registerCollection() for every registry entry on each open,
- * so the stamp is always applied before this filter runs — even for pre-stamp or imported entries.
- *
- * UI-only filter — not access control. The server still stores everything;
- * a determined user could load another persona's collection by knowing its ID.
- * Real isolation lives at the plugin / Qdrant layer.
- *
- * @param {object[]} collections
- * @returns {object[]}
- */
 function _filterCollectionsByCurrentPersona(collections) {
-  // SUPERADMIN MODE bypass — when `settings.superadmin === true` (hand-edited
-  // into settings.json, no UI toggle), skip persona filtering entirely and
-  // show every collection on the server. See defaults in index.js.
   if (browserState.settings?.superadmin === true) {
-    console.log(
-      `VECTFOX DB Browser: ⚡ superadmin=true → bypassing persona/handle filter (showing ALL ${collections.length} collections)`,
-    );
     return collections;
   }
 
-  // Single source of truth for ownership: getCollectionListing already encodes
-  // the superadmin bypass + creatorHandle check + ID-substring fallback.
-  // Build a quick lookup by both registry key and bare collection id.
   const ownLookup = new Map();
   for (const entry of getCollectionListing(browserState.settings)) {
     ownLookup.set(entry.registryKey, entry.isOwn);
@@ -942,545 +780,886 @@ function _filterCollectionsByCurrentPersona(collections) {
 
   return collections.filter((c) => {
     const idLower = String(c.id || "").toLowerCase();
-
-    // Persona-scoped check by prefix (chat / eventbase / archiveevent).
     const isPersonaScoped = _PERSONA_SCOPED_PREFIXES.some((prefix) =>
-      idLower.startsWith(prefix.toLowerCase())
+      idLower.startsWith(prefix.toLowerCase()),
     );
-
-    // Shared types (document / character) — always visible.
     if (!isPersonaScoped) return true;
-
-    // Persona-scoped — keep only if the listing says we own it.
     const key = c.registryKey || `${c.backend}:${c.id}`;
     return ownLookup.get(key) === true || ownLookup.get(c.id) === true;
   });
 }
 
-/**
- * Returns a warning line when the collection was created by a different
- * persona (only reachable via "Show all"/superadmin), or '' for own/unknown
- * collections. Uses the ownership lookup built in renderCollections().
- *
- * @param {string} collectionKey - registryKey or bare collection ID
- * @returns {string}
- */
-function _foreignOwnershipWarning(collectionKey) {
-  const ownership = browserState.ownershipById?.get(collectionKey);
-  if (!ownership || ownership.isOwn) return "";
-  return `⚠ This collection was created by persona "${ownership.handle || "unknown"}", not you.`;
-}
-
-/**
- * Applies (or bypasses) the persona visibility filter to the cached unfiltered
- * listing. Split out from refreshCollections so the "Show all" toggle can
- * re-apply it without a backend round-trip.
- */
-function _applyPersonaVisibility() {
-  const allCollections = browserState.allCollections || [];
-  browserState.collections =
-    browserState.filters.showAllPersonas || browserState.settings?.superadmin === true
-      ? allCollections
-      : _filterCollectionsByCurrentPersona(allCollections);
-  populateSearchScopeDropdown();
-}
-
-async function refreshCollections(withScan = false) {
-  try {
-    if (withScan) browserState.exactSearchCache.clear();
-    const allCollections = await loadAllCollections(browserState.settings, withScan);
-    browserState.allCollections = allCollections;
-    _applyPersonaVisibility();
-
-    if (allCollections.length !== browserState.collections.length) {
-      const hidden = allCollections.length - browserState.collections.length;
-      log.verbose(
-        `VECTFOX DB Browser: Hiding ${hidden} chat-memory/lorebook collection(s) from other personas (current: ${_sanitizeHandleForFilter(getContext()?.name1)})`,
-      );
-    }
-
-    // Clean up orphaned metadata entries (collections that no longer exist).
-    // IMPORTANT: pass the *unfiltered* list so we don't wipe metadata for other
-    // personas' collections when this persona opens the browser.
-    //
-    // Storage is keyed by `registryKey` (backend:id) for backend-registered
-    // collections, falling back to bare `id` otherwise. Pass the same form the
-    // storage layer uses so strict set membership matches the actual keys.
-    const actualIds = allCollections.map((c) => c.registryKey || c.id);
-    const cleanupResult = cleanupOrphanedMeta(actualIds);
-    if (cleanupResult.removed > 0) {
-      log.verbose(
-        `VectFox: Cleaned up ${cleanupResult.removed} orphaned metadata entries`,
-      );
-    }
-
-    renderCollections();
-  } catch (error) {
-    console.error("VectFox: Failed to load collections", error);
-    $("#vectfox_collections_list").html(`
-            <div class="vectfox-error">
-                Failed to load collections. Check console for details.
-            </div>
-        `);
-  }
-}
-
-/**
- * Renders collections list based on current filters
- */
-export function renderCollections() {
-  const container = $("#vectfox_collections_list");
-
-  // Build lock-state lookup once — same canonical source of truth used by the
-  // card renderer (entry.isActive comes from getCollectionListing internally
-  // calling isCollectionActiveForContext, keyed by registry-key form). Built
-  // BEFORE the filter pass so "Active here only" can consult it without
-  // re-computing per card. See Doc/collection_helper.md:54.
+function _rebuildCachedLookups() {
   const isActiveById = new Map();
-  // Ownership lookup for the 👤 owner badge and foreign-collection warnings —
-  // same single pass over getCollectionListing (no per-card calls). Kept on
-  // browserState so card action handlers can consult it later.
   const ownershipById = new Map();
   for (const entry of getCollectionListing(browserState.settings)) {
     isActiveById.set(entry.collectionId, entry.isActive);
     isActiveById.set(entry.registryKey, entry.isActive);
     const ownership = {
       isOwn: entry.isOwn,
-      handle: entry.meta?.creatorHandle || _extractHandleFromCollectionId(entry.collectionId) || "",
+      handle:
+        entry.meta?.creatorHandle || _extractHandleFromCollectionId(entry.collectionId) || "",
     };
     ownershipById.set(entry.collectionId, ownership);
     ownershipById.set(entry.registryKey, ownership);
   }
+  browserState.isActiveById = isActiveById;
   browserState.ownershipById = ownershipById;
+}
 
-    // Apply filters
-    let filtered = browserState.collections.filter(c => {
-        const scopeFilter = browserState.filters.scope;
-        const lookupKey = c.registryKey || c.id;
+function _applyPersonaVisibility() {
+  const all = browserState.allCollections || [];
+  browserState.collections =
+    browserState.filters.showAllPersonas || browserState.settings?.superadmin === true
+      ? [...all]
+      : _filterCollectionsByCurrentPersona(all);
+  _getSearchController().populateScopeDropdown();
+}
 
-        // Scope filter:
-        // - 'all' => no filter
-        // - 'chat' => show collections locked to at least one chat
-        // - 'character' => show collections locked to at least one character
-        if (scopeFilter !== 'all') {
-            // Lock counts are keyed by registry-key form ("backend:id") — same key
-            // setCollectionLock writes to.
-            if (scopeFilter === 'chat') {
-                if (getCollectionLockCount(lookupKey) <= 0) return false;
-            } else if (scopeFilter === 'character') {
-                if (getCollectionCharacterLockCount(lookupKey) <= 0) return false;
-            }
-        }
+function _foreignOwnershipWarning(collectionKey) {
+  const ownership = browserState.ownershipById?.get(collectionKey);
+  if (!ownership || ownership.isOwn) return "";
+  return `This collection was created by persona "${ownership.handle || "unknown"}", not you.`;
+}
 
-        // "Active here only" toggle — keeps just the collections that carry the
-        // 🔒 badge for the current chat (chat-lock match OR character-lock match
-        // for the active character). Uses the pre-built isActiveById lookup so
-        // we stay aligned with the badge's source of truth.
-        if (browserState.filters.onlyActiveForChat) {
-            if (!isActiveById.get(lookupKey)) return false;
-        }
+function findCollectionByKey(key) {
+  return (
+    browserState.collections.find((c) => (c.registryKey || c.id) === key) ||
+    browserState.allCollections.find((c) => (c.registryKey || c.id) === key) ||
+    null
+  );
+}
 
-    // Type filter - map filter categories to actual collection types
-    if (browserState.filters.collectionType !== "all") {
-      // `document` is what vf_document_* collections parse to and what the
-      // Vectorize Content modal stores; `archive_event` is chat memory from an
-      // uploaded chat archive.
-      const typeMap = {
-        chat: ["chat", "archive_event"],
-        lorebook: ["lorebook"],
-        character: ["character", "persona"],
-        document: ["document", "file", "doc", "paste", "select", "current"],
-        web: ["url", "wiki", "youtube"],
-      };
-      const allowedTypes = typeMap[browserState.filters.collectionType];
-      if (allowedTypes && !allowedTypes.includes(c.type)) {
-        return false;
-      }
+// ============================================================================
+// DATA REFRESH & FILTERING / SORTING
+// ============================================================================
+
+async function refreshCollections(withScan = false) {
+  try {
+    if (withScan) _getSearchController().invalidateCache(null);
+    const allCollections = await loadAllCollections(browserState.settings, withScan);
+    browserState.allCollections = allCollections;
+    _applyPersonaVisibility();
+
+    const actualIds = allCollections.map((c) => c.registryKey || c.id);
+    const cleanupResult = cleanupOrphanedMeta(actualIds);
+    if (cleanupResult.removed > 0) {
+      log.verbose(`VectFox: Cleaned up ${cleanupResult.removed} orphaned metadata entries`);
     }
 
-    // Search filter
-    if (browserState.filters.searchQuery) {
-      const searchLower = browserState.filters.searchQuery;
-      return (
-        c.name.toLowerCase().includes(searchLower) ||
-        c.id.toLowerCase().includes(searchLower)
-      );
+    renderCollections();
+  } catch (error) {
+    console.error("VectFox: Failed to load collections", error);
+    $("#vectfox_collections_list").html(`
+      <div class="vectfox-db-error">
+        <i class="fa-solid fa-circle-exclamation"></i>
+        <div>
+          <strong>Could not load collections</strong>
+          <p>${StringUtils.escapeHtml(error.message || "Check your connection or Similharity plugin status.")}</p>
+          <button type="button" class="vectfox-db-btn" data-card-action="retry-load">
+            <i class="fa-solid fa-rotate-right"></i> Retry
+          </button>
+        </div>
+      </div>
+    `);
+  }
+}
+
+function _isCollectionActiveHere(c) {
+  const key = c.registryKey || c.id;
+  return browserState.isActiveById.get(key) === true || browserState.isActiveById.get(c.id) === true;
+}
+
+function _getFilteredCollections() {
+  const { status, collectionType, searchQuery, sortBy } = browserState.filters;
+  const typeMap = {
+    chat: ["chat", "archive_event", "event"],
+    lorebook: ["lorebook"],
+    character: ["character", "persona"],
+    document: ["document", "file", "doc", "paste", "select", "current", "url", "wiki", "youtube"],
+  };
+
+  let list = browserState.collections.filter((c) => {
+    if (status === "active") {
+      if (!c.enabled || !_isCollectionActiveHere(c)) return false;
+    } else if (status === "paused") {
+      if (c.enabled) return false;
+    }
+
+    if (collectionType !== "all") {
+      const allowed = typeMap[collectionType];
+      if (allowed && !allowed.includes(c.type)) return false;
+    }
+
+    if (searchQuery) {
+      const nameHit = String(c.name || "").toLowerCase().includes(searchQuery);
+      const idHit = String(c.id || "").toLowerCase().includes(searchQuery);
+      if (!nameHit && !idHit) return false;
     }
 
     return true;
   });
 
+  // Sort
+  list.sort((a, b) => {
+    if (sortBy === "name") {
+      return String(a.name || a.id).localeCompare(String(b.name || b.id));
+    }
+    if (sortBy === "entries") {
+      return (b.chunkCount || 0) - (a.chunkCount || 0) || String(a.name).localeCompare(String(b.name));
+    }
+    // Default: Active here (enabled) first, then Enabled, then Paused; alphabetical within each tier
+    const tier = (c) => (!c.enabled ? 2 : _isCollectionActiveHere(c) ? 0 : 1);
+    const diff = tier(a) - tier(b);
+    if (diff !== 0) return diff;
+    return String(a.name || a.id).localeCompare(String(b.name || b.id));
+  });
+
+  return list;
+}
+
+// ============================================================================
+// RENDERING COLLECTIONS & CARDS
+// ============================================================================
+
+export function renderCollections() {
+  const $container = $("#vectfox_collections_list");
+  if (!$container.length) return;
+
+  // Refresh lock & ownership lookups once per render (not per card)
+  _rebuildCachedLookups();
+
+  // Update status pill counts across all visible persona collections
+  let activeCount = 0;
+  let pausedCount = 0;
+  for (const c of browserState.collections) {
+    if (!c.enabled) pausedCount++;
+    else if (_isCollectionActiveHere(c)) activeCount++;
+  }
+  $("#vectfox_count_active").text(activeCount);
+  $("#vectfox_count_paused").text(pausedCount);
+
+  const filtered = _getFilteredCollections();
+  const hasFilters =
+    browserState.filters.status !== "all" ||
+    browserState.filters.collectionType !== "all" ||
+    browserState.filters.searchQuery.length > 0;
+
   if (filtered.length === 0) {
-    container.html(`
-            <div class="vectfox-empty-state">
-                <p>No collections found.</p>
-                <small>Vectorize some chat messages to create collections!</small>
-            </div>
-        `);
-    updateStats(0, 0);
+    if (browserState.collections.length === 0) {
+      $container.html(`
+        <div class="vectfox-db-empty">
+          <i class="fa-solid fa-box-open vectfox-db-empty-icon"></i>
+          <p>No collections yet.</p>
+          <small>Vectorize a chat, lorebook, document, or wiki — or click <strong>Import</strong> in the top bar.</small>
+        </div>
+      `);
+    } else if (browserState.filters.searchQuery) {
+      $container.html(`
+        <div class="vectfox-db-empty">
+          <i class="fa-solid fa-magnifying-glass vectfox-db-empty-icon"></i>
+          <p>No collection names match "${StringUtils.escapeHtml(browserState.filters.searchQuery)}".</p>
+          <small>Want to search inside your stored entries instead?</small>
+          <div class="vectfox-db-empty-actions">
+            <button type="button" class="vectfox-db-btn vectfox-db-btn-primary" data-card-action="search-entries-now">
+              <i class="fa-solid fa-magnifying-glass"></i> Search inside entries
+            </button>
+            <button type="button" class="vectfox-db-btn" data-card-action="clear-filters">
+              <i class="fa-solid fa-xmark"></i> Clear filters
+            </button>
+          </div>
+        </div>
+      `);
+    } else {
+      $container.html(`
+        <div class="vectfox-db-empty">
+          <i class="fa-solid fa-filter vectfox-db-empty-icon"></i>
+          <p>No collections match your current filter.</p>
+          <small>${
+            browserState.filters.status === "active"
+              ? "None of your collections are active in this chat yet. Switch to All and click \"Use here\" on any collection."
+              : "Try clearing your filters to see all collections."
+          }</small>
+          ${
+            hasFilters
+              ? `<div class="vectfox-db-empty-actions">
+                   <button type="button" class="vectfox-db-btn vectfox-db-btn-primary" data-card-action="clear-filters">
+                     <i class="fa-solid fa-xmark"></i> Show all collections
+                   </button>
+                 </div>`
+              : ""
+          }
+        </div>
+      `);
+    }
+    _updateFooterStats(0, 0);
+    _updateBulkBarCounts();
     return;
   }
 
-  // isActiveById was built at the top of this function for the filter pass —
-  // reused here by the card renderer (entry.isActive lookups, no per-card calls).
+  const page = filtered.slice(0, browserState.displayLimit);
+  const currentChatId = getCurrentChatId();
+  const context = getContext();
+  const currentCharId = getCharacterLockKey(context);
+  const currentCharName = currentCharId
+    ? getCharacterLockDisplayName(currentCharId, context?.characters || [])
+    : "";
 
-  // Render collection cards
-  const cardsHtml = filtered.map((c) => renderCollectionCard(c, isActiveById, ownershipById)).join("");
-  container.html(cardsHtml);
+  const shouldGroup =
+    browserState.filters.sortBy === "active" &&
+    browserState.filters.status === "all" &&
+    page.some((c) => c.enabled && _isCollectionActiveHere(c));
 
-  // Bind card events
-  bindCollectionCardEvents();
+  let html = "";
+  if (shouldGroup) {
+    const activeGroup = page.filter((c) => c.enabled && _isCollectionActiveHere(c));
+    const otherGroup = page.filter((c) => !(c.enabled && _isCollectionActiveHere(c)));
 
-  // Update stats
-  const totalChunks = filtered.reduce((sum, c) => sum + c.chunkCount, 0);
-  updateStats(filtered.length, totalChunks);
+    html += `<div class="vectfox-db-section-label"><i class="fa-solid fa-circle-check"></i> Active in this chat (${activeGroup.length})</div>`;
+    html += activeGroup.map((c) => _renderCollectionCard(c, currentChatId, currentCharId, currentCharName)).join("");
+
+    if (otherGroup.length > 0) {
+      html += `<div class="vectfox-db-section-label vectfox-db-section-label-muted">Other collections (${otherGroup.length})</div>`;
+      html += otherGroup.map((c) => _renderCollectionCard(c, currentChatId, currentCharId, currentCharName)).join("");
+    }
+  } else {
+    html = page.map((c) => _renderCollectionCard(c, currentChatId, currentCharId, currentCharName)).join("");
+  }
+
+  if (filtered.length > browserState.displayLimit) {
+    const remaining = filtered.length - browserState.displayLimit;
+    html += `
+      <div class="vectfox-db-load-more-wrap">
+        <button type="button" class="vectfox-db-btn" data-card-action="load-more">
+          <i class="fa-solid fa-angles-down"></i> Show more (${remaining} remaining)
+        </button>
+      </div>
+    `;
+  }
+
+  $container.html(html);
+
+  const totalEntries = filtered.reduce((sum, c) => sum + (c.chunkCount || 0), 0);
+  _updateFooterStats(filtered.length, totalEntries);
+  _updateBulkBarCounts();
 }
 
-/**
- * Renders a single collection card (V1-inspired layout)
- * @param {object} collection Collection data
- * @param {Map<string, boolean>} [isActiveById] Optional lookup keyed by both
- *   bare collectionId and `${backend}:${collectionId}` — produced by the
- *   caller from getCollectionListing(). When omitted, the badge falls back
- *   to a direct isCollectionActiveForContext call.
- * @returns {string} Card HTML
- */
-function renderCollectionCard(collection, isActiveById = null, ownershipById = null) {
-  // Map collection types to icon functions
-  const typeIconMap = {
-    chat: icons.messageSquare,
-    event: icons.messageSquare,
-    archive_event: icons.messageSquare,
-    file: icons.fileText,
-    doc: icons.fileText,
-    document: icons.fileText,
-    paste: icons.fileText,
-    select: icons.fileText,
-    current: icons.fileText,
-    lorebook: icons.bookOpen,
-    character: icons.user,
-    persona: icons.user,
-    url: icons.globe,
-    wiki: icons.globe,
-    youtube: icons.globe,
-  };
-  const iconFn = typeIconMap[collection.type] || icons.box;
-  const typeIcon = iconFn(14, "vectfox-type-icon");
+function _getTypeIconClass(type) {
+  switch (type) {
+    case "chat":
+    case "event":
+    case "archive_event":
+      return "fa-comments";
+    case "lorebook":
+      return "fa-book-open";
+    case "character":
+    case "persona":
+      return "fa-user";
+    case "wiki":
+    case "url":
+    case "youtube":
+      return "fa-globe";
+    case "document":
+    case "file":
+    case "doc":
+    case "paste":
+    case "select":
+    case "current":
+      return "fa-file-lines";
+    default:
+      return "fa-box";
+  }
+}
 
-  const scopeBadge =
-    {
-      character:
-        '<span class="vectfox-badge vectfox-badge-character">Character</span>',
-      chat: '<span class="vectfox-badge vectfox-badge-chat">Chat</span>',
-    }[collection.scope] || "";
+function _renderCollectionCard(collection, currentChatId, currentCharId, currentCharName) {
+  const uniqueKey = collection.registryKey || collection.id;
+  const safeKey = StringUtils.escapeHtml(uniqueKey);
+  const safeName = StringUtils.escapeHtml(collection.name || collection.id);
 
-  const statusBadge = collection.enabled
-    ? '<span class="vectfox-badge vectfox-badge-success">Active</span>'
-    : '<span class="vectfox-badge vectfox-badge-muted">Paused</span>';
+  const isActive = _isCollectionActiveHere(collection);
+  const activationSummary = getCollectionActivationSummary(uniqueKey);
+  const statusInfo = getCollectionCardStatus(collection, browserState.settings, {
+    isActive,
+    activationSummary,
+  });
 
-  // Activation badge (shows triggers or conditions)
-  const activationSummary = getCollectionActivationSummary(collection.registryKey || collection.id);
-  let activationBadge = "";
-  if (activationSummary.alwaysActive) {
-    activationBadge =
-      '<span class="vectfox-badge vectfox-badge-always" title="Always active">∞ Always</span>';
-  } else if (activationSummary.triggerCount > 0) {
-    activationBadge = `<span class="vectfox-badge vectfox-badge-triggers" title="${activationSummary.triggerCount} trigger(s)">🎯 ${activationSummary.triggerCount}</span>`;
-  } else if (activationSummary.conditionsEnabled) {
-    activationBadge = `<span class="vectfox-badge vectfox-badge-conditions" title="${activationSummary.conditionCount} condition(s)">⚡ ${activationSummary.conditionCount}</span>`;
+  const lockedChat = Boolean(currentChatId && isCollectionLockedToChat(uniqueKey, currentChatId));
+  const lockedChar = Boolean(currentCharId && isCollectionLockedToCharacter(uniqueKey, currentCharId));
+  const totalLocks = getCollectionLockCount(uniqueKey) + getCollectionCharacterLockCount(uniqueKey);
+
+  // Plain-English lock summary for card subtitle
+  const subtitleParts = [
+    `${collection.chunkCount || 0} entr${collection.chunkCount === 1 ? "y" : "ies"}`,
+  ];
+  if (lockedChat && lockedChar) {
+    subtitleParts.push(`Active in this chat & for ${currentCharName || "this character"}`);
+  } else if (lockedChat) {
+    subtitleParts.push("Locked to this chat");
+  } else if (lockedChar) {
+    subtitleParts.push(`Locked to ${currentCharName || "this character"}`);
+  } else if (totalLocks > 0) {
+    subtitleParts.push(`Locked to ${totalLocks} other chat/char`);
+  } else {
+    subtitleParts.push("Not locked here");
   }
 
-  // Backend badge - shows vector database (Standard, Qdrant)
-  const backendDisplayName =
-    {
-      standard: "Standard",
-      qdrant: "Qdrant",
-    }[collection.backend] || collection.backend;
+  if (activationSummary.triggerCount > 0) {
+    subtitleParts.push(`Triggers: ${activationSummary.triggerCount}`);
+  }
+  if (activationSummary.conditionsEnabled) {
+    subtitleParts.push(`Rules: ${activationSummary.conditionCount}`);
+  }
 
-  const backendBadge = collection.backend
-    ? `<span class="vectfox-badge vectfox-badge-backend" title="Vector backend">${backendDisplayName}</span>`
-    : "";
+  // Foreign owner badge (only when another persona created it)
+  let ownerPill = "";
+  const ownership = browserState.ownershipById.get(uniqueKey) || browserState.ownershipById.get(collection.id);
+  if (ownership && !ownership.isOwn) {
+    const safeHandle = StringUtils.escapeHtml(ownership.handle || "unknown");
+    ownerPill = `<span class="vectfox-db-pill vectfox-db-pill-warn" title="Created by persona '${safeHandle}'"><i class="fa-solid fa-user"></i> ${safeHandle}</span>`;
+  } else if (ownership?.isOwn && (browserState.filters.showAllPersonas || browserState.settings?.superadmin === true)) {
+    ownerPill = `<span class="vectfox-db-pill vectfox-db-pill-neutral"><i class="fa-solid fa-user"></i> You</span>`;
+  }
 
-  // Source badge - shows embedding source (transformers, palm, openai, etc.)
-  const sourceBadge =
-    collection.source && collection.source !== "unknown"
-      ? `<span class="vectfox-badge vectfox-badge-source" title="Embedding source">${StringUtils.escapeHtml(collection.source)}</span>`
+  const warningPills = statusInfo.warnings
+    .map(
+      (w) =>
+        `<span class="vectfox-db-pill vectfox-db-pill-warn" title="${StringUtils.escapeHtml(w.title)}"><i class="fa-solid fa-triangle-exclamation"></i> ${StringUtils.escapeHtml(w.label)}</span>`,
+    )
+    .join("");
+
+  const statusPillClass =
+    statusInfo.statusKind === "active"
+      ? "vectfox-db-pill-active"
+      : statusInfo.statusKind === "triggered"
+        ? "vectfox-db-pill-accent"
+        : statusInfo.statusKind === "paused"
+          ? "vectfox-db-pill-paused"
+          : "vectfox-db-pill-neutral";
+  const statusIcon =
+    statusInfo.statusKind === "active"
+      ? "fa-circle-check"
+      : statusInfo.statusKind === "triggered"
+        ? "fa-bolt"
+        : statusInfo.statusKind === "paused"
+          ? "fa-pause"
+          : "fa-circle";
+
+  const isSelected = browserState.bulkSelected.has(uniqueKey);
+  const hasMultipleModels = Array.isArray(collection.models) && collection.models.length > 1;
+  const canToggleHere = Boolean(currentChatId || currentCharId);
+
+  const quickToggleBtn =
+    collection.enabled && canToggleHere
+      ? isActive
+        ? `<button type="button" class="vectfox-db-btn vectfox-db-btn-sm vectfox-db-btn-active-toggle" data-card-action="remove-here" data-collection-key="${safeKey}" title="Stop using this collection in the current chat">
+             <i class="fa-solid fa-check"></i> Active here
+           </button>`
+        : `<button type="button" class="vectfox-db-btn vectfox-db-btn-sm vectfox-db-btn-use-here" data-card-action="use-here" data-collection-key="${safeKey}" title="Activate this collection in the current chat">
+             <i class="fa-solid fa-plus"></i> Use here
+           </button>`
       : "";
 
-  // Model info - show current model and count if multiple
-  const hasMultipleModels = collection.models && collection.models.length > 1;
-  const currentModelName = collection.model || "(default)";
-  const safeCurrentModelName = StringUtils.escapeHtml(currentModelName);
-  const modelBadge = hasMultipleModels
-    ? `<span class="vectfox-badge vectfox-badge-model" title="Current model: ${safeCurrentModelName} (${collection.models.length} available)">📐 ${safeCurrentModelName}</span>`
-    : "";
-
-  // Lock badge — show only when locked to the CURRENT chat. Locks to other chats
-  // still exist (visible in the Settings modal as "X lock (other chat)"), but the
-  // listing badge would be misleading there since the collection isn't active here.
-  // The lock badge mirrors the "Active for current chat" checkbox — same source
-  // of truth (isCollectionActiveForContext, bundled into getCollectionListing).
-  // Use registry-key form so the metadata layer keys lock state per-backend.
-  // Two collections sharing a bare ID across different backends now report
-  // their lock badges independently.
-  const lockLookupId = collection.registryKey || collection.id;
-  let isActive;
-  if (isActiveById) {
-    const key = collection.registryKey || `${collection.backend}:${collection.id}`;
-    isActive = isActiveById.get(key) === true || isActiveById.get(collection.id) === true;
-  } else {
-    isActive = isCollectionActiveForContext(lockLookupId, {
-      chatId: getCurrentChatId(),
-      characterId: getCharacterLockKey(getContext()),
-    });
-  }
-  let lockBadge = "";
-  if (isActive) {
-    const lockTitle = collection.scope === 'character'
-      ? "Active for current chat (locked to current character)"
-      : (() => {
-          const otherCount = getCollectionLockCount(lockLookupId) - 1;
-          return otherCount > 0
-            ? `Active for current chat (also locked to ${otherCount} other chat${otherCount !== 1 ? "s" : ""})`
-            : "Active for current chat";
-        })();
-    lockBadge = `<span class="vectfox-badge vectfox-badge-lock" title="${lockTitle}">🔒</span>`;
-  }
-
-  // Owner badge — who created this collection. Foreign persona-scoped
-  // collections (visible via "Show all" / superadmin) always show their
-  // creator's handle; own collections show "You" only while the persona
-  // filter is bypassed, to keep the default view uncluttered.
-  let ownerBadge = "";
-  if (ownershipById) {
-    const ownership =
-      ownershipById.get(collection.registryKey || `${collection.backend}:${collection.id}`) ||
-      ownershipById.get(collection.id);
-    if (ownership) {
-      const safeHandle = StringUtils.escapeHtml(ownership.handle || "unknown");
-      if (!ownership.isOwn) {
-        ownerBadge = `<span class="vectfox-badge vectfox-badge-owner" title="Created by persona '${safeHandle}'">👤 ${safeHandle}</span>`;
-      } else if (browserState.filters.showAllPersonas || browserState.settings?.superadmin === true) {
-        ownerBadge = `<span class="vectfox-badge vectfox-badge-owner vectfox-badge-owner-self" title="Created by your current persona">👤 You</span>`;
-      }
-    }
-  }
-
-  // Use registryKey for unique identification (source:id format)
-  const uniqueKey = collection.registryKey || collection.id;
-
-  // Pre-escape every string field that ends up in HTML or attribute context.
-  // Source data can include lorebook entry names / character card names that
-  // came from third-party sharing sites (chub.ai, JanitorAI) and may contain
-  // HTML payloads. C-3: defense-in-depth — even `collection.id` (auto-
-  // generated `vf_*`) and the backend/source enums get escaped so a future
-  // malformed registry entry can't introduce attribute-context XSS.
-  const safeKey       = StringUtils.escapeHtml(uniqueKey);
-  const safeId        = StringUtils.escapeHtml(collection.id);
-  const safeName      = StringUtils.escapeHtml(collection.name);
-  const safeBackend   = StringUtils.escapeHtml(collection.backend);
-  const safeSource    = StringUtils.escapeHtml(collection.source || "transformers");
-  const safeModel     = StringUtils.escapeHtml(collection.model || "");
-
   return `
-        <div class="vectfox-collection-card" data-collection-key="${safeKey}" data-status="${collection.enabled ? "active" : "paused"}">
-            <div class="vectfox-collection-header">
-                <span class="vectfox-collection-title">
-                    ${typeIcon} ${safeName}
-                </span>
-                <div class="vectfox-collection-badges">
-                    ${ownerBadge}
-                    ${scopeBadge}
-                    ${backendBadge}
-                    ${sourceBadge}
-                    ${modelBadge}
-                    ${lockBadge}
-                    ${statusBadge}
-                </div>
+    <div class="vectfox-db-card ${isSelected ? "selected" : ""}" data-collection-key="${safeKey}" data-status="${statusInfo.statusKind}">
+      <div class="vectfox-db-card-main">
+        ${
+          browserState.selectMode
+            ? `<label class="vectfox-db-card-select" aria-label="Select ${safeName}">
+                 <input type="checkbox" class="vectfox-db-card-checkbox" data-collection-key="${safeKey}" ${isSelected ? "checked" : ""}>
+               </label>`
+            : ""
+        }
+        <div class="vectfox-db-card-body">
+          <div class="vectfox-db-card-header">
+            <div class="vectfox-db-card-title-wrap">
+              <i class="fa-solid ${_getTypeIconClass(collection.type)} vectfox-db-card-type-icon" aria-hidden="true"></i>
+              <span class="vectfox-db-card-title" title="${safeName}">${safeName}</span>
             </div>
-
-            <div class="vectfox-collection-meta">
-                <span>${collection.chunkCount} chunks</span>
-                <span>ID: ${safeId}</span>
+            <div class="vectfox-db-card-pills">
+              ${ownerPill}
+              ${warningPills}
+              <span class="vectfox-db-pill ${statusPillClass}">
+                <i class="fa-solid ${statusIcon}"></i> ${StringUtils.escapeHtml(statusInfo.statusLabel)}
+              </span>
             </div>
+          </div>
 
-            <div class="vectfox-collection-actions">
-                <button class="vectfox-btn-sm vectfox-action-toggle"
-                        data-collection-key="${safeKey}"
-                        data-enabled="${collection.enabled}">
-                    ${collection.enabled ? icons.pause(16) + " Pause" : icons.play(16) + " Enable"}
+          <div class="vectfox-db-card-subtitle">
+            ${subtitleParts.map((p) => `<span>${StringUtils.escapeHtml(p)}</span>`).join('<span class="vectfox-db-dot">·</span>')}
+          </div>
+
+          <div class="vectfox-db-card-actions">
+            ${quickToggleBtn}
+            <button type="button" class="vectfox-db-btn vectfox-db-btn-sm vectfox-db-btn-primary" data-card-action="view-entries" data-collection-key="${safeKey}">
+              <i class="fa-solid fa-eye"></i> View Entries
+            </button>
+            <button type="button" class="vectfox-db-btn vectfox-db-btn-sm" data-card-action="settings" data-collection-key="${safeKey}">
+              <i class="fa-solid fa-sliders"></i> Settings &amp; Locks
+            </button>
+
+            <div class="vectfox-db-overflow-wrap">
+              <button type="button" class="vectfox-db-btn vectfox-db-btn-sm vectfox-db-btn-more" data-card-action="toggle-more" data-collection-key="${safeKey}" aria-label="More actions for ${safeName}" aria-haspopup="true">
+                <i class="fa-solid fa-ellipsis"></i>
+              </button>
+              <div class="vectfox-db-overflow-menu" role="menu">
+                <button type="button" class="vectfox-db-menu-item" data-card-action="toggle-enabled" data-collection-key="${safeKey}" role="menuitem">
+                  <i class="fa-solid ${collection.enabled ? "fa-pause" : "fa-play"}"></i>
+                  <span>${collection.enabled ? "Pause everywhere" : "Enable collection"}</span>
                 </button>
-                <button class="vectfox-btn-sm vectfox-action-rename"
-                        data-collection-key="${safeKey}"
-                        data-current-name="${safeName}"
-                        title="Rename this collection">
-                    ${icons.pencil(16)} Rename
+                <button type="button" class="vectfox-db-menu-item" data-card-action="rename" data-collection-key="${safeKey}" role="menuitem">
+                  <i class="fa-solid fa-pen"></i>
+                  <span>Rename</span>
                 </button>
-                <button class="vectfox-btn-sm vectfox-action-activation ${activationSummary.mode !== "auto" ? "vectfox-has-settings" : ""}"
-                        data-collection-key="${safeKey}"
-                        title="Configure activation, triggers, and conditions">
-                    ${icons.settings(16)} Settings
+                <button type="button" class="vectfox-db-menu-item" data-card-action="export-json" data-collection-key="${safeKey}" role="menuitem">
+                  <i class="fa-solid fa-file-export"></i>
+                  <span>Export as JSON</span>
+                </button>
+                <button type="button" class="vectfox-db-menu-item" data-card-action="export-png" data-collection-key="${safeKey}" role="menuitem">
+                  <i class="fa-solid fa-image"></i>
+                  <span>Export as PNG</span>
                 </button>
                 ${
                   hasMultipleModels
-                    ? `
-                <button class="vectfox-btn-sm vectfox-action-switch-model"
-                        data-collection-key="${safeKey}"
-                        title="Switch embedding model (${collection.models.length} available)">
-                    <i class="fa-solid fa-code-branch"></i> Model
-                </button>
-                `
+                    ? `<button type="button" class="vectfox-db-menu-item" data-card-action="switch-model" data-collection-key="${safeKey}" role="menuitem">
+                         <i class="fa-solid fa-code-branch"></i>
+                         <span>Switch Embedding Model (${collection.models.length})</span>
+                       </button>`
                     : ""
                 }
-                <button class="vectfox-btn-sm vectfox-action-visualize"
-                        data-collection-key="${safeKey}"
-                        data-backend="${safeBackend}"
-                        data-source="${safeSource}"
-                        title="View and edit chunks in this collection">
-                    ${icons.eye(16)} View Chunks
-                </button>
-                <div class="vectfox-export-dropdown">
-                    <button class="vectfox-btn-sm vectfox-btn-export vectfox-action-export-toggle"
-                            title="Export collection">
-                        ${icons.download(16)} Export
-                    </button>
-                    <div class="vectfox-export-options">
-                        <button class="vectfox-btn-sm vectfox-btn-json vectfox-action-export"
-                                data-collection-key="${safeKey}"
-                                data-collection-id="${safeId}"
-                                data-backend="${safeBackend}"
-                                data-source="${safeSource}"
-                                data-model="${safeModel}"
-                                title="Export as JSON (includes vectors)">
-                            ${icons.fileExport(16)} JSON
-                        </button>
-                        <button class="vectfox-btn-sm vectfox-btn-png vectfox-action-export-png"
-                                data-collection-key="${safeKey}"
-                                data-collection-id="${safeId}"
-                                data-backend="${safeBackend}"
-                                data-source="${safeSource}"
-                                data-model="${safeModel}"
-                                title="Export as PNG (shareable image)">
-                            ${icons.image(16)} PNG
-                        </button>
-                    </div>
-                </div>
                 ${
                   collection.backend === "qdrant"
-                    ? `
-                <button class="vectfox-btn-sm vectfox-action-revectorize"
-                        data-collection-key="${safeKey}"
-                        title="Re-embed every chunk with the current embedding settings, keeping the collection's ID, chunks, locks and settings">
-                    ${icons.refreshCw(16)} Re-vectorize
-                </button>
-                `
+                    ? `<button type="button" class="vectfox-db-menu-item" data-card-action="reembed" data-collection-key="${safeKey}" role="menuitem">
+                         <i class="fa-solid fa-rotate"></i>
+                         <span>Re-embed Entries</span>
+                       </button>`
                     : ""
                 }
-                <button class="vectfox-btn-sm vectfox-btn-danger vectfox-action-delete"
-                        data-collection-key="${safeKey}">
-                    ${icons.trash(16)} Delete
+                <div class="vectfox-db-menu-divider"></div>
+                <button type="button" class="vectfox-db-menu-item vectfox-db-menu-item-danger" data-card-action="delete" data-collection-key="${safeKey}" role="menuitem">
+                  <i class="fa-solid fa-trash"></i>
+                  <span>Delete Collection</span>
                 </button>
+              </div>
             </div>
+          </div>
         </div>
-    `;
+      </div>
+    </div>
+  `;
 }
 
-/**
- * Helper to find collection by its unique key (registryKey or id)
- */
-function findCollectionByKey(key) {
-  return browserState.collections.find((c) => (c.registryKey || c.id) === key);
-}
+// ============================================================================
+// DELEGATED CARD ACTION HANDLER
+// ============================================================================
 
-/**
- * Performs PNG export with optional custom image
- * @param {File|null} imageFile - Custom image file or null for default
- */
-async function performPngExport(imageFile) {
-  const pending = browserState.pendingPngExport;
-  if (!pending) {
-    toastr.error("No export pending", "VectFox");
+async function _handleCollectionsListClick(e) {
+  const $btn = $(e.target).closest("[data-card-action]");
+  if (!$btn.length) return;
+  e.stopPropagation();
+
+  const action = $btn.attr("data-card-action");
+  const key = $btn.attr("data-collection-key");
+
+  if (action === "clear-filters") {
+    browserState.filters.status = "all";
+    browserState.filters.collectionType = "all";
+    browserState.filters.searchQuery = "";
+    $("#vectfox_unified_search").val("");
+    $("#vectfox_unified_search_clear").hide();
+    $("#vectfox_type_filter_select").val("all");
+    _syncStatusPillsUI();
+    renderCollections();
     return;
   }
 
-  browserState.pendingPngExport = null;
+  if (action === "search-entries-now") {
+    _getSearchController().performSearch("exact");
+    return;
+  }
 
-  try {
-    toastr.info("Preparing PNG export...", "VectFox");
+  if (action === "retry-load") {
+    await refreshCollections(true);
+    return;
+  }
 
-    // Get export data
-    const exportData = await exportCollection(
-      pending.collectionId,
-      browserState.settings,
-      {
-        backend: pending.backend,
-        source: pending.source,
-        model: pending.model,
-      },
-    );
+  if (action === "load-more") {
+    browserState.displayLimit += COLLECTIONS_PAGE_SIZE;
+    renderCollections();
+    return;
+  }
 
-    // Convert custom image to PNG if provided
-    let pngData = null;
-    if (imageFile) {
-      toastr.info("Converting image...", "VectFox");
-      pngData = await convertToPNG(imageFile);
+  if (action === "toggle-more") {
+    const $menu = $btn.siblings(".vectfox-db-overflow-menu");
+    const wasOpen = $menu.hasClass("open");
+    _closeAllPopovers();
+    $menu.toggleClass("open", !wasOpen);
+    return;
+  }
+
+  // Any concrete menu action closes popovers first
+  _closeAllPopovers();
+
+  const collection = findCollectionByKey(key);
+  if (!collection) return;
+
+  switch (action) {
+    case "use-here": {
+      const chatId = getCurrentChatId();
+      const charId = getCharacterLockKey(getContext());
+      if (chatId) {
+        setCollectionLock(key, chatId);
+        toastr.success(`"${collection.name}" is now active in this chat`, "VectFox");
+      } else if (charId) {
+        setCollectionCharacterLock(key, String(charId));
+        toastr.success(`"${collection.name}" is now active for this character`, "VectFox");
+      } else {
+        toastr.warning("Open a chat first to activate a collection here", "VectFox");
+        return;
+      }
+      renderCollections();
+      document.dispatchEvent(new CustomEvent("vectfox:collections-updated"));
+      return;
     }
 
-    // Embed data in PNG
-    toastr.info("Embedding data in PNG...", "VectFox");
-    const pngWithData = await embedDataInPNG(exportData, pngData);
+    case "remove-here": {
+      const chatId = getCurrentChatId();
+      const charId = getCharacterLockKey(getContext());
+      const hadCharLock = Boolean(charId && isCollectionLockedToCharacter(key, String(charId)));
+      const hadChatLock = Boolean(chatId && isCollectionLockedToChat(key, chatId));
 
-    // Download
-    const filename = `${pending.collection.name || pending.collectionId}.vectfox`;
-    downloadPNG(pngWithData, filename);
+      if (hadCharLock && !hadChatLock) {
+        const ok = await confirmDialog(
+          `"${collection.name}" is currently locked to this character (active across all chats with this character).\n\nRemove the character lock?`,
+          { okButton: "Remove Lock", cancelButton: "Cancel" },
+        );
+        if (!ok) return;
+      }
 
-    // Show compression stats
-    const jsonSize = JSON.stringify(exportData).length;
-    const pngSize = pngWithData.length;
-    const ratio = Math.round((pngSize / jsonSize) * 100);
+      if (chatId && hadChatLock) removeCollectionLock(key, chatId);
+      if (charId && hadCharLock) removeCollectionCharacterLock(key, String(charId));
+      toastr.info(`Turned off "${collection.name}" for this chat`, "VectFox");
+      renderCollections();
+      document.dispatchEvent(new CustomEvent("vectfox:collections-updated"));
+      return;
+    }
 
-    toastr.success(
-      `PNG export complete!\n${exportData.stats.chunkCount} chunks\n` +
-        `Original: ${formatBytes(jsonSize)}\n` +
-        `PNG: ${formatBytes(pngSize)} (${ratio}%)`,
-      "VECTFOX Export",
-    );
-  } catch (error) {
-    console.error("VectFox: PNG export failed", error);
-    toastr.error(`PNG export failed: ${error.message}`, "VectFox");
+    case "view-entries": {
+      const cachedItems = browserState.exactSearchCache.get(key) || null;
+      await openChunkVisualizer(collection, { cachedItems });
+      return;
+    }
+
+    case "settings": {
+      openCollectionSettings(collection, {
+        getState: () => browserState,
+        renderCollections,
+        openerEl: $btn[0],
+        onReembed: (col) =>
+          revectorizeCollectionWithConfirm(col, {
+            getState: () => browserState,
+            foreignWarning: _foreignOwnershipWarning(col.registryKey || col.id),
+            refreshCollections,
+            invalidateSearchCache: (k) => _getSearchController().invalidateCache(k),
+          }),
+        onSwitchModel: (col) =>
+          openModelSwitcher(col, {
+            renderCollections,
+            invalidateSearchCache: (k) => _getSearchController().invalidateCache(k),
+          }),
+      });
+      return;
+    }
+
+    case "toggle-enabled": {
+      const newEnabled = !collection.enabled;
+      const foreignWarning = _foreignOwnershipWarning(key);
+      if (
+        foreignWarning &&
+        !(await confirmDialog(`${foreignWarning}\n\n${newEnabled ? "Enable" : "Pause"} it anyway?`))
+      ) {
+        return;
+      }
+      setCollectionEnabled(key, newEnabled);
+      collection.enabled = newEnabled;
+      renderCollections();
+      toastr.success(`Collection ${newEnabled ? "enabled" : "paused everywhere"}`, "VectFox");
+      return;
+    }
+
+    case "rename": {
+      openRenameDialog(key, collection.name, {
+        findCollectionByKey,
+        refreshCollections,
+        openerEl: $btn[0],
+      });
+      return;
+    }
+
+    case "export-json": {
+      await exportCollectionAsJson(collection, browserState.settings);
+      return;
+    }
+
+    case "export-png": {
+      await startPngExport(collection, {
+        getState: () => browserState,
+        triggerImagePicker: () => $("#vectfox_png_image_picker").click(),
+      });
+      return;
+    }
+
+    case "switch-model": {
+      if (collection.models?.length >= 2) {
+        openModelSwitcher(collection, {
+          renderCollections,
+          invalidateSearchCache: (k) => _getSearchController().invalidateCache(k),
+          openerEl: $btn[0],
+        });
+      }
+      return;
+    }
+
+    case "reembed": {
+      await revectorizeCollectionWithConfirm(collection, {
+        getState: () => browserState,
+        foreignWarning: _foreignOwnershipWarning(key),
+        refreshCollections,
+        invalidateSearchCache: (k) => _getSearchController().invalidateCache(k),
+      });
+      return;
+    }
+
+    case "delete": {
+      await _deleteSingleCollection(collection, key);
+      return;
+    }
   }
 }
 
-/**
- * Formats bytes to human readable string
- * @param {number} bytes
- * @returns {string}
- */
-function formatBytes(bytes) {
-  if (bytes === 0) return "0 B";
-  const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
+async function _deleteSingleCollection(collection, key) {
+  const foreignWarning = _foreignOwnershipWarning(key);
+  const confirmed = await confirmDialog(
+    (foreignWarning ? `${foreignWarning}\n\n` : "") +
+      `Delete collection "${collection.name}"?\n\n` +
+      `This will permanently remove ${collection.chunkCount || 0} entries from the vector database.\n` +
+      `This action cannot be undone.`,
+    { okButton: "Delete", cancelButton: "Cancel" },
+  );
+  if (!confirmed) return;
+
+  try {
+    const collectionSettings = {
+      ...browserState.settings,
+      vector_backend: collection.backend,
+      source: collection.source,
+      _discoveredModels: collection.models,
+    };
+    const result = await deleteCollection(collection.id, collectionSettings, collection.registryKey);
+
+    // Remove from BOTH collections and allCollections so toggling Other personas never resurrects ghosts (DB-14)
+    browserState.allCollections = browserState.allCollections.filter(
+      (c) => (c.registryKey || c.id) !== key,
+    );
+    browserState.collections = browserState.collections.filter(
+      (c) => (c.registryKey || c.id) !== key,
+    );
+    browserState.bulkSelected.delete(key);
+    _getSearchController().invalidateCache(key);
+    _getSearchController().populateScopeDropdown();
+
+    renderCollections();
+
+    if (result.success) {
+      toastr.success(`Deleted "${collection.name}"`, "VectFox");
+    } else {
+      toastr.warning(`Partial deletion: ${result.errors.join(", ")}`, "VectFox");
+    }
+  } catch (error) {
+    console.error("VectFox: Failed to delete collection", error);
+    toastr.error(`Failed to delete collection: ${error.message}`, "VectFox");
+  }
 }
 
-/**
- * Loads and opens the chunk visualizer for a collection.
- * Shared by both the collections tab and search results tab handlers.
- */
-async function openChunkVisualizer(collection, { targetHash = null } = {}) {
-  try {
-    toastr.info("Loading chunks...", "VectFox");
+// ============================================================================
+// IN-PLACE BULK ACTIONS
+// ============================================================================
 
+async function _runBulkSetEnabled(enabled) {
+  if (browserState.bulkSelected.size === 0) return;
+
+  const foreignCount = [...browserState.bulkSelected].filter(
+    (k) => _foreignOwnershipWarning(k) !== "",
+  ).length;
+  if (foreignCount > 0) {
+    const ok = await confirmDialog(
+      `${foreignCount} of the selected collection(s) belong to another persona.\n\n${enabled ? "Enable" : "Pause"} all ${browserState.bulkSelected.size} selected anyway?`,
+    );
+    if (!ok) return;
+  }
+
+  for (const key of browserState.bulkSelected) {
+    setCollectionEnabled(key, enabled);
+    const col = findCollectionByKey(key);
+    if (col) col.enabled = enabled;
+  }
+
+  toastr.success(
+    `${enabled ? "Enabled" : "Paused"} ${browserState.bulkSelected.size} collection(s)`,
+    "VectFox",
+  );
+  renderCollections();
+}
+
+async function _runBulkExport() {
+  if (browserState.bulkSelected.size === 0) return;
+  const count = browserState.bulkSelected.size;
+  const confirmed = await confirmDialog(
+    `Export ${count} collection${count === 1 ? "" : "s"}?\n\nEach collection will download as its own .vectfox.json file.`,
+    { okButton: "Export", cancelButton: "Cancel" },
+  );
+  if (!confirmed) return;
+
+  toastr.info(`Exporting ${count} collection(s)…`, "VectFox");
+  let okCount = 0;
+  for (const key of browserState.bulkSelected) {
+    const col = findCollectionByKey(key);
+    if (!col) continue;
+    try {
+      const data = await exportCollection(col.id, browserState.settings, {
+        backend: col.backend,
+        source: col.source || "transformers",
+        model: col.model || "",
+      });
+      downloadExport(data, col.name || col.id);
+      okCount++;
+    } catch (err) {
+      console.error(`VectFox: Failed to export ${col.id}`, err);
+    }
+  }
+  toastr.success(`Exported ${okCount} collection(s)`, "VectFox");
+}
+
+async function _runBulkDelete() {
+  if (browserState.bulkSelected.size === 0) return;
+  const keys = [...browserState.bulkSelected];
+  const names = keys
+    .map((k) => findCollectionByKey(k)?.name || k)
+    .slice(0, 6);
+  const moreLine = keys.length > 6 ? `\n• …and ${keys.length - 6} more` : "";
+  const foreignCount = keys.filter((k) => _foreignOwnershipWarning(k) !== "").length;
+  const foreignLine =
+    foreignCount > 0 ? `\n\nNote: ${foreignCount} belong to another persona.` : "";
+
+  // Single clear promptDialog instead of double confirm+prompt popup (DB-14)
+  const confirmText = await promptDialog(
+    `Permanently delete ${keys.length} collection${keys.length === 1 ? "" : "s"}?\n\n` +
+      names.map((n) => `• ${n}`).join("\n") +
+      moreLine +
+      foreignLine +
+      `\n\nThis removes all entries and cannot be undone.\nType DELETE to confirm:`,
+    "",
+    { okButton: "Delete Permanently", cancelButton: "Cancel" },
+  );
+
+  if (confirmText !== "DELETE") {
+    if (confirmText !== null) toastr.info("Deletion cancelled (must type DELETE)", "VectFox");
+    return;
+  }
+
+  toastr.info(`Deleting ${keys.length} collection(s)…`, "VectFox");
+  let successCount = 0;
+  let partialCount = 0;
+
+  for (const key of keys) {
+    const col = findCollectionByKey(key);
+    if (!col) continue;
+    try {
+      const colSettings = {
+        ...browserState.settings,
+        vector_backend: col.backend,
+        source: col.source,
+        _discoveredModels: col.models,
+      };
+      const res = await deleteCollection(col.id, colSettings, col.registryKey);
+      _getSearchController().invalidateCache(key);
+      if (res.success) successCount++;
+      else partialCount++;
+    } catch (err) {
+      console.error(`VectFox: Failed to delete ${col.id}`, err);
+      partialCount++;
+    }
+  }
+
+  browserState.bulkSelected.clear();
+  browserState.selectMode = false;
+  _syncSelectModeUI();
+  await refreshCollections(false);
+
+  if (partialCount > 0) {
+    toastr.warning(`Deleted ${successCount}, partial/failed: ${partialCount}`, "VectFox");
+  } else {
+    toastr.success(`Deleted ${successCount} collection(s)`, "VectFox");
+  }
+}
+
+// ============================================================================
+// UI SYNC HELPERS
+// ============================================================================
+
+function _syncStatusPillsUI() {
+  const status = browserState.filters.status || "all";
+  $("#vectfox_database_browser_modal .vectfox-db-pill-btn").removeClass("active");
+  $(`#vectfox_database_browser_modal .vectfox-db-pill-btn[data-status-filter="${status}"]`).addClass("active");
+}
+
+function _syncSelectModeUI() {
+  const on = browserState.selectMode;
+  $("#vectfox_select_mode_btn").toggleClass("active", on);
+  $("#vectfox_browser_footer_normal").toggle(!on);
+  $("#vectfox_browser_footer_bulk").toggle(on);
+  _updateBulkBarCounts();
+}
+
+function _updateBulkBarCounts() {
+  const count = browserState.bulkSelected.size;
+  $("#vectfox_bulk_count").text(`${count} selected`);
+  const hasSelection = count > 0;
+  $("#vectfox_bulk_enable, #vectfox_bulk_disable, #vectfox_bulk_export, #vectfox_bulk_delete").prop(
+    "disabled",
+    !hasSelection,
+  );
+
+  const visible = _getFilteredCollections();
+  const allChecked =
+    visible.length > 0 && visible.every((c) => browserState.bulkSelected.has(c.registryKey || c.id));
+  $("#vectfox_bulk_select_all").prop("checked", allChecked);
+}
+
+function _updateFooterStats(shownCount, totalEntries) {
+  const totalCount = browserState.collections.length;
+  const text =
+    shownCount === 0
+      ? "No collections shown"
+      : shownCount === totalCount
+        ? `${shownCount} collection${shownCount === 1 ? "" : "s"} · ${totalEntries.toLocaleString()} total entries`
+        : `Showing ${shownCount} of ${totalCount} collections · ${totalEntries.toLocaleString()} entries`;
+  $("#vectfox_browser_stats_text").text(text);
+}
+
+// ============================================================================
+// CHUNK VISUALIZER BRIDGE
+// ============================================================================
+
+async function openChunkVisualizer(collection, { targetHash = null, cachedItems = null } = {}) {
+  try {
     if (!collection.backend) {
-      toastr.error("Collection has no backend defined - this is a bug", "VectFox");
-      console.error("VectFox: Collection missing backend:", collection);
+      toastr.error("Collection has no storage backend defined — please refresh.", "VectFox");
       return;
     }
 
     if (!browserState.pluginAvailable) {
       toastr.warning(
-        "The Similharity plugin is required to view chunks. Install the plugin to use this feature.",
+        "Viewing or editing entries requires the Similharity plugin. Open Setup guide above to install it.",
         "VectFox",
         { timeOut: 6000 },
       );
@@ -1492,41 +1671,10 @@ async function openChunkVisualizer(collection, { targetHash = null } = {}) {
       vector_backend: collection.backend,
     };
 
-    const doLoad = async (limit) => {
-      const requestBody = {
-        backend: collection.backend || "vectra",
-        collectionId: collection.id,
-        source: collection.source || "transformers",
-        model: collection.model || "",
-        ...(limit ? { limit } : {}),
-      };
-
-      console.log("VECTFOX DB Browser: Requesting chunks with:", requestBody);
-
-      const response = await fetch("/api/plugins/similharity/chunks/list", {
-        method: "POST",
-        headers: getRequestHeaders(),
-        body: JSON.stringify(requestBody),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to list chunks: ${response.statusText}`);
-      }
-
-      const data = await response.json();
-      const results = data.items || data.chunks || data.results || [];
-      const dbChunkCount = Number(
-        data.total ?? data.totalCount ?? data.count ?? collection.chunkCount ?? results.length,
-      );
-
-      if (!results || results.length === 0) {
-        toastr.warning("No chunks found in this collection", "VectFox");
-        return;
-      }
-
-      const chunks = results.map((item, idx) => ({
+    const mapItemsToChunks = (items) =>
+      items.map((item, idx) => ({
         hash: item.hash,
-        index: (item.index != null && item.index >= 0) ? item.index : idx,
+        index: item.index != null && item.index >= 0 ? item.index : idx,
         text: item.text || item.metadata?.text || "No text available",
         score: 1.0,
         similarity: 1.0,
@@ -1536,2915 +1684,76 @@ async function openChunkVisualizer(collection, { targetHash = null } = {}) {
         metadata: item.metadata,
       }));
 
+    const doLoad = async (limit) => {
+      toastr.info("Loading entries…", "VectFox");
+      const requestBody = {
+        backend: collection.backend || "vectra",
+        collectionId: collection.id,
+        source: collection.source || "transformers",
+        model: collection.model || "",
+        ...(limit ? { limit } : {}),
+      };
+
+      const response = await fetch("/api/plugins/similharity/chunks/list", {
+        method: "POST",
+        headers: getRequestHeaders(),
+        body: JSON.stringify(requestBody),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Failed to load entries: ${response.statusText}`);
+      }
+
+      const data = await response.json();
+      const results = data.items || data.chunks || data.results || [];
+      const dbChunkCount = Number(
+        data.total ?? data.totalCount ?? data.count ?? collection.chunkCount ?? results.length,
+      );
+
+      if (!results || results.length === 0) {
+        toastr.warning("This collection has no entries yet.", "VectFox");
+        return;
+      }
+
+      // Populate cache on full load so subsequent searches are instant
+      if (!limit) {
+        browserState.exactSearchCache.set(collection.registryKey || collection.id, results);
+      }
+
       openVisualizer(
-        { chunks, collectionType: collection.type, dbChunkCount, targetHash },
+        {
+          chunks: mapItemsToChunks(results),
+          collectionType: collection.type,
+          collectionDisplayName: collection.name || collection.id,
+          dbChunkCount,
+          targetHash,
+        },
         collection.id,
         collectionSettings,
         doLoad,
       );
     };
 
+    // Reuse cached chunks when jumping from Search to avoid a redundant round-trip!
+    if (Array.isArray(cachedItems) && cachedItems.length > 0) {
+      openVisualizer(
+        {
+          chunks: mapItemsToChunks(cachedItems),
+          collectionType: collection.type,
+          collectionDisplayName: collection.name || collection.id,
+          dbChunkCount: Math.max(collection.chunkCount || 0, cachedItems.length),
+          targetHash,
+        },
+        collection.id,
+        collectionSettings,
+        doLoad,
+      );
+      return;
+    }
+
     await doLoad(null);
   } catch (error) {
-    console.error("VectFox: Failed to load chunks", error);
-    toastr.error(`Failed to load chunks: ${error.message}`, "VectFox");
+    console.error("VectFox: Failed to load entries", error);
+    toastr.error(`Failed to load entries: ${error.message}`, "VectFox");
   }
 }
-
-/**
- * Binds events for collection card actions
- */
-function bindCollectionCardEvents() {
-  // Toggle enabled/disabled
-  $(".vectfox-action-toggle")
-    .off("click")
-    .on("click", async function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const currentEnabled = $(this).data("enabled");
-      const newEnabled = !currentEnabled;
-
-      // Foreign collections are only reachable via "Show all"/superadmin —
-      // guard state changes on them behind an explicit confirm.
-      const foreignWarning = _foreignOwnershipWarning(collectionKey);
-      if (foreignWarning && !await confirmDialog(`${foreignWarning}\n\n${newEnabled ? "Enable" : "Pause"} it anyway?`)) {
-        return;
-      }
-
-      setCollectionEnabled(collectionKey, newEnabled);
-
-      // Update UI
-      const collection = findCollectionByKey(collectionKey);
-      if (collection) {
-        collection.enabled = newEnabled;
-      }
-
-      renderCollections();
-
-      toastr.success(
-        `Collection ${newEnabled ? "enabled" : "paused"}`,
-        "VectFox",
-      );
-    });
-
-  // Delete collection - uses unified deleteCollection() to handle all 3 stores
-  $(".vectfox-action-delete")
-    .off("click")
-    .on("click", async function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collection = findCollectionByKey(collectionKey);
-
-      if (!collection) return;
-
-      const foreignWarning = _foreignOwnershipWarning(collectionKey);
-      const confirmed = await confirmDialog(
-        (foreignWarning ? `${foreignWarning}\n\n` : "") +
-          `Delete collection "${collection.name}"?\n\n` +
-          `This will remove ${collection.chunkCount} chunks from the vector index.\n` +
-          `This action cannot be undone.`,
-      );
-
-      if (!confirmed) return;
-
-      try {
-        // Use unified delete function - handles vectors, registry, AND metadata.
-        // _discoveredModels carries the model subdirectories the plugin actually
-        // found on disk, so the Standard backend purge can target the right
-        // {source}/{collectionId}/{model}/ paths instead of guessing from the
-        // user's current UI setting (which may not match what's on disk).
-        const collectionSettings = {
-          ...browserState.settings,
-          vector_backend: collection.backend,
-          source: collection.source,
-          _discoveredModels: collection.models,
-        };
-
-        const result = await deleteCollection(
-          collection.id,
-          collectionSettings,
-          collection.registryKey,
-        );
-
-        // Remove from state
-        browserState.collections = browserState.collections.filter(
-          (c) => (c.registryKey || c.id) !== collectionKey,
-        );
-
-        // Re-render
-        renderCollections();
-
-        if (result.success) {
-          toastr.success(`Deleted collection "${collection.name}"`, "VectFox");
-        } else {
-          toastr.warning(
-            `Partial deletion: ${result.errors.join(", ")}`,
-            "VectFox",
-          );
-        }
-      } catch (error) {
-        console.error("VectFox: Failed to delete collection", error);
-        toastr.error(`Failed to delete collection: ${error.message}`, "VectFox");
-      }
-    });
-
-  // Re-vectorize (Qdrant) — re-embed every chunk in place with the current
-  // embedding settings; restores the old vectors if embedding fails.
-  $(".vectfox-action-revectorize")
-    .off("click")
-    .on("click", async function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collection = findCollectionByKey(collectionKey);
-      if (!collection) return;
-
-      const settings = browserState.settings;
-      const target = `${settings.source || "transformers"}${getModelFromSettings(settings) ? ` / ${getModelFromSettings(settings)}` : ""}`;
-      const foreignWarning = _foreignOwnershipWarning(collectionKey);
-      const confirmed = await confirmDialog(
-        (foreignWarning ? `${foreignWarning}\n\n` : "") +
-          `Re-vectorize "${collection.name}"?\n\n` +
-          `All ${collection.chunkCount} chunks will be re-embedded with your current embedding settings (${target}). ` +
-          `The chunk text, locks and collection settings are kept. If embedding fails, the old vectors are put back.`,
-      );
-      if (!confirmed) return;
-
-      const $btn = $(this);
-      $btn.prop("disabled", true);
-      try {
-        const result = await revectorizeCollection(collection.id, settings, { backend: collection.backend });
-        toastr.success(`Re-vectorized "${collection.name}" (${result.chunkCount} chunks)`, "VectFox");
-        await refreshCollections(true);
-      } catch (error) {
-        console.error("VectFox: Re-vectorize failed", error);
-        toastr.error(`Re-vectorize failed: ${error.message}`, "VectFox", { timeOut: 15000 });
-        $btn.prop("disabled", false);
-      }
-    });
-
-  // Visualize chunks
-  $(".vectfox-action-visualize")
-    .off("click")
-    .on("click", async function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collection = findCollectionByKey(collectionKey);
-      if (!collection) return;
-      await openChunkVisualizer(collection);
-    });
-
-  // Export toggle - show/hide export options
-  $(".vectfox-action-export-toggle")
-    .off("click")
-    .on("click", function (e) {
-      e.stopPropagation();
-      const $dropdown = $(this).closest(".vectfox-export-dropdown");
-      const isExpanded = $dropdown.hasClass("expanded");
-
-      // Close any other open dropdowns
-      $(".vectfox-export-dropdown.expanded")
-        .not($dropdown)
-        .removeClass("expanded");
-
-      // Toggle this one
-      $dropdown.toggleClass("expanded", !isExpanded);
-    });
-
-  // Close export dropdown when clicking elsewhere
-  $(document)
-    .off("click.vectfox-export")
-    .on("click.vectfox-export", function (e) {
-      if (!$(e.target).closest(".vectfox-export-dropdown").length) {
-        $(".vectfox-export-dropdown.expanded").removeClass("expanded");
-      }
-    });
-
-  // Export collection (JSON)
-  $(".vectfox-action-export")
-    .off("click")
-    .on("click", async function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collectionId = $(this).data("collection-id");
-      const backend = $(this).data("backend");
-      const source = $(this).data("source");
-      const model = $(this).data("model");
-
-      const collection = findCollectionByKey(collectionKey);
-      if (!collection) return;
-
-      try {
-        toastr.info("Exporting collection...", "VectFox");
-
-        const exportData = await exportCollection(
-          collectionId,
-          browserState.settings,
-          {
-            backend,
-            source,
-            model,
-          },
-        );
-
-        downloadExport(exportData, collection.name || collectionId);
-
-        toastr.success(
-          `Exported ${exportData.stats.chunkCount} chunks (${exportData.stats.chunksWithVectors} with vectors)`,
-          "VECTFOX Export",
-        );
-      } catch (error) {
-        console.error("VectFox: Export failed", error);
-        toastr.error(`Export failed: ${error.message}`, "VectFox");
-      }
-    });
-
-  // Export collection (PNG)
-  $(".vectfox-action-export-png")
-    .off("click")
-    .on("click", async function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collectionId = $(this).data("collection-id");
-      const backend = $(this).data("backend");
-      const source = $(this).data("source");
-      const model = $(this).data("model");
-
-      const collection = findCollectionByKey(collectionKey);
-      if (!collection) return;
-
-      // Store export context for image picker callback
-      browserState.pendingPngExport = {
-        collectionKey,
-        collectionId,
-        backend,
-        source,
-        model,
-        collection,
-      };
-
-      // Ask if they want to use a custom image
-      const useCustomImage = await confirmDialog(
-        "Export as PNG\n\n" +
-          "Would you like to use a custom image?\n\n" +
-          "• Click OK to choose an image file\n" +
-          "• Click Cancel to use default VECTFOX image",
-      );
-
-      if (useCustomImage) {
-        $("#vectfox_png_image_picker").click();
-      } else {
-        // Export with default image
-        await performPngExport(null);
-      }
-    });
-
-  // PNG image picker handler
-  $("#vectfox_png_image_picker")
-    .off("change")
-    .on("change", async function (e) {
-      const file = e.target.files[0];
-      $(this).val(""); // Reset for next use
-
-      if (!file) {
-        browserState.pendingPngExport = null;
-        return;
-      }
-
-      await performPngExport(file);
-    });
-
-  // Activation editor (triggers + conditions)
-  $(".vectfox-action-activation")
-    .off("click")
-    .on("click", function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collection = findCollectionByKey(collectionKey);
-      if (collection) {
-        // Pass the registry key form (backend:id) so the metadata layer keys
-        // locks per-backend. Two collections that share a bare ID but live on
-        // different backends now have separate lock state.
-        openActivationEditor(collection.registryKey || collection.id, collection.name);
-      }
-    });
-
-  // Rename collection
-  $(".vectfox-action-rename")
-    .off("click")
-    .on("click", function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collection = findCollectionByKey(collectionKey);
-      if (collection) {
-        // Pass registry-key form so the metadata write lands at the same key
-        // the loader/import/cleanup paths use.
-        openRenameDialog(collection.registryKey || collection.id, collection.name);
-      }
-    });
-
-  // Switch model (for collections with multiple embedding models)
-  $(".vectfox-action-switch-model")
-    .off("click")
-    .on("click", async function (e) {
-      e.stopPropagation();
-      const collectionKey = $(this).data("collection-key");
-      const collection = findCollectionByKey(collectionKey);
-
-      if (!collection || !collection.models || collection.models.length < 2) {
-        return;
-      }
-
-      openModelSwitcher(collection);
-    });
-}
-
-/**
- * Updates stats footer
- * @param {number} collectionCount Number of collections shown
- * @param {number} chunkCount Total chunks
- */
-function updateStats(collectionCount, chunkCount) {
-  const statsText =
-    collectionCount === 0
-      ? "No collections"
-      : `${collectionCount} collection${collectionCount === 1 ? "" : "s"}, ${chunkCount} total chunks`;
-
-  $("#vectfox_browser_stats_text").text(statsText);
-}
-
-// ============================================================================
-// RENAME DIALOG
-// ============================================================================
-
-/**
- * Opens a rename dialog for a collection
- * @param {string} collectionId Collection ID
- * @param {string} currentName Current display name
- */
-function openRenameDialog(collectionId, currentName) {
-  // Create modal if needed
-  if ($("#vectfox_rename_modal").length === 0) {
-    const modalHtml = `
-            <div id="vectfox_rename_modal" class="vectfox-modal">
-                <div class="vectfox-modal-content vectfox-rename-dialog popup">
-                    <div class="vectfox-modal-header">
-                        <h3>✏️ Rename Collection</h3>
-                        <button class="vectfox-btn-icon" id="vectfox_rename_close">✕</button>
-                    </div>
-                    <div class="vectfox-rename-body">
-                        <label for="vectfox_rename_input">New name:</label>
-                        <input type="text" id="vectfox_rename_input" placeholder="Enter new name..." autocomplete="off">
-                        <small class="vectfox-rename-hint">Leave empty to reset to auto-generated name</small>
-                    </div>
-                    <div class="vectfox-modal-footer">
-                        <button class="vectfox-btn" id="vectfox_rename_cancel">Cancel</button>
-                        <button class="vectfox-btn vectfox-btn-primary" id="vectfox_rename_save">Save</button>
-                    </div>
-                </div>
-            </div>
-        `;
-    $("body").append(modalHtml);
-
-    // Bind events
-    $("#vectfox_rename_close, #vectfox_rename_cancel").on(
-      "click",
-      closeRenameDialog,
-    );
-    // Stop mousedown propagation (ST closes drawers on mousedown/touchstart)
-    $("#vectfox_rename_modal").on("mousedown touchstart", function (e) {
-      e.stopPropagation();
-    });
-    // Close on background click
-    $("#vectfox_rename_modal").on("click", function (e) {
-      if (e.target === this) closeRenameDialog();
-    });
-    $("#vectfox_rename_input").on("keydown", function (e) {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        $("#vectfox_rename_save").click();
-      } else if (e.key === "Escape") {
-        closeRenameDialog();
-      }
-    });
-  }
-
-  // Store collection ID for save handler
-  $("#vectfox_rename_modal").data("collection-id", collectionId);
-
-  // Set current name
-  $("#vectfox_rename_input").val(currentName);
-
-  // Bind save handler (rebind each time to get fresh collectionId)
-  $("#vectfox_rename_save")
-    .off("click")
-    .on("click", function () {
-      const newName = $("#vectfox_rename_input").val().trim();
-      const id = $("#vectfox_rename_modal").data("collection-id");
-
-      // Save the new name (or null to reset)
-      setCollectionMeta(id, { displayName: newName || null });
-
-      // Update local state
-      const collection = browserState.collections.find((c) => c.id === id);
-      if (collection) {
-        collection.name = newName || collection.name; // Will refresh properly on next load
-      }
-
-      closeRenameDialog();
-      refreshCollections(); // Reload to get updated names
-
-      if (newName) {
-        toastr.success(`Renamed to "${newName}"`, "VectFox");
-      } else {
-        toastr.success("Reset to auto-generated name", "VectFox");
-      }
-    });
-
-  // Show modal and focus input
-  $("#vectfox_rename_modal").fadeIn(200, function () {
-    $("#vectfox_rename_input").focus().select();
-  });
-}
-
-/**
- * Closes the rename dialog
- */
-function closeRenameDialog() {
-  $("#vectfox_rename_modal").fadeOut(200);
-}
-
-// ============================================================================
-// MODEL SWITCHER
-// ============================================================================
-
-/**
- * Opens the model switcher modal
- * @param {object} collection Collection object with models array
- */
-function openModelSwitcher(collection) {
-  // Create modal if it doesn't exist
-  if ($("#vectfox_model_switcher_modal").length === 0) {
-    const modalHtml = `
-            <div id="vectfox_model_switcher_modal" class="vectfox-modal">
-                <div class="vectfox-modal-content vectfox-model-switcher-content popup">
-                    <div class="vectfox-modal-header">
-                        <h3><i class="fa-solid fa-code-branch"></i> Switch Embedding Model</h3>
-                        <button class="vectfox-btn-icon" id="vectfox_model_switcher_close">✕</button>
-                    </div>
-                    <div class="vectfox-modal-body">
-                        <p class="vectfox-model-switcher-desc">
-                            Select which embedding model to use for this collection.
-                            Each model may have different vectors from different embedding providers.
-                        </p>
-                        <div id="vectfox_model_list" class="vectfox-model-list"></div>
-                    </div>
-                </div>
-            </div>
-        `;
-    $("body").append(modalHtml);
-
-    // Bind close
-    $("#vectfox_model_switcher_close").on("click", closeModelSwitcher);
-    // Stop mousedown propagation (ST closes drawers on mousedown/touchstart)
-    $("#vectfox_model_switcher_modal").on("mousedown touchstart", function (e) {
-      e.stopPropagation();
-    });
-    // Close on background click
-    $("#vectfox_model_switcher_modal").on("click", function (e) {
-      if (e.target === this) closeModelSwitcher();
-    });
-  }
-
-  // Store collection reference
-  $("#vectfox_model_switcher_modal").data("collection", collection);
-
-  // Build model list
-  const modelListHtml = collection.models
-    .map((model) => {
-      const isActive = model.path === collection.model;
-      const modelName = model.name || "(default)";
-      const chunkLabel = model.chunkCount === 1 ? "chunk" : "chunks";
-
-      return `
-            <div class="vectfox-model-item ${isActive ? "vectfox-model-active" : ""}"
-                 data-model-path="${StringUtils.escapeHtml(model.path || "")}">
-                <div class="vectfox-model-item-info">
-                    <span class="vectfox-model-name">
-                        ${isActive ? '<i class="fa-solid fa-check"></i>' : '<i class="fa-solid fa-cube"></i>'}
-                        ${StringUtils.escapeHtml(modelName)}
-                    </span>
-                    <span class="vectfox-model-chunks">${model.chunkCount} ${chunkLabel}</span>
-                </div>
-                ${
-                  isActive
-                    ? '<span class="vectfox-model-badge-current">Current</span>'
-                    : '<button class="vectfox-btn-sm vectfox-model-select-btn">Set as Primary</button>'
-                }
-            </div>
-        `;
-    })
-    .join("");
-
-  $("#vectfox_model_list").html(modelListHtml);
-
-  // Bind selection
-  $(".vectfox-model-select-btn")
-    .off("click")
-    .on("click", function (e) {
-      e.stopPropagation();
-      const modelPath = $(this)
-        .closest(".vectfox-model-item")
-        .data("model-path");
-      const coll = $("#vectfox_model_switcher_modal").data("collection");
-
-      // Update collection
-      coll.model = modelPath;
-      const modelInfo = coll.models.find((m) => m.path === modelPath);
-      if (modelInfo) {
-        coll.chunkCount = modelInfo.chunkCount;
-      }
-
-      // Persist
-      setCollectionMeta(coll.registryKey || coll.id, {
-        preferredModel: modelPath,
-      });
-
-      toastr.success(
-        `Set primary model: ${modelPath || "(default)"}`,
-        "VectFox",
-      );
-      closeModelSwitcher();
-      renderCollections();
-    });
-
-  // Show
-  $("#vectfox_model_switcher_modal").fadeIn(200);
-}
-
-/**
- * Closes the model switcher modal
- */
-function closeModelSwitcher() {
-  $("#vectfox_model_switcher_modal").fadeOut(200);
-}
-
-// ============================================================================
-// CONDITIONS EDITOR
-// ============================================================================
-
-// Collection-level condition types (11 types)
-// Note: "keyword" renamed to "pattern" - triggers handle simple keywords,
-// this is for advanced regex/pattern matching with custom scan depth
-const CONDITION_TYPES = [
-  {
-    value: "pattern",
-    label: "🔍 Pattern Match",
-    desc: "Advanced regex/pattern in messages",
-  },
-  { value: "speaker", label: "🗣️ Speaker", desc: "Match by who spoke last" },
-  {
-    value: "characterPresent",
-    label: "👥 Character Present",
-    desc: "Check if character spoke recently",
-  },
-  {
-    value: "messageCount",
-    label: "#️⃣ Message Count",
-    desc: "Conversation length check",
-  },
-  { value: "emotion", label: "😊 Emotion", desc: "Detect emotional tone" },
-  { value: "isGroupChat", label: "👪 Group Chat", desc: "Group vs 1-on-1" },
-  {
-    value: "generationType",
-    label: "⚙️ Gen Type",
-    desc: "Normal, swipe, continue, etc.",
-  },
-  {
-    value: "lorebookActive",
-    label: "📖 Lorebook",
-    desc: "Check if lorebook entry active",
-  },
-  {
-    value: "swipeCount",
-    label: "👆 Swipe Count",
-    desc: "Swipes on last message",
-  },
-  {
-    value: "timeOfDay",
-    label: "🕐 Time of Day",
-    desc: "Real-world time window",
-  },
-  {
-    value: "randomChance",
-    label: "🎲 Random",
-    desc: "Probabilistic activation",
-  },
-];
-
-// ============================================================================
-// COLLECTION SETTINGS EDITOR (Activation + Triggers + Conditions + Decay)
-// ============================================================================
-
-let activationEditorState = {
-  collectionId: null,
-  collectionName: null,
-  collectionType: "unknown",
-  alwaysActive: false,
-  triggers: [],
-  triggerMatchMode: "any",
-  triggerCaseSensitive: false,
-  triggerScanDepth: 5,
-  conditions: null,
-  // Injection settings (position/depth)
-  position: null, // null = use global default
-  depth: null, // null = use global default
-};
-
-/**
- * Opens the collection settings editor
- * @param {string} collectionId Collection ID
- * @param {string} collectionName Display name
- */
-function openActivationEditor(collectionId, collectionName) {
-  const meta = getCollectionMeta(collectionId);
-  const triggerSettings = getCollectionTriggers(collectionId);
-  const conditions = getCollectionConditions(collectionId);
-
-  const collectionType =
-    meta.scope === "chat" ? "chat" : meta.type || "unknown";
-
-  const currentChatId = getCurrentChatId();
-  const currentCharacterId = getCharacterLockKey(getContext());
-  const resolvedAlwaysActive = isCollectionActiveForContext(collectionId, {
-    chatId: currentChatId,
-    characterId: currentCharacterId,
-  });
-  console.log(
-    `[VECTFOX DB Browser] Active-for-current-chat resolution for ${collectionId}: ` +
-    `resolved=${resolvedAlwaysActive}, scope=${meta.scope}, chatId=${currentChatId || 'none'}, charId=${currentCharacterId ?? 'none'}`
-  );
-
-  activationEditorState = {
-    collectionId,
-    collectionName,
-    collectionType,
-    alwaysActive: resolvedAlwaysActive,
-    triggers: triggerSettings.triggers || [],
-    triggerMatchMode: triggerSettings.matchMode || "any",
-    triggerCaseSensitive: triggerSettings.caseSensitive || false,
-    triggerScanDepth: triggerSettings.scanDepth || 5,
-    conditions,
-    // Prompt context
-    context: meta.context || "",
-    xmlTag: meta.xmlTag || "",
-    // Injection position/depth (null = use global default)
-    position: meta.position ?? null,
-    depth: meta.depth ?? null,
-  };
-
-  // Create modal if needed
-  if ($("#vectfox_activation_editor_modal").length === 0) {
-    createActivationEditorModal();
-  }
-
-  // Populate with current settings
-  renderActivationEditor();
-
-  $("#vectfox_activation_editor_modal").fadeIn(200);
-}
-
-/**
- * Closes the activation editor
- */
-function closeActivationEditor() {
-  $("#vectfox_activation_editor_modal").fadeOut(200);
-  activationEditorState.collectionId = null;
-}
-
-/**
- * Creates the activation editor modal
- * Primary: Triggers (like lorebook)
- * Secondary: Advanced conditions
- */
-function createActivationEditorModal() {
-  const modalHtml = `
-        <div id="vectfox_activation_editor_modal" class="vectfox-modal">
-            <div class="vectfox-activation-editor">
-                <div class="vectfox-modal-header">
-                                    <h3>⚙️ Collection Settings</h3>
-                                    <div style="display:flex; gap:8px; align-items:center;">
-                                        <button id="vectfox_activation_lock_collection" class="vectfox-btn-sm" title="Lock this collection to the current chat">🔒 Lock to Chat</button>
-                                        <button class="vectfox-btn-icon" id="vectfox_activation_close">✕</button>
-                                    </div>
-                                </div>
-
-                <div class="vectfox-activation-body">
-                    <div class="vectfox-activation-collection-name">
-                        Collection: <strong id="vectfox_activation_collection_name"></strong>
-                    </div>
-
-                    <!-- Always Active Toggle -->
-                    <div class="vectfox-activation-section vectfox-always-active">
-                        <label class="vectfox-checkbox-label">
-                            <input type="checkbox" id="vectfox_always_active">
-                        <strong id="vectfox_always_active_label">Active for current chat</strong>
-                        </label>
-                      <small id="vectfox_always_active_hint">When enabled, this collection is active for the current chat</small>
-                    </div>
-
-                    <!-- ========================================== -->
-                    <!-- PRIMARY: ACTIVATION TRIGGERS (Like Lorebook) -->
-                    <!-- ========================================== -->
-                    <div class="vectfox-activation-section vectfox-triggers-section">
-                        <div class="vectfox-section-header">
-                            <h4>🎯 Activation Triggers <span class="vectfox-badge-primary">Primary</span></h4>
-                            <small>Simple keyword-based activation, like lorebook entries</small>
-                        </div>
-
-                        <div class="vectfox-triggers-input">
-                            <label>Trigger keywords:</label>
-                            <textarea id="vectfox_triggers_input"
-                                      placeholder="Enter keywords, one per line or comma-separated.&#10;Supports regex: /pattern/i"
-                                      rows="4"></textarea>
-                        </div>
-
-                        <div class="vectfox-triggers-options">
-                            <div class="vectfox-option-row">
-                                <label>Match mode:</label>
-                                <select id="vectfox_trigger_match_mode">
-                                    <option value="any">ANY trigger matches (OR)</option>
-                                    <option value="all">ALL triggers must match (AND)</option>
-                                </select>
-                            </div>
-                            <div class="vectfox-option-row">
-                                <label>Scan depth:</label>
-                                <input type="number" id="vectfox_trigger_scan_depth" min="1" max="20" value="5">
-                                <small>recent messages</small>
-                            </div>
-                            <div class="vectfox-option-row">
-                                <label class="vectfox-checkbox-label">
-                                    <input type="checkbox" id="vectfox_trigger_case_sensitive">
-                                    Case sensitive
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- ========================================== -->
-                    <!-- SECONDARY: ADVANCED CONDITIONS -->
-                    <!-- ========================================== -->
-                    <div class="vectfox-activation-section vectfox-conditions-section">
-                        <div class="vectfox-section-header">
-                            <h4>⚡ Advanced Conditions <span class="vectfox-badge-secondary">Secondary</span></h4>
-                            <small>Complex rule-based activation (evaluated if triggers don't match or are empty)</small>
-                        </div>
-
-                        <!-- Enable toggle -->
-                        <div class="vectfox-conditions-toggle">
-                            <label class="vectfox-checkbox-label">
-                                <input type="checkbox" id="vectfox_conditions_enabled">
-                                Enable advanced conditions
-                            </label>
-                        </div>
-
-                        <!-- Logic selector -->
-                        <div class="vectfox-conditions-logic">
-                            <label>Condition logic:</label>
-                            <select id="vectfox_conditions_logic">
-                                <option value="AND">ALL conditions must match (AND)</option>
-                                <option value="OR">ANY condition can match (OR)</option>
-                            </select>
-                        </div>
-
-                        <!-- Rules list -->
-                        <div class="vectfox-conditions-rules">
-                            <div class="vectfox-conditions-rules-header">
-                                <span>Conditions</span>
-                                <button class="vectfox-btn-sm" id="vectfox_add_condition">+ Add</button>
-                            </div>
-                            <div id="vectfox_conditions_list"></div>
-                        </div>
-                    </div>
-
-                    <!-- ========================================== -->
-                    <!-- PROMPT CONTEXT -->
-                    <!-- ========================================== -->
-                    <div class="vectfox-activation-section vectfox-context-section">
-                        <div class="vectfox-section-header">
-                            <h4>💬 Prompt Context</h4>
-                            <small>Add context prompts to help the AI understand chunks from this collection</small>
-                        </div>
-
-                        <div class="vectfox-context-settings">
-                            <div class="vectfox-option-row">
-                                <label>Context prompt:</label>
-                                <textarea id="vectfox_collection_context"
-                                          placeholder="e.g., Things {{char}} remembers about {{user}}:"
-                                          rows="2"></textarea>
-                                <small>Shown before this collection's chunks. Supports {{user}} and {{char}}.</small>
-                            </div>
-
-                            <div class="vectfox-option-row">
-                                <label>XML tag (optional):</label>
-                                <input type="text" id="vectfox_collection_xml_tag" placeholder="e.g., memories">
-                                <small>Wraps this collection's chunks in &lt;tag&gt;...&lt;/tag&gt;</small>
-                            </div>
-
-                            <div class="vectfox-option-row vectfox-injection-row">
-                                <label>Injection position:</label>
-                                <select id="vectfox_collection_position">
-                                    <option value="">Use global default</option>
-                                    <option value="2">Before Main Prompt</option>
-                                    <option value="0">After Main Prompt</option>
-                                    <option value="1">In-Chat @ Depth</option>
-                                </select>
-                                <small>Where this collection's chunks appear in the prompt</small>
-                            </div>
-
-                            <div class="vectfox-option-row vectfox-depth-row" id="vectfox_collection_depth_row" style="display: none;">
-                                <label>Injection depth: <span id="vectfox_collection_depth_value">2</span></label>
-                                <input type="range" id="vectfox_collection_depth" min="0" max="50" step="1" value="2">
-                                <small>Messages from end of chat to insert at</small>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Activation Priority Info -->
-                    <div class="vectfox-activation-info">
-                        <strong>Activation Priority:</strong>
-                        <ol>
-                            <li><strong>Disabled</strong> → Collection never queries (pause kills all activation)</li>
-                            <li><strong>Triggers</strong> → Match keywords in recent messages → activates</li>
-                            <li><strong>Advanced Conditions</strong> → Evaluated if triggers empty/don't match → activates</li>
-                            <li><strong>Active for current chat / Character lock</strong> → Manual always-on</li>
-                            <li><strong>Nothing configured</strong> → Collection does not activate</li>
-                        </ol>
-                    </div>
-                </div>
-
-                <div class="vectfox-modal-footer">
-                    <button class="vectfox-btn" id="vectfox_activation_cancel">Cancel</button>
-                    <button class="vectfox-btn vectfox-btn-primary" id="vectfox_activation_save">Save</button>
-                </div>
-            </div>
-        </div>
-    `;
-
-  $("body").append(modalHtml);
-  bindActivationEditorEvents();
-}
-
-/**
- * Binds event handlers for activation editor
- */
-function bindActivationEditorEvents() {
-  $("#vectfox_activation_close, #vectfox_activation_cancel").on(
-    "click",
-    function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      closeActivationEditor();
-    },
-  );
-
-  $("#vectfox_activation_save").on("click", function (e) {
-    e.preventDefault();
-    e.stopPropagation();
-    saveActivation();
-  });
-
-  $("#vectfox_add_condition").on("click", function (e) {
-    e.preventDefault();
-    e.stopPropagation();
-    addConditionRule();
-  });
-
-  // Stop mousedown propagation (ST closes drawers on mousedown/touchstart)
-  $("#vectfox_activation_editor_modal").on("mousedown touchstart", function (e) {
-    e.stopPropagation();
-  });
-
-  // Close on background click
-  $("#vectfox_activation_editor_modal").on("click", function (e) {
-    if (e.target === this) closeActivationEditor();
-  });
-
-  // Active-for-current-chat toggle (status only, does not disable other settings)
-  $("#vectfox_always_active").on("change", function (e) {
-    e.stopPropagation();
-  });
-
-  // Activation editor: Lock-to-chat button - opens dialog to manage multiple locks
-  $("#vectfox_activation_lock_collection").off("click").on("click", async function (e) {
-    e.stopPropagation();
-    const collId = activationEditorState.collectionId;
-
-    if (!collId) {
-      toastr.warning("No collection selected");
-      return;
-    }
-
-    try {
-      openCollectionLockDialog(collId);
-    } catch (err) {
-      console.error("VectFox: Failed to open lock dialog", err);
-      toastr.error("Failed to open lock dialog");
-    }
-  });
-
-  // Refresh lock button when chat changes
-  eventSource.on(event_types.CHAT_CHANGED, () => {
-    refreshActivationLockButton();
-  });
-
-  // Injection position toggle shows/hides depth row
-  $("#vectfox_collection_position").on("change", function (e) {
-    e.stopPropagation();
-    const position = $(this).val();
-    // Show depth row only if "In-Chat @ Depth" (value 1) is selected
-    $("#vectfox_collection_depth_row").toggle(position === "1");
-  });
-
-  // Injection depth slider updates label
-  $("#vectfox_collection_depth").on("input", function (e) {
-    e.stopPropagation();
-    $("#vectfox_collection_depth_value").text($(this).val());
-  });
-}
-
-/**
- * Renders the activation editor content
- */
-function renderActivationEditor() {
-  const state = activationEditorState;
-
-  $("#vectfox_activation_collection_name").text(state.collectionName);
-  $("#vectfox_always_active").prop("checked", state.alwaysActive);
-  $("#vectfox_always_active").prop("disabled", false);
-  $("#vectfox_always_active_label").text("Active for current chat");
-  $("#vectfox_always_active_hint").text("When enabled, this collection is active for the current chat");
-
-  // Triggers
-  const triggersText = state.triggers.join("\n");
-  $("#vectfox_triggers_input").val(triggersText);
-  $("#vectfox_trigger_match_mode").val(state.triggerMatchMode);
-  $("#vectfox_trigger_scan_depth").val(state.triggerScanDepth);
-  $("#vectfox_trigger_case_sensitive").prop(
-    "checked",
-    state.triggerCaseSensitive,
-  );
-
-  // Conditions
-  $("#vectfox_conditions_enabled").prop("checked", state.conditions.enabled);
-  $("#vectfox_conditions_logic").val(state.conditions.logic || "AND");
-
-  // Prompt Context
-  $("#vectfox_collection_context").val(state.context || "");
-  $("#vectfox_collection_xml_tag").val(state.xmlTag || "");
-
-  // Injection position/depth
-  const posValue = state.position !== null ? String(state.position) : "";
-  $("#vectfox_collection_position").val(posValue);
-  $("#vectfox_collection_depth").val(state.depth ?? 2);
-  $("#vectfox_collection_depth_value").text(state.depth ?? 2);
-  // Show depth row only if position is "In-Chat @ Depth" (value 1)
-  $("#vectfox_collection_depth_row").toggle(state.position === 1);
-
-  // Keep trigger/condition sections enabled regardless of chat activation toggle.
-  $(".vectfox-triggers-section, .vectfox-conditions-section").removeClass("vectfox-disabled");
-
-  // Refresh lock button state for this collection
-  refreshActivationLockButton();
-
-  renderConditionRules();
-}
-
-/**
- * Refresh the lock button in the activation editor based on current collection and chat
- */
-function refreshActivationLockButton() {
-  try {
-    const collId = activationEditorState.collectionId;
-    const $btn = $("#vectfox_activation_lock_collection");
-    const chatId = getCurrentChatId();
-    const context = getContext();
-    const charId = getCharacterLockKey(context);
-
-    if (!$btn || $btn.length === 0) return;
-
-    if (!collId) {
-      $btn.prop("disabled", true).text("🔒 Lock to Chat");
-      $btn.attr("title", "No collection selected");
-      return;
-    }
-
-    const chatLockCount = getCollectionLockCount(collId);
-    const charLockCount = getCollectionCharacterLockCount(collId);
-    const isLockedToCurrentChat = chatId && isCollectionLockedToChat(collId, chatId);
-    const isLockedToCurrentChar = charId && isCollectionLockedToCharacter(collId, charId);
-    const totalLocks = chatLockCount + charLockCount;
-
-    // Keep the "Active for current chat" checkbox in sync with the lock state that matches
-    // the collection's scope. Without this, saveActivation() reads a stale unchecked checkbox
-    // and calls removeCollectionLock(), undoing any lock the user just added via the lock dialog.
-    const shouldBeActive = isCollectionActiveForContext(collId, { chatId, characterId: charId });
-    if (activationEditorState.collectionId) {
-      activationEditorState.alwaysActive = shouldBeActive;
-      $("#vectfox_always_active").prop("checked", shouldBeActive);
-    }
-
-    if (totalLocks === 0) {
-      $btn.prop("disabled", false).text("🔒 Manage Locks");
-      $btn.attr("title", "No locks set. Click to add locks");
-    } else {
-      const hasCurrentChatLock = Boolean(isLockedToCurrentChat);
-      const lockedStatus = hasCurrentChatLock ? "🔓" : "🔒";
-      const lockLabel = `${totalLocks} lock${totalLocks !== 1 ? "s" : ""}`;
-      const scopeLabel = hasCurrentChatLock ? "(this chat)" : "(other chat)";
-      $btn.prop("disabled", false).text(`${lockedStatus} ${lockLabel} ${scopeLabel}`);
-
-      let tooltip = `Collection has ${totalLocks} lock${totalLocks !== 1 ? "s" : ""}`;
-      if (chatLockCount > 0) tooltip += ` (${chatLockCount} chat${chatLockCount !== 1 ? "s" : ""})`;
-      if (charLockCount > 0) tooltip += ` (${charLockCount} character${charLockCount !== 1 ? "s" : ""})`;
-      if (isLockedToCurrentChat || isLockedToCurrentChar) tooltip += " - ACTIVE for current context";
-
-      $btn.attr("title", tooltip);
-    }
-  } catch (err) {
-    console.error("VectFox: Failed to refresh activation lock button", err);
-  }
-}
-
-/**
- * Saves collection settings (activation + triggers + conditions)
- */
-function saveActivation() {
-  const state = activationEditorState;
-
-  // Parse triggers from textarea
-  const triggersRaw = $("#vectfox_triggers_input").val();
-  const triggers = triggersRaw
-    .split(/[\n,]/)
-    .map((t) => t.trim())
-    .filter((t) => t.length > 0);
-
-  // Get prompt context values (sanitize xml tag)
-  const contextPrompt = $("#vectfox_collection_context").val() || "";
-  const xmlTagRaw = $("#vectfox_collection_xml_tag").val() || "";
-  const xmlTag = xmlTagRaw.replace(/[^a-zA-Z0-9_-]/g, "");
-
-  // Get injection position/depth (empty string = use global default = null)
-  const positionRaw = $("#vectfox_collection_position").val();
-  const position = positionRaw === "" ? null : parseInt(positionRaw, 10);
-  const parsedDepth = parseInt($("#vectfox_collection_depth").val(), 10);
-  const depth =
-    position === 1
-      ? (Number.isFinite(parsedDepth) ? parsedDepth : 2)
-      : null;
-
-  const isChecked = $("#vectfox_always_active").prop("checked");
-  const currentChatId = getCurrentChatId();
-  const currentCharacterId = getCharacterLockKey(getContext());
-  const saveMeta = getCollectionMeta(state.collectionId);
-  console.log(`[VectFox] saveActivation: checkbox=${isChecked}, scope=${saveMeta.scope}, chatId=${currentChatId || 'none'}, charId=${currentCharacterId ?? 'none'}, collection=${state.collectionId}`);
-
-  // The "Active for current chat" checkbox controls a single lock keyed by the collection's scope.
-  //   scope='chat'      → chat lock for currentChatId
-  //   scope='character' → character lock for currentCharacterId
-  if (saveMeta.scope === 'chat') {
-    if (!currentChatId) {
-      toastr.info('No active chat context; "Active for current chat" was not changed');
-    } else if (isChecked) {
-      setCollectionLock(state.collectionId, currentChatId);
-    } else {
-      removeCollectionLock(state.collectionId, currentChatId);
-    }
-  } else if (saveMeta.scope === 'character') {
-    if (!currentCharacterId) {
-      toastr.info('No active character; "Active for current chat" was not changed');
-    } else if (isChecked) {
-      setCollectionCharacterLock(state.collectionId, String(currentCharacterId));
-    } else {
-      removeCollectionCharacterLock(state.collectionId, String(currentCharacterId));
-    }
-  }
-
-  // Update metadata (all in one call)
-  setCollectionMeta(state.collectionId, {
-    alwaysActive: false,
-    triggers: triggers,
-    triggerMatchMode: $("#vectfox_trigger_match_mode").val(),
-    triggerScanDepth: parseInt($("#vectfox_trigger_scan_depth").val()) || 5,
-    triggerCaseSensitive: $("#vectfox_trigger_case_sensitive").prop("checked"),
-    context: contextPrompt,
-    xmlTag: xmlTag,
-    position: position,
-    depth: depth,
-  });
-
-  // Save conditions
-  const conditions = {
-    enabled: $("#vectfox_conditions_enabled").prop("checked"),
-    logic: $("#vectfox_conditions_logic").val(),
-    rules: state.conditions.rules || [],
-  };
-  setCollectionConditions(state.collectionId, conditions);
-
-  closeActivationEditor();
-  renderCollections(); // metadata-only change, no need to re-discover collections
-  document.dispatchEvent(new CustomEvent('vectfox:collections-updated'));
-  toastr.success("Collection settings saved", "VectFox");
-}
-
-/**
- * Renders the list of condition rules
- */
-function renderConditionRules() {
-  const rules = activationEditorState.conditions.rules || [];
-  const container = $("#vectfox_conditions_list");
-
-  if (rules.length === 0) {
-    container.html(
-      '<div class="vectfox-empty-rules">No conditions yet. Click "+ Add Condition" to add one.</div>',
-    );
-    return;
-  }
-
-  const rulesHtml = rules
-    .map((rule, idx) => renderConditionRule(rule, idx))
-    .join("");
-  container.html(rulesHtml);
-
-  // Bind rule events
-  bindConditionRuleEvents();
-}
-
-/**
- * Renders a single condition rule
- */
-function renderConditionRule(rule, index) {
-  const typeOptions = CONDITION_TYPES.map(
-    (t) =>
-      `<option value="${t.value}" ${rule.type === t.value ? "selected" : ""}>${t.label}</option>`,
-  ).join("");
-
-  return `
-        <div class="vectfox-condition-rule" data-rule-index="${index}">
-            <div class="vectfox-condition-row">
-                <select class="vectfox-condition-type" data-rule-index="${index}">
-                    ${typeOptions}
-                </select>
-                <label class="vectfox-condition-negate">
-                    <input type="checkbox" ${rule.negate ? "checked" : ""} data-rule-index="${index}">
-                    NOT
-                </label>
-                <button class="vectfox-btn-icon vectfox-condition-remove" data-rule-index="${index}">🗑️</button>
-            </div>
-            <div class="vectfox-condition-settings" data-rule-index="${index}">
-                ${renderConditionSettings(rule, index)}
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Renders settings for a specific condition type
- */
-function renderConditionSettings(rule, index) {
-  const settings = rule.settings || {};
-
-  switch (rule.type) {
-    case "keyword": // Legacy support
-    case "pattern":
-      return `
-                <div class="vectfox-pattern-condition-wrapper">
-                    <div class="vectfox-pattern-row">
-                        <textarea class="vectfox-pattern-input" placeholder="Patterns (one per line)&#10;Plain text or regex: /pattern/i"
-                                  data-field="patterns" data-rule-index="${index}"
-                                  rows="3">${(settings.patterns || settings.values || []).join("\n")}</textarea>
-                    </div>
-                    <div class="vectfox-pattern-options">
-                        <div class="vectfox-option-row">
-                            <label>Match mode:</label>
-                            <select data-field="matchMode" data-rule-index="${index}">
-                                <option value="any" ${settings.matchMode === "any" ? "selected" : ""}>ANY pattern matches</option>
-                                <option value="all" ${settings.matchMode === "all" ? "selected" : ""}>ALL patterns must match</option>
-                            </select>
-                        </div>
-                        <div class="vectfox-option-row">
-                            <label>Scan depth:</label>
-                            <input type="number" data-field="scanDepth" data-rule-index="${index}"
-                                   min="1" max="100" value="${settings.scanDepth || 10}">
-                            <small>messages</small>
-                        </div>
-                        <div class="vectfox-option-row">
-                            <label>Search in:</label>
-                            <select data-field="searchIn" data-rule-index="${index}">
-                                <option value="all" ${settings.searchIn === "all" ? "selected" : ""}>All messages</option>
-                                <option value="user" ${settings.searchIn === "user" ? "selected" : ""}>User only</option>
-                                <option value="assistant" ${settings.searchIn === "assistant" ? "selected" : ""}>Assistant only</option>
-                            </select>
-                        </div>
-                        <div class="vectfox-option-row">
-                            <label class="vectfox-checkbox-label">
-                                <input type="checkbox" data-field="caseSensitive" data-rule-index="${index}"
-                                       ${settings.caseSensitive ? "checked" : ""}>
-                                Case sensitive
-                            </label>
-                        </div>
-                    </div>
-                </div>
-            `;
-
-    case "speaker":
-    case "characterPresent":
-      return `
-                <input type="text" placeholder="Character names (comma-separated)"
-                       value="${(settings.values || []).join(", ")}"
-                       data-field="values" data-rule-index="${index}">
-                <select data-field="matchType" data-rule-index="${index}">
-                    <option value="any" ${settings.matchType === "any" ? "selected" : ""}>Any matches</option>
-                    <option value="all" ${settings.matchType === "all" ? "selected" : ""}>All must match</option>
-                </select>
-            `;
-
-    case "messageCount":
-    case "swipeCount":
-      return `
-                <input type="number" placeholder="Count" min="0"
-                       value="${settings.count || 0}"
-                       data-field="count" data-rule-index="${index}">
-                <select data-field="operator" data-rule-index="${index}">
-                    <option value="eq" ${settings.operator === "eq" ? "selected" : ""}>Exactly</option>
-                    <option value="gte" ${settings.operator === "gte" ? "selected" : ""}>At least</option>
-                    <option value="lte" ${settings.operator === "lte" ? "selected" : ""}>At most</option>
-                </select>
-            `;
-
-    case "emotion":
-      const emotionOptions = VALID_EMOTIONS.map(
-        (e) =>
-          `<option value="${e}" ${(settings.values || []).includes(e) ? "selected" : ""}>${e}</option>`,
-      ).join("");
-      const expressionsStatus = getExpressionsExtensionStatus();
-      return `
-                <div class="vectfox-emotion-condition-wrapper">
-                    <div class="vectfox-conditions-notice vectfox-notice-${expressionsStatus.level} vectfox-emotion-notice">
-                        ${expressionsStatus.message}
-                    </div>
-                    <div class="vectfox-emotion-controls">
-                        <select multiple data-field="values" data-rule-index="${index}" class="vectfox-multi-select">
-                            ${emotionOptions}
-                        </select>
-                        <select data-field="detectionMethod" data-rule-index="${index}">
-                            <option value="auto" ${settings.detectionMethod === "auto" ? "selected" : ""}>Auto (recommended)</option>
-                            <option value="expressions" ${settings.detectionMethod === "expressions" ? "selected" : ""}>Expressions only</option>
-                            <option value="patterns" ${settings.detectionMethod === "patterns" ? "selected" : ""}>Patterns only</option>
-                            <option value="both" ${settings.detectionMethod === "both" ? "selected" : ""}>Both must match</option>
-                        </select>
-                    </div>
-                </div>
-            `;
-
-    case "isGroupChat":
-      return `
-                <select data-field="isGroup" data-rule-index="${index}">
-                    <option value="true" ${settings.isGroup === true ? "selected" : ""}>Is group chat</option>
-                    <option value="false" ${settings.isGroup === false ? "selected" : ""}>Is 1-on-1 chat</option>
-                </select>
-            `;
-
-    case "generationType":
-      const genOptions = VALID_GENERATION_TYPES.map(
-        (g) =>
-          `<option value="${g}" ${(settings.values || []).includes(g) ? "selected" : ""}>${g}</option>`,
-      ).join("");
-      return `
-                <select multiple data-field="values" data-rule-index="${index}" class="vectfox-multi-select">
-                    ${genOptions}
-                </select>
-            `;
-
-    case "lorebookActive":
-      // Get available world names for the picker
-      const availableWorlds = world_names || [];
-      const worldOptions = availableWorlds
-        .map((w) => {
-          const safe = StringUtils.escapeHtml(w);
-          return `<option value="${safe}">${safe}</option>`;
-        })
-        .join("");
-      const selectedValues = settings.values || [];
-      return `
-                <div class="vectfox-lorebook-picker-wrapper">
-                    <div class="vectfox-lorebook-picker-row">
-                        <select class="vectfox-lorebook-select" data-rule-index="${index}">
-                            <option value="">-- Select Lorebook --</option>
-                            ${worldOptions}
-                        </select>
-                        <select class="vectfox-lorebook-entry-select" data-rule-index="${index}" disabled>
-                            <option value="">-- Select Entry (optional) --</option>
-                        </select>
-                        <button class="vectfox-btn-sm vectfox-lorebook-add" data-rule-index="${index}" type="button">+ Add</button>
-                    </div>
-                    <div class="vectfox-lorebook-selected" data-rule-index="${index}">
-                        ${selectedValues
-                          .map(
-                            (v) => `
-                            <span class="vectfox-lorebook-tag" data-value="${v}">
-                                ${v} <button class="vectfox-lorebook-remove" data-value="${v}" data-rule-index="${index}">×</button>
-                            </span>
-                        `,
-                          )
-                          .join("")}
-                    </div>
-                    <input type="hidden" data-field="values" data-rule-index="${index}" value="${selectedValues.join(",")}">
-                </div>
-            `;
-
-    case "timeOfDay":
-      return `
-                <input type="time" value="${settings.startTime || "00:00"}"
-                       data-field="startTime" data-rule-index="${index}">
-                <span>to</span>
-                <input type="time" value="${settings.endTime || "23:59"}"
-                       data-field="endTime" data-rule-index="${index}">
-            `;
-
-    case "randomChance":
-      return `
-                <input type="number" placeholder="Probability %" min="0" max="100"
-                       value="${settings.probability || 50}"
-                       data-field="probability" data-rule-index="${index}">
-                <span>%</span>
-            `;
-
-    default:
-      return '<span class="vectfox-unknown-type">Unknown condition type</span>';
-  }
-}
-
-/**
- * Binds events for individual condition rules
- */
-function bindConditionRuleEvents() {
-  // Type change
-  $(".vectfox-condition-type")
-    .off("change")
-    .on("change", function (e) {
-      e.stopPropagation();
-      const idx = $(this).data("rule-index");
-      activationEditorState.conditions.rules[idx].type = $(this).val();
-      activationEditorState.conditions.rules[idx].settings = {};
-      renderConditionRules();
-    });
-
-  // Negate toggle
-  $(".vectfox-condition-negate input")
-    .off("change")
-    .on("change", function (e) {
-      e.stopPropagation();
-      const idx = $(this).data("rule-index");
-      activationEditorState.conditions.rules[idx].negate =
-        $(this).prop("checked");
-    });
-
-  // Remove rule
-  $(".vectfox-condition-remove")
-    .off("click")
-    .on("click", function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      const idx = $(this).data("rule-index");
-      activationEditorState.conditions.rules.splice(idx, 1);
-      renderConditionRules();
-    });
-
-  // Settings fields (inputs, selects, and textareas)
-  $(
-    ".vectfox-condition-settings input, .vectfox-condition-settings select, .vectfox-condition-settings textarea",
-  )
-    .off("change")
-    .on("change", function (e) {
-      e.stopPropagation();
-      const idx = $(this).data("rule-index");
-      const field = $(this).data("field");
-      let value = $(this).val();
-
-      // Handle patterns (textarea, newline-separated)
-      if (field === "patterns" && typeof value === "string") {
-        value = value
-          .split("\n")
-          .map((v) => v.trim())
-          .filter((v) => v);
-      }
-
-      // Handle comma-separated values
-      if (field === "values" && typeof value === "string") {
-        value = value
-          .split(",")
-          .map((v) => v.trim())
-          .filter((v) => v);
-      }
-
-      // Handle multi-select
-      if ($(this).prop("multiple")) {
-        value = $(this).val() || [];
-      }
-
-      // Handle checkboxes
-      if ($(this).attr("type") === "checkbox") {
-        value = $(this).prop("checked");
-      }
-
-      // Handle booleans from select
-      if (field === "isGroup") {
-        value = value === "true";
-      }
-
-      // Handle numbers
-      if (["count", "probability", "scanDepth"].includes(field)) {
-        value = parseInt(value) || 0;
-      }
-
-      if (!activationEditorState.conditions.rules[idx].settings) {
-        activationEditorState.conditions.rules[idx].settings = {};
-      }
-      activationEditorState.conditions.rules[idx].settings[field] = value;
-    });
-
-  // Lorebook picker: world select change - load entries
-  $(".vectfox-lorebook-select")
-    .off("change")
-    .on("change", async function (e) {
-      e.stopPropagation();
-      const idx = $(this).data("rule-index");
-      const worldName = $(this).val();
-      const entrySelect = $(
-        `.vectfox-lorebook-entry-select[data-rule-index="${idx}"]`,
-      );
-
-      if (!worldName) {
-        entrySelect
-          .prop("disabled", true)
-          .html('<option value="">-- Select Entry (optional) --</option>');
-        return;
-      }
-
-      // Load world info entries
-      entrySelect
-        .prop("disabled", true)
-        .html('<option value="">Loading...</option>');
-      try {
-        const worldData = await loadWorldInfo(worldName);
-        if (worldData && worldData.entries) {
-          const entries = Object.values(worldData.entries);
-          const entryOptions = entries
-            .map((entry) => {
-              const displayName =
-                entry.comment || entry.key?.join(", ") || `Entry ${entry.uid}`;
-              return `<option value="${entry.uid}" data-key="${entry.key?.join(",") || ""}">${displayName}</option>`;
-            })
-            .join("");
-          entrySelect.html(
-            `<option value="">-- Entire Lorebook --</option>${entryOptions}`,
-          );
-          entrySelect.prop("disabled", false);
-        }
-      } catch (error) {
-        console.error("VectFox: Failed to load world info", error);
-        entrySelect.html(
-          '<option value="">-- Error loading entries --</option>',
-        );
-      }
-    });
-
-  // Lorebook picker: add button
-  $(".vectfox-lorebook-add")
-    .off("click")
-    .on("click", function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      const idx = $(this).data("rule-index");
-      const worldSelect = $(
-        `.vectfox-lorebook-select[data-rule-index="${idx}"]`,
-      );
-      const entrySelect = $(
-        `.vectfox-lorebook-entry-select[data-rule-index="${idx}"]`,
-      );
-      const selectedContainer = $(
-        `.vectfox-lorebook-selected[data-rule-index="${idx}"]`,
-      );
-      const hiddenInput = $(
-        `input[data-field="values"][data-rule-index="${idx}"]`,
-      );
-
-      const worldName = worldSelect.val();
-      if (!worldName) {
-        toastr.warning("Please select a lorebook first", "VectFox");
-        return;
-      }
-
-      const entryUid = entrySelect.val();
-      let valueToAdd;
-
-      if (entryUid) {
-        // Specific entry: use "worldName:uid" format
-        valueToAdd = `${worldName}:${entryUid}`;
-      } else {
-        // Entire lorebook
-        valueToAdd = worldName;
-      }
-
-      // Get current values
-      const currentValues = hiddenInput.val()
-        ? hiddenInput
-            .val()
-            .split(",")
-            .filter((v) => v)
-        : [];
-      if (currentValues.includes(valueToAdd)) {
-        toastr.info("Already added", "VectFox");
-        return;
-      }
-
-      currentValues.push(valueToAdd);
-      hiddenInput.val(currentValues.join(","));
-
-      // Update the visual tags
-      const displayName = entryUid
-        ? `${worldName}:${entrySelect.find(":selected").text()}`
-        : worldName;
-      selectedContainer.append(`
-            <span class="vectfox-lorebook-tag" data-value="${valueToAdd}">
-                ${displayName} <button class="vectfox-lorebook-remove" data-value="${valueToAdd}" data-rule-index="${idx}">×</button>
-            </span>
-        `);
-
-      // Update state
-      if (!activationEditorState.conditions.rules[idx].settings) {
-        activationEditorState.conditions.rules[idx].settings = {};
-      }
-      activationEditorState.conditions.rules[idx].settings.values =
-        currentValues;
-
-      // Rebind remove buttons
-      bindLorebookRemoveButtons();
-
-      // Reset selects
-      worldSelect.val("");
-      entrySelect
-        .prop("disabled", true)
-        .html('<option value="">-- Select Entry (optional) --</option>');
-    });
-
-  // Bind remove buttons
-  bindLorebookRemoveButtons();
-}
-
-/**
- * Binds lorebook tag remove buttons
- */
-function bindLorebookRemoveButtons() {
-  $(".vectfox-lorebook-remove")
-    .off("click")
-    .on("click", function (e) {
-      e.preventDefault();
-      e.stopPropagation();
-      const idx = $(this).data("rule-index");
-      const valueToRemove = $(this).data("value");
-      const hiddenInput = $(
-        `input[data-field="values"][data-rule-index="${idx}"]`,
-      );
-
-      // Remove from values
-      const currentValues = hiddenInput.val()
-        ? hiddenInput
-            .val()
-            .split(",")
-            .filter((v) => v && v !== valueToRemove)
-        : [];
-      hiddenInput.val(currentValues.join(","));
-
-      // Update state
-      if (activationEditorState.conditions.rules[idx]?.settings) {
-        activationEditorState.conditions.rules[idx].settings.values =
-          currentValues;
-      }
-
-      // Remove the tag
-      $(this).closest(".vectfox-lorebook-tag").remove();
-    });
-}
-
-/**
- * Adds a new condition rule
- */
-function addConditionRule() {
-  if (!activationEditorState.conditions.rules) {
-    activationEditorState.conditions.rules = [];
-  }
-
-  activationEditorState.conditions.rules.push({
-    type: "pattern",
-    negate: false,
-    settings: {},
-  });
-
-  renderConditionRules();
-}
-
-// ============================================================================
-// SEARCH TAB FUNCTIONS
-// ============================================================================
-
-/**
- * Populates the Search Scope dropdown with per-collection options in addition
- * to the built-in category scopes.
- */
-function populateSearchScopeDropdown() {
-  const $select = $("#vectfox_search_scope");
-  if (!$select.length) return;
-  const prev = $select.val() || browserState.searchScope || "enabled";
-
-  $select.find('optgroup[data-dynamic="collections"]').remove();
-  if (browserState.collections.length > 0) {
-    const opts = browserState.collections
-      .map((c) => {
-        const key = c.registryKey || c.id;
-        const label = `${c.name || c.id} (${c.chunkCount ?? 0})`;
-        return `<option value="collection:${StringUtils.escapeHtml(key)}">${StringUtils.escapeHtml(label)}</option>`;
-      })
-      .join("");
-    $select.append(`<optgroup data-dynamic="collections" label="Specific Collection">${opts}</optgroup>`);
-  }
-
-  const escapedPrev = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(prev) : prev.replace(/"/g, '\\"');
-  if ($select.find(`option[value="${escapedPrev}"]`).length) {
-    $select.val(prev);
-  } else {
-    $select.val("enabled");
-    browserState.searchScope = "enabled";
-  }
-}
-
-/**
- * Returns the list of collection objects matching the active Search Scope,
- * properly respecting _PERSONA_SCOPED_PREFIXES and Show All Personas / superadmin.
- */
-function _getCollectionsForSearchScope() {
-  const scope = $("#vectfox_search_scope").val() || browserState.searchScope || "enabled";
-  let list = [...browserState.collections];
-
-  // Defense-in-depth persona filter ONLY for persona-scoped prefixes, and only
-  // when neither "Show all personas" nor superadmin bypass is active.
-  const bypassPersona =
-    browserState.filters.showAllPersonas === true ||
-    browserState.settings?.superadmin === true;
-  if (!bypassPersona) {
-    const ownHandle = _sanitizeHandleForFilter(getContext()?.name1);
-    list = list.filter((c) => {
-      const isPersonaScoped = _PERSONA_SCOPED_PREFIXES.some((prefix) =>
-        String(c.id || "").startsWith(prefix),
-      );
-      if (!isPersonaScoped) return true;
-      const handle = _extractHandleFromCollectionId(c.id);
-      if (handle === null) return true;
-      return handle === ownHandle;
-    });
-  }
-
-  if (scope.startsWith("collection:")) {
-    const targetKey = scope.slice("collection:".length);
-    return list.filter((c) => (c.registryKey || c.id) === targetKey || c.id === targetKey);
-  }
-
-  if (scope === "enabled") {
-    return list.filter((c) => c.enabled);
-  }
-  if (scope === "active_chat") {
-    const listing = getCollectionListing(browserState.settings || {});
-    const activeKeys = new Set(
-      listing.filter((e) => e.isActive).map((e) => e.registryKey || e.collectionId),
-    );
-    return list.filter(
-      (c) => activeKeys.has(c.registryKey || c.id) || activeKeys.has(c.id),
-    );
-  }
-  if (scope === "wikis_docs") {
-    const types = new Set(["wiki", "url", "document", "doc", "file", "paste", "youtube", "select", "current"]);
-    return list.filter((c) => types.has(c.type));
-  }
-  if (scope === "lorebooks") {
-    return list.filter((c) => c.type === "lorebook");
-  }
-  if (scope === "chats") {
-    const types = new Set(["chat", "event", "archive_event"]);
-    return list.filter((c) => types.has(c.type));
-  }
-
-  return list; // 'all'
-}
-
-/**
- * Fetches & caches all chunks for a collection for instant Exact Text search.
- */
-async function _fetchCollectionChunksCached(collection) {
-  const key = collection.registryKey || collection.id;
-  if (browserState.exactSearchCache.has(key)) {
-    return browserState.exactSearchCache.get(key);
-  }
-  const response = await fetch("/api/plugins/similharity/chunks/list", {
-    method: "POST",
-    headers: getRequestHeaders(),
-    body: JSON.stringify({
-      backend: collection.backend || "vectra",
-      collectionId: collection.id,
-      source: collection.source || "transformers",
-      model: collection.model || "",
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(`HTTP ${response.status} listing ${collection.id}`);
-  }
-  const data = await response.json();
-  const items = data.items || data.chunks || data.results || [];
-  browserState.exactSearchCache.set(key, items);
-  return items;
-}
-
-/**
- * Updates UI controls for Exact Text vs Semantic search mode.
- */
-function _syncSearchModeUI() {
-  const mode = browserState.searchMode || "exact";
-  $(".vectfox-search-mode-btn").removeClass("active");
-  $(`.vectfox-search-mode-btn[data-mode="${mode}"]`).addClass("active");
-  $("#vectfox_search_threshold_wrap").toggle(mode === "semantic");
-  $("#vectfox_semantic_search").attr(
-    "placeholder",
-    mode === "exact"
-      ? "Search text, title, character, location, keyword, or hash (instant & free)..."
-      : "Describe a scene, concept, or question for AI semantic search...",
-  );
-}
-
-/**
- * Binds search tab events
- */
-function bindSearchEvents() {
-  populateSearchScopeDropdown();
-  _syncSearchModeUI();
-
-  if (searchEventsBound) return;
-  searchEventsBound = true;
-
-  // Search button click
-  $("#vectfox_search_btn").off("click").on("click", performSearch);
-
-  // Enter key in search input
-  $("#vectfox_semantic_search")
-    .off("keydown")
-    .on("keydown", function (e) {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        performSearch();
-      }
-    });
-
-  // Search mode toggle (Exact Text vs Semantic)
-  $(".vectfox-search-mode-btn")
-    .off("click")
-    .on("click", function () {
-      const mode = String($(this).data("mode") || "exact");
-      browserState.searchMode = mode;
-      _syncSearchModeUI();
-    });
-
-  // Scope filter change
-  $("#vectfox_search_scope")
-    .off("change")
-    .on("change", function () {
-      browserState.searchScope = String($(this).val() || "enabled");
-    });
-
-  // Keyword filter events (live re-filtering without re-querying!)
-  $("#vectfox_scan_keywords").off("click").on("click", scanKeywords);
-  $("#vectfox_clear_keyword_filter").off("click").on("click", clearKeywordFilter);
-  $("#vectfox_keyword_filter").off("input").on("input", updateKeywordFilterFromInput);
-}
-
-/**
- * Scans collections in the active search scope for keywords
- */
-async function scanKeywords() {
-  const $btn = $("#vectfox_scan_keywords");
-  const $tags = $("#vectfox_keyword_tags");
-
-  $btn.prop("disabled", true).html('<i class="fa-solid fa-spinner fa-spin"></i> Scanning...');
-  $tags.html('<span class="vectfox-keyword-hint">Scanning collections...</span>');
-
-  try {
-    const collectionsToScan = _getCollectionsForSearchScope();
-    const keywordCounts = new Map();
-
-    await Promise.all(
-      collectionsToScan.map(async (collection) => {
-        try {
-          const items = await _fetchCollectionChunksCached(collection);
-          for (const item of items) {
-            const keywords = item.metadata?.keywords || item.keywords || [];
-            for (const kw of keywords) {
-              const text = (typeof kw === "object" ? kw.text : kw)?.toLowerCase();
-              if (text) {
-                keywordCounts.set(text, (keywordCounts.get(text) || 0) + 1);
-              }
-            }
-          }
-        } catch (err) {
-          console.warn(`VectFox: Failed to scan keywords from ${collection.id}:`, err);
-        }
-      }),
-    );
-
-    // Sort by count and store
-    browserState.availableKeywords = Array.from(keywordCounts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([text, count]) => ({ text, count }));
-
-    renderKeywordTags();
-
-    if (browserState.availableKeywords.length === 0) {
-      $tags.html('<span class="vectfox-keyword-hint">No keywords found in scanned collections</span>');
-    } else {
-      toastr.success(`Found ${browserState.availableKeywords.length} unique keywords`, "VectFox");
-    }
-  } catch (error) {
-    console.error("VectFox: Keyword scan failed", error);
-    $tags.html('<span class="vectfox-keyword-hint vectfox-error">Scan failed</span>');
-    toastr.error("Failed to scan keywords", "VectFox");
-  } finally {
-    $btn.prop("disabled", false).html('<i class="fa-solid fa-sync"></i> Scan');
-  }
-}
-
-/**
- * Re-applies live keyword filter to existing search results without re-querying.
- */
-function _reapplyLiveKeywordFilter() {
-  if (!browserState.searchResults) return;
-  const filteredResults = filterResultsByKeywords(browserState.searchResults);
-  renderSearchResults(filteredResults, browserState.lastSearchQuery || "", browserState.searchResults);
-}
-
-/**
- * Renders clickable keyword tags
- */
-function renderKeywordTags() {
-  const $tags = $("#vectfox_keyword_tags");
-  const keywords = browserState.availableKeywords;
-
-  if (keywords.length === 0) {
-    $tags.html('<span class="vectfox-keyword-hint">No keywords available</span>');
-    return;
-  }
-
-  // Show top 30 keywords with counts
-  const displayKeywords = keywords.slice(0, 30);
-  const currentFilter = browserState.keywordFilter.toLowerCase().split(",").map((k) => k.trim()).filter(Boolean);
-
-  let html = displayKeywords
-    .map((kw) => {
-      const isActive = currentFilter.includes(kw.text);
-      return `<span class="vectfox-keyword-tag ${isActive ? "active" : ""}"
-                  data-keyword="${StringUtils.escapeHtml(kw.text)}"
-                  title="${kw.count} occurrence(s)">
-              ${StringUtils.escapeHtml(kw.text)} <small>(${kw.count})</small>
-            </span>`;
-    })
-    .join("");
-
-  if (keywords.length > 30) {
-    html += `<span class="vectfox-keyword-more">+${keywords.length - 30} more</span>`;
-  }
-
-  $tags.html(html);
-
-  // Bind click events on tags
-  $tags.find(".vectfox-keyword-tag").off("click").on("click", function () {
-    const keyword = $(this).data("keyword");
-    toggleKeywordFilter(keyword);
-  });
-}
-
-/**
- * Toggles a keyword in the filter and live-filters existing results
- */
-function toggleKeywordFilter(keyword) {
-  const currentFilter = browserState.keywordFilter
-    .toLowerCase()
-    .split(",")
-    .map((k) => k.trim())
-    .filter(Boolean);
-  const idx = currentFilter.indexOf(String(keyword).toLowerCase());
-
-  if (idx >= 0) {
-    currentFilter.splice(idx, 1);
-  } else {
-    currentFilter.push(String(keyword).toLowerCase());
-  }
-
-  browserState.keywordFilter = currentFilter.join(", ");
-  $("#vectfox_keyword_filter").val(browserState.keywordFilter);
-  renderKeywordTags();
-  _reapplyLiveKeywordFilter();
-}
-
-/**
- * Clears the keyword filter and re-renders existing results
- */
-function clearKeywordFilter() {
-  browserState.keywordFilter = "";
-  $("#vectfox_keyword_filter").val("");
-  renderKeywordTags();
-  _reapplyLiveKeywordFilter();
-}
-
-/**
- * Updates keyword filter from input field and live-filters existing results
- */
-function updateKeywordFilterFromInput() {
-  browserState.keywordFilter = $("#vectfox_keyword_filter").val();
-  renderKeywordTags();
-  _reapplyLiveKeywordFilter();
-}
-
-/**
- * Filters search results by keywords (matches metadata.keywords, aliases, characters, or entry names)
- */
-function filterResultsByKeywords(results) {
-  const filterKeywords = browserState.keywordFilter
-    .toLowerCase()
-    .split(",")
-    .map((k) => k.trim())
-    .filter(Boolean);
-
-  if (filterKeywords.length === 0) {
-    return results;
-  }
-
-  const filtered = {};
-
-  for (const [collectionKey, collectionResults] of Object.entries(results)) {
-    if (!collectionResults?.hashes?.length) continue;
-
-    const filteredHashes = [];
-    const filteredMetadata = [];
-
-    for (let i = 0; i < collectionResults.hashes.length; i++) {
-      const metadata = collectionResults.metadata?.[i] || {};
-      const bag = [
-        ...(metadata.keywords || []).map((kw) => (typeof kw === "object" ? kw.text : kw)),
-        ...(metadata.aliases || []),
-        ...(metadata.characters || []),
-        ...(metadata.locations || []),
-        ...(metadata.concepts || []),
-        metadata.name || "",
-        metadata.entryName || "",
-      ]
-        .map((s) => String(s || "").toLowerCase())
-        .filter(Boolean);
-
-      const hasMatch = filterKeywords.some((fk) => bag.some((item) => item.includes(fk)));
-      if (hasMatch) {
-        filteredHashes.push(collectionResults.hashes[i]);
-        filteredMetadata.push(metadata);
-      }
-    }
-
-    if (filteredHashes.length > 0) {
-      filtered[collectionKey] = {
-        hashes: filteredHashes,
-        metadata: filteredMetadata,
-        collection: collectionResults.collection,
-        mode: collectionResults.mode,
-      };
-    }
-  }
-
-  return filtered;
-}
-
-/**
- * Builds searchable haystack string for Exact Text mode on a chunk item.
- */
-function _buildExactHaystack(item) {
-  const m = item?.metadata || {};
-  const parts = [
-    item?.text || m.text || "",
-    m.name || "",
-    m.entryName || "",
-    m.pageTitle || "",
-    m.event_type || "",
-    m.DateTime || "",
-    String(item?.hash ?? ""),
-    m.source_window_end != null ? String(m.source_window_end) : "",
-    ...(m.keywords || []).map((k) => (typeof k === "object" ? k.text : k)),
-    ...(m.aliases || []),
-    ...(m.characters || []),
-    ...(m.locations || []),
-    ...(m.concepts || []),
-    ...(m.open_threads || []),
-  ];
-  return parts.join(" ").toLowerCase();
-}
-
-/**
- * Performs unified search across selected collections in Exact Text (instant/free)
- * or Semantic (parallel embed-once AI similarity) mode.
- */
-async function performSearch() {
-  const mode = browserState.searchMode || "exact";
-  const query = ($("#vectfox_semantic_search").val() || "").trim();
-  const hasKeywordFilter = (browserState.keywordFilter || "").trim().length > 0;
-
-  if (!query && !(mode === "exact" && hasKeywordFilter)) {
-    toastr.warning(
-      mode === "exact"
-        ? "Enter search text or a keyword filter"
-        : "Please enter a semantic search query",
-      "VectFox",
-    );
-    return;
-  }
-
-  const topK = Math.max(1, Math.min(100, parseInt($("#vectfox_search_topk").val(), 10) || 10));
-  const thresholdInput = parseFloat($("#vectfox_search_threshold").val());
-  const threshold = Number.isFinite(thresholdInput) ? Math.max(0, Math.min(1, thresholdInput)) : 0;
-
-  const targetCollections = _getCollectionsForSearchScope();
-  if (targetCollections.length === 0) {
-    $("#vectfox_search_results").html(`
-            <div class="vectfox-search-empty">
-                ${icons.search(48)}
-                <p>No collections match the selected scope</p>
-            </div>
-        `);
-    return;
-  }
-
-  browserState.isSearching = true;
-  browserState.lastSearchQuery = query;
-  $("#vectfox_search_btn")
-    .prop("disabled", true)
-    .html(`${icons.search(16)} Searching...`);
-  $("#vectfox_search_results").html(`
-        <div class="vectfox-search-loading">
-            <i class="fa-solid fa-spinner fa-spin"></i>
-            ${mode === "exact" ? "Scanning" : "Semantically searching"} ${targetCollections.length} collection(s)...
-        </div>
-    `);
-
-  try {
-    const results = {};
-
-    if (mode === "exact") {
-      const terms = query
-        .toLowerCase()
-        .split(/\s+/)
-        .map((t) => t.trim())
-        .filter(Boolean);
-
-      await Promise.all(
-        targetCollections.map(async (collection) => {
-          try {
-            const items = await _fetchCollectionChunksCached(collection);
-            const matchedHashes = [];
-            const matchedMeta = [];
-            for (const item of items) {
-              if (terms.length > 0) {
-                const hay = _buildExactHaystack(item);
-                if (!terms.every((t) => hay.includes(t))) continue;
-              }
-              matchedHashes.push(item.hash);
-              matchedMeta.push({
-                ...(item.metadata || {}),
-                text: item.text || item.metadata?.text || "",
-                exactMatch: true,
-              });
-              if (matchedHashes.length >= topK) break;
-            }
-            if (matchedHashes.length > 0) {
-              const key = collection.registryKey || collection.id;
-              results[key] = {
-                hashes: matchedHashes,
-                metadata: matchedMeta,
-                collection,
-                mode: "exact",
-              };
-            }
-          } catch (err) {
-            log.warn(`VectFox: Exact search failed on ${collection.id}:`, err?.message || err);
-          }
-        }),
-      );
-    } else {
-      // Semantic mode: embed the query ONCE, then fan out across all scoped collections in parallel
-      const sharedQueryVector = await embedQueryOnce(query, browserState.settings);
-
-      await Promise.all(
-        targetCollections.map(async (collection) => {
-          try {
-            const key = collection.registryKey || collection.id;
-            const queryOpts = {
-              ...(sharedQueryVector ? { queryVector: sharedQueryVector } : {}),
-              ...(threshold > 0 ? { minSimilarity: threshold } : {}),
-            };
-            const res = await queryCollection(key, query, topK, browserState.settings, queryOpts);
-            const items = res?.items || [];
-            const hashes = [];
-            const metas = [];
-            for (const item of items) {
-              const score = Number(item.score ?? 0);
-              const cosineApplied = item.cosineFloorApplied === true || item.metadata?.cosineFloorApplied === true;
-              const isNativeRrf = Boolean(item.nativeHybrid || item.metadata?.nativeHybrid || item.hybridSearch);
-              if (threshold > 0 && !cosineApplied) {
-                const comparable = typeof item.vectorScore === "number" ? item.vectorScore : score;
-                if (!(isNativeRrf && comparable <= 0.05 && threshold > 0.1) && comparable < threshold) {
-                  continue;
-                }
-              }
-              hashes.push(item.hash);
-              metas.push({
-                ...(item.metadata || {}),
-                text: item.text || item.metadata?.text || "",
-                score: item.score,
-                vectorScore: item.vectorScore,
-                textScore: item.textScore,
-                hybridSearch: item.hybridSearch || item.metadata?.hybridSearch,
-                nativeHybrid: item.nativeHybrid || item.metadata?.nativeHybrid,
-                cosineFloorApplied: cosineApplied,
-              });
-            }
-            if (hashes.length > 0) {
-              results[key] = {
-                hashes,
-                metadata: metas,
-                collection,
-                mode: "semantic",
-              };
-            }
-          } catch (err) {
-            log.warn(`VectFox: Semantic search failed on ${collection.id}:`, err?.message || err);
-          }
-        }),
-      );
-    }
-
-    browserState.searchResults = results;
-    const filteredResults = filterResultsByKeywords(results);
-    renderSearchResults(filteredResults, query, results);
-  } catch (error) {
-    console.error("VectFox: Search failed", error);
-    $("#vectfox_search_results").html(`
-            <div class="vectfox-search-error">
-                ${icons.x(24)} Search failed: ${StringUtils.escapeHtml(error.message || String(error))}
-            </div>
-        `);
-  } finally {
-    browserState.isSearching = false;
-    $("#vectfox_search_btn")
-      .prop("disabled", false)
-      .html(`${icons.search(16)} Search`);
-  }
-}
-
-/**
- * Formats a clean score pill for Exact Text, Dense Cosine, or Qdrant RRF results.
- */
-function _formatSearchScoreBadge(metadata, rankIndex, mode) {
-  if (mode === "exact" || metadata.exactMatch) {
-    return `<div class="vectfox-search-result-score" title="Exact text match">Match</div>`;
-  }
-  const rawScore = typeof metadata.score === "number" ? metadata.score : null;
-  const vecScore = typeof metadata.vectorScore === "number" ? metadata.vectorScore : null;
-  const txtScore = typeof metadata.textScore === "number" ? metadata.textScore : null;
-
-  if (vecScore !== null && txtScore !== null) {
-    return `
-      <div class="vectfox-search-result-score-hybrid">
-        <div class="vectfox-score-main">${(rawScore !== null ? rawScore * 100 : vecScore * 100).toFixed(1)}%</div>
-        <div class="vectfox-score-breakdown">
-          <span class="vectfox-score-vector" title="Semantic similarity">Vec ${(vecScore * 100).toFixed(0)}%</span>
-          <span class="vectfox-score-text" title="Keyword match">Txt ${(txtScore * 100).toFixed(0)}%</span>
-        </div>
-      </div>`;
-  }
-  if (metadata.nativeHybrid || (rawScore !== null && rawScore > 0 && rawScore < 0.08)) {
-    const rrfStr = rawScore !== null ? rawScore.toFixed(3) : "?";
-    return `<div class="vectfox-search-result-score" title="Qdrant Hybrid RRF rank score">#${rankIndex + 1}<br><small>RRF ${rrfStr}</small></div>`;
-  }
-  if (rawScore !== null) {
-    return `<div class="vectfox-search-result-score" title="Cosine similarity">${(rawScore * 100).toFixed(1)}%</div>`;
-  }
-  return `<div class="vectfox-search-result-score">#${rankIndex + 1}</div>`;
-}
-
-/**
- * Renders search results with entry titles, clean bodies, expandable full text,
- * Jump to Entry (Edit), and inline Delete — all click handlers scoped to #vectfox_search_results.
- */
-function renderSearchResults(results, query, originalResults = null) {
-  const collectionKeys = Object.keys(results);
-  const totalResults = collectionKeys.reduce(
-    (sum, key) => sum + (results[key]?.hashes?.length || 0),
-    0,
-  );
-
-  const wasFiltered = originalResults && browserState.keywordFilter.trim();
-  const originalTotal = originalResults
-    ? Object.keys(originalResults).reduce((sum, key) => sum + (originalResults[key]?.hashes?.length || 0), 0)
-    : totalResults;
-
-  if (totalResults === 0) {
-    const filterMsg = wasFiltered
-      ? `<p>No results match keyword filter: "${StringUtils.escapeHtml(browserState.keywordFilter)}"</p><small>${originalTotal} result(s) found before filtering</small>`
-      : `<p>No results found${query ? ` for "${StringUtils.escapeHtml(query)}"` : ""}</p><small>Try another term, broaden Scope, or switch between Exact Text and Semantic (AI).</small>`;
-
-    $("#vectfox_search_results").html(`
-            <div class="vectfox-search-empty">
-                ${icons.search(48)}
-                ${filterMsg}
-            </div>
-        `);
-    return;
-  }
-
-  const modeLabel = browserState.searchMode === "exact" ? "Exact Text" : "Semantic AI";
-  let summaryHtml = `<div class="vectfox-search-summary">Found <strong>${totalResults}</strong> result(s) in ${collectionKeys.length} collection(s) <span class="vectfox-badge vectfox-badge-muted">${modeLabel}</span>`;
-  if (wasFiltered) {
-    summaryHtml += ` <span class="vectfox-filter-badge" title="Keyword filter active">🏷️ filtered from ${originalTotal}</span>`;
-  }
-  summaryHtml += `</div>`;
-
-  let html = summaryHtml;
-
-  for (const collectionKey of collectionKeys) {
-    const collectionResults = results[collectionKey];
-    if (!collectionResults?.hashes?.length) continue;
-
-    const collection =
-      collectionResults.collection ||
-      findCollectionByKey(collectionKey) ||
-      browserState.collections.find((c) => c.id === collectionKey);
-    const collectionName = collection?.name || collectionKey;
-    const uniqueKey = collection?.registryKey || collection?.id || collectionKey;
-
-    html += `
-            <div class="vectfox-search-collection">
-                <div class="vectfox-search-collection-header">
-                    ${icons.folder(16)} ${StringUtils.escapeHtml(collectionName)}
-                    <span class="vectfox-search-count">${collectionResults.hashes.length} result(s)</span>
-                </div>
-                <div class="vectfox-search-collection-results">
-        `;
-
-    for (let i = 0; i < collectionResults.hashes.length; i++) {
-      const hash = collectionResults.hashes[i];
-      const metadata = collectionResults.metadata?.[i] || {};
-      const rawText = metadata.text || `[Hash: ${hash}]`;
-      const cleanBody = stripKeywordTail(rawText);
-      const needsExpand = cleanBody.length > 260;
-      const preview = needsExpand ? cleanBody.substring(0, 260) + "…" : cleanBody;
-
-      const title =
-        metadata.name ||
-        metadata.entryName ||
-        metadata.pageTitle ||
-        (metadata.eventbase
-          ? `[${metadata.event_type || "EVENT"}]${metadata.DateTime ? ` ${metadata.DateTime}` : ""}${metadata.source_window_end != null ? ` (Msg ${metadata.source_window_end})` : ""}`
-          : "");
-
-      const scoreDisplay = _formatSearchScoreBadge(metadata, i, collectionResults.mode);
-
-      const chunkKeywords = metadata.keywords || [];
-      let keywordsHtml = "";
-      if (chunkKeywords.length > 0) {
-        const keywordTags = chunkKeywords
-          .slice(0, 6)
-          .map((kw) => {
-            const text = typeof kw === "object" ? kw.text : kw;
-            return `<span class="vectfox-result-keyword">${StringUtils.escapeHtml(text)}</span>`;
-          })
-          .join("");
-        const moreCount =
-          chunkKeywords.length > 6
-            ? `<span class="vectfox-result-keyword-more">+${chunkKeywords.length - 6}</span>`
-            : "";
-        keywordsHtml = `<div class="vectfox-result-keywords">${keywordTags}${moreCount}</div>`;
-      }
-
-      const safeKey = StringUtils.escapeHtml(uniqueKey);
-      const safeHash = StringUtils.escapeHtml(String(hash));
-
-      html += `
-                <div class="vectfox-search-result" data-collection-key="${safeKey}" data-hash="${safeHash}">
-                    ${scoreDisplay}
-                    <div class="vectfox-search-result-content" style="flex: 1; min-width: 0;">
-                        ${title ? `<div class="vectfox-search-result-title" style="font-weight: 600; margin-bottom: 4px;">${StringUtils.escapeHtml(title)}</div>` : ""}
-                        <div class="vectfox-search-result-text vectfox-search-preview">${StringUtils.escapeHtml(preview)}</div>
-                        ${needsExpand ? `<div class="vectfox-search-result-text vectfox-search-full" style="display:none; white-space: pre-wrap;">${StringUtils.escapeHtml(cleanBody)}</div>` : ""}
-                        ${keywordsHtml}
-                        <div class="vectfox-search-result-actions" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:8px;">
-                            ${needsExpand ? `<button type="button" class="vectfox-btn-sm vectfox-search-toggle-expand">Show full</button>` : ""}
-                            <button type="button" class="vectfox-btn-sm vectfox-search-jump-entry"
-                                    data-collection-key="${safeKey}"
-                                    data-hash="${safeHash}"
-                                    title="Open Chunk Visualizer directly on this entry to inspect or edit it">
-                                ${icons.eye(14)} Jump to Entry (Edit)
-                            </button>
-                            <button type="button" class="vectfox-btn-sm vectfox-btn-danger vectfox-search-delete-entry"
-                                    data-collection-key="${safeKey}"
-                                    data-hash="${safeHash}"
-                                    title="Delete this stored entry">
-                                ${icons.trash(14)} Delete
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            `;
-    }
-
-    html += `</div></div>`;
-  }
-
-  const $results = $("#vectfox_search_results");
-  $results.html(html);
-
-  // Scope ALL result handlers inside #vectfox_search_results so Collections tab handlers are never touched
-  $results.off("click.searchResults");
-
-  $results.on("click.searchResults", ".vectfox-search-toggle-expand", function (e) {
-    e.stopPropagation();
-    const $card = $(this).closest(".vectfox-search-result");
-    const $full = $card.find(".vectfox-search-full");
-    const $prev = $card.find(".vectfox-search-preview");
-    const expanded = $full.is(":visible");
-    $full.toggle(!expanded);
-    $prev.toggle(expanded);
-    $(this).text(expanded ? "Show full" : "Collapse");
-  });
-
-  $results.on("click.searchResults", ".vectfox-search-jump-entry", async function (e) {
-    e.stopPropagation();
-    const collectionKey = $(this).attr("data-collection-key");
-    const targetHash = $(this).attr("data-hash");
-    const collection = findCollectionByKey(collectionKey);
-    if (!collection) {
-      toastr.warning("Collection not found", "VectFox");
-      return;
-    }
-    await openChunkVisualizer(collection, { targetHash });
-  });
-
-  $results.on("click.searchResults", ".vectfox-search-delete-entry", async function (e) {
-    e.stopPropagation();
-    const collectionKey = $(this).attr("data-collection-key");
-    const targetHash = $(this).attr("data-hash");
-    const collection = findCollectionByKey(collectionKey);
-    if (!collection) return;
-
-    const ok = await confirmDialog(
-      `Delete this entry from "${collection.name || collection.id}"?\n\nHash: ${targetHash}\n\nThis cannot be undone.`,
-    );
-    if (!ok) return;
-
-    try {
-      const colSettings = {
-        ...browserState.settings,
-        vector_backend: collection.backend || browserState.settings?.vector_backend,
-      };
-      await deleteVectorItems(collection.id, [targetHash], colSettings);
-
-      browserState.exactSearchCache.delete(collection.registryKey || collection.id);
-      if (browserState.searchResults?.[collectionKey]) {
-        const entry = browserState.searchResults[collectionKey];
-        const idx = entry.hashes.findIndex((h) => String(h) === String(targetHash));
-        if (idx !== -1) {
-          entry.hashes.splice(idx, 1);
-          entry.metadata?.splice(idx, 1);
-        }
-        if (entry.hashes.length === 0) {
-          delete browserState.searchResults[collectionKey];
-        }
-      }
-      toastr.success("Entry deleted", "VectFox");
-      _reapplyLiveKeywordFilter();
-    } catch (err) {
-      console.error("VectFox: Failed to delete search entry:", err);
-      toastr.error(`Delete failed: ${err.message || err}`, "VectFox");
-    }
-  });
-}
-
-// ============================================================================
-// BULK OPERATIONS TAB FUNCTIONS
-// ============================================================================
-
-/**
- * Renders bulk operations list
- */
-function renderBulkList() {
-  const filter = browserState.bulkFilter;
-  let collections = [...browserState.collections];
-
-  // Apply filter
-  if (filter === "enabled") {
-    collections = collections.filter((c) => c.enabled);
-  } else if (filter === "disabled") {
-    collections = collections.filter((c) => !c.enabled);
-  }
-
-  if (collections.length === 0) {
-    $("#vectfox_bulk_list").html(`
-            <div class="vectfox-bulk-empty">
-                ${icons.folder(48)}
-                <p>No collections match the current filter</p>
-            </div>
-        `);
-    return;
-  }
-
-  let html = "";
-  for (const collection of collections) {
-    const uniqueKey = collection.registryKey || collection.id;
-    const isSelected = browserState.bulkSelected.has(uniqueKey);
-    const safeKey = StringUtils.escapeHtml(uniqueKey);
-
-    html += `
-            <div class="vectfox-bulk-item ${isSelected ? "selected" : ""}" data-key="${safeKey}">
-                <label class="vectfox-bulk-checkbox">
-                    <input type="checkbox" ${isSelected ? "checked" : ""} data-key="${safeKey}">
-                </label>
-                <div class="vectfox-bulk-item-info">
-                    <span class="vectfox-bulk-item-name">${StringUtils.escapeHtml(collection.name || collection.id)}</span>
-                    <span class="vectfox-bulk-item-meta">
-                        ${collection.chunkCount || 0} chunks •
-                        ${collection.enabled ? `${icons.toggleRight(12)} Enabled` : `${icons.toggleLeft(12)} Disabled`}
-                    </span>
-                </div>
-            </div>
-        `;
-  }
-
-  $("#vectfox_bulk_list").html(html);
-  updateBulkCount();
-}
-
-/**
- * Binds bulk operations events
- */
-function bindBulkEvents() {
-  if (bulkEventsBound) return;
-  bulkEventsBound = true;
-
-  // Filter change
-  $("#vectfox_bulk_filter")
-    .off("change")
-    .on("change", function () {
-      browserState.bulkFilter = $(this).val();
-      browserState.bulkSelected.clear();
-      renderBulkList();
-    });
-
-  // Select all checkbox
-  $("#vectfox_bulk_select_all")
-    .off("change")
-    .on("change", function () {
-      const isChecked = $(this).is(":checked");
-      const filter = browserState.bulkFilter;
-      let collections = [...browserState.collections];
-
-      if (filter === "enabled") {
-        collections = collections.filter((c) => c.enabled);
-      } else if (filter === "disabled") {
-        collections = collections.filter((c) => !c.enabled);
-      }
-
-      browserState.bulkSelected.clear();
-      if (isChecked) {
-        collections.forEach((c) =>
-          browserState.bulkSelected.add(c.registryKey || c.id),
-        );
-      }
-
-      renderBulkList();
-    });
-
-  // Individual checkbox clicks (delegated)
-  $("#vectfox_bulk_list")
-    .off("change", 'input[type="checkbox"]')
-    .on("change", 'input[type="checkbox"]', function () {
-      const key = $(this).data("key");
-      if ($(this).is(":checked")) {
-        browserState.bulkSelected.add(key);
-      } else {
-        browserState.bulkSelected.delete(key);
-      }
-      updateBulkCount();
-      $(this)
-        .closest(".vectfox-bulk-item")
-        .toggleClass("selected", $(this).is(":checked"));
-    });
-
-  // Bulk enable
-  $("#vectfox_bulk_enable")
-    .off("click")
-    .on("click", async function () {
-      if (browserState.bulkSelected.size === 0) return;
-
-      for (const key of browserState.bulkSelected) {
-        setCollectionEnabled(key, true);
-        const collection = browserState.collections.find(
-          (c) => (c.registryKey || c.id) === key,
-        );
-        if (collection) collection.enabled = true;
-      }
-
-      toastr.success(
-        `Enabled ${browserState.bulkSelected.size} collection(s)`,
-        "VectFox",
-      );
-      renderBulkList();
-      renderCollections();
-    });
-
-  // Bulk disable
-  $("#vectfox_bulk_disable")
-    .off("click")
-    .on("click", async function () {
-      if (browserState.bulkSelected.size === 0) return;
-
-      for (const key of browserState.bulkSelected) {
-        setCollectionEnabled(key, false);
-        const collection = browserState.collections.find(
-          (c) => (c.registryKey || c.id) === key,
-        );
-        if (collection) collection.enabled = false;
-      }
-
-      toastr.success(
-        `Disabled ${browserState.bulkSelected.size} collection(s)`,
-        "VectFox",
-      );
-      renderBulkList();
-      renderCollections();
-    });
-
-  // Bulk export
-  $("#vectfox_bulk_export")
-    .off("click")
-    .on("click", async function () {
-      if (browserState.bulkSelected.size === 0) return;
-
-      const confirmed = await confirmDialog(
-        `Export ${browserState.bulkSelected.size} collection(s)?\n\nEach collection will be downloaded as a separate file.`,
-      );
-      if (!confirmed) return;
-
-      toastr.info(
-        `Exporting ${browserState.bulkSelected.size} collection(s)...`,
-        "VectFox",
-      );
-
-      let successCount = 0;
-      for (const key of browserState.bulkSelected) {
-        const collection = browserState.collections.find(
-          (c) => (c.registryKey || c.id) === key,
-        );
-        if (!collection) continue;
-
-        try {
-          const exportData = await exportCollection(
-            collection.id,
-            browserState.settings,
-            {
-              backend: collection.backend,
-              source: collection.source || "transformers",
-              model: collection.model || "",
-            },
-          );
-
-          downloadExport(exportData, collection.name || collection.id);
-          successCount++;
-        } catch (error) {
-          console.error(`VectFox: Failed to export ${collection.id}`, error);
-        }
-      }
-
-      toastr.success(`Exported ${successCount} collection(s)`, "VectFox");
-    });
-
-  // Bulk delete - uses unified deleteCollection()
-  $("#vectfox_bulk_delete")
-    .off("click")
-    .on("click", async function () {
-      if (browserState.bulkSelected.size === 0) return;
-
-      const foreignCount = [...browserState.bulkSelected].filter(
-        (key) => _foreignOwnershipWarning(key) !== "",
-      ).length;
-      const foreignLine = foreignCount > 0
-        ? `⚠ ${foreignCount} of these were created by OTHER personas, not you.\n\n`
-        : "";
-
-      const confirmed = await confirmDialog(
-        `⚠️ DELETE ${browserState.bulkSelected.size} COLLECTION(S)?\n\n` +
-          foreignLine +
-          `This will permanently delete all vectors in these collections.\n` +
-          `This action CANNOT be undone!\n\n` +
-          `Type "DELETE" to confirm.`,
-      );
-
-      if (!confirmed) return;
-
-      const confirmText = await promptDialog("Type DELETE to confirm:");
-      if (confirmText !== "DELETE") {
-        toastr.info("Deletion cancelled", "VectFox");
-        return;
-      }
-
-      toastr.info(
-        `Deleting ${browserState.bulkSelected.size} collection(s)...`,
-        "VectFox",
-      );
-
-      let successCount = 0;
-      let partialCount = 0;
-      for (const key of browserState.bulkSelected) {
-        const collection = browserState.collections.find(
-          (c) => (c.registryKey || c.id) === key,
-        );
-        if (!collection) continue;
-
-        try {
-          const collectionSettings = {
-            ...browserState.settings,
-            vector_backend: collection.backend,
-            source: collection.source,
-            _discoveredModels: collection.models,
-          };
-          const result = await deleteCollection(
-            collection.id,
-            collectionSettings,
-            collection.registryKey,
-          );
-          if (result.success) {
-            successCount++;
-          } else {
-            partialCount++;
-          }
-        } catch (error) {
-          console.error(`VectFox: Failed to delete ${collection.id}`, error);
-        }
-      }
-
-      browserState.bulkSelected.clear();
-      await refreshCollections();
-      renderBulkList();
-
-      if (partialCount > 0) {
-        toastr.warning(
-          `Deleted ${successCount}, partial: ${partialCount}`,
-          "VectFox",
-        );
-      } else {
-        toastr.success(`Deleted ${successCount} collection(s)`, "VectFox");
-      }
-    });
-}
-
-/**
- * Updates bulk selection count and button states
- */
-function updateBulkCount() {
-  const count = browserState.bulkSelected.size;
-  $("#vectfox_bulk_count").text(`${count} selected`);
-
-  // Enable/disable buttons based on selection
-  const hasSelection = count > 0;
-  $(
-    "#vectfox_bulk_enable, #vectfox_bulk_disable, #vectfox_bulk_export, #vectfox_bulk_delete",
-  ).prop("disabled", !hasSelection);
-}
-
-// ============================================================================
-// COLLECTION LOCK MANAGEMENT DIALOG
-// ============================================================================
-
-/**
- * Opens a dialog to manage locks for a collection (add/remove multiple chats)
- * @param {string} collectionId
- */
-function openCollectionLockDialog(collectionId) {
-    const locks = getCollectionLocks(collectionId);
-    const characterLocks = getCollectionCharacterLocks(collectionId);
-    const currentChatId = getCurrentChatId();
-    const context = getContext();
-    const currentCharacterId = getCharacterLockKey(context);
-    const characters = context?.characters || [];
-
-    // Build HTML for locked chats
-    const locksHtml = locks.length === 0
-        ? '<div class="vectfox-lock-list-empty">No chats locked yet</div>'
-        : locks.map((chatId) => {
-            const safeChatId = StringUtils.escapeHtml(chatId);
-            return `
-            <div class="vectfox-lock-item" data-chat-id="${safeChatId}">
-                <span class="vectfox-lock-chat-id" title="${safeChatId}">${safeChatId}</span>
-                <div class="vectfox-lock-item-actions">
-                    ${String(chatId) === String(currentChatId) ? '<span class="vectfox-lock-badge-current">Current</span>' : ''}
-                    <button class="vectfox-lock-remove-btn" data-chat-id="${safeChatId}" title="Remove lock">
-                        <i class="fa-solid fa-trash"></i>
-                    </button>
-                </div>
-            </div>
-        `;
-        }).join('');
-
-    // Build HTML for locked characters
-    const charLocksHtml = characterLocks.length === 0
-        ? '<div class="vectfox-lock-list-empty">No characters locked yet</div>'
-        : characterLocks.map((charId) => {
-            const charName = StringUtils.escapeHtml(getCharacterLockDisplayName(charId, characters));
-            const safeCharId = StringUtils.escapeHtml(charId);
-            return `
-                <div class="vectfox-lock-item" data-character-id="${safeCharId}">
-                    <span class="vectfox-lock-character-name">
-                        <i class="fa-solid fa-user"></i>
-                        ${charName}
-                    </span>
-                    <div class="vectfox-lock-item-actions">
-                        ${String(charId) === String(currentCharacterId) ? '<span class="vectfox-lock-badge-current">Active</span>' : ''}
-                        <button class="vectfox-lock-remove-char-btn" data-character-id="${safeCharId}" title="Remove lock">
-                            <i class="fa-solid fa-trash"></i>
-                        </button>
-                    </div>
-                </div>
-            `;
-        }).join('');
-
-    // Generate hint text for chat section
-    const chatHintClass = currentChatId && locks.includes(currentChatId) ? 'vectfox-lock-hint vectfox-lock-hint-success' : 'vectfox-lock-hint';
-    const chatHintText = currentChatId
-        ? locks.includes(currentChatId)
-            ? '✓ Already locked to this chat'
-            : 'Lock this collection to the current chat'
-        : 'Open a chat first to lock this collection';
-
-    // Generate hint text for character section
-    const charHintClass = currentCharacterId && characterLocks.includes(currentCharacterId) ? 'vectfox-lock-hint vectfox-lock-hint-success' : 'vectfox-lock-hint';
-    const charHintText = currentCharacterId
-        ? characterLocks.includes(currentCharacterId)
-            ? '✓ Already locked to this character'
-            : 'Lock this collection to the current character'
-        : 'No character currently active';
-
-    const dialogHtml = `
-        <div id="vectfox_lock_dialog" class="vectfox-modal" style="display: flex;">
-            <div class="vectfox-modal-content vectfox-lock-dialog">
-                <div class="vectfox-modal-header">
-                    <h3><i class="fa-solid fa-lock"></i> Manage Collection Locks</h3>
-                    <button class="vectfox-modal-close" data-action="close">
-                        <i class="fa-solid fa-times"></i>
-                    </button>
-                </div>
-                <div class="vectfox-modal-body">
-                    <!-- Chat Locks Section -->
-                    <div class="vectfox-lock-section">
-                        <h4><i class="fa-solid fa-comments"></i> Chat Locks <span class="vectfox-badge vectfox-badge-muted">${locks.length}</span></h4>
-                        <div class="vectfox-lock-list">
-                            ${locksHtml}
-                        </div>
-                        <p class="${chatHintClass}">${chatHintText}</p>
-                        <button id="vectfox_lock_add_current" class="vectfox-btn-sm vectfox-btn-primary" ${!currentChatId || locks.includes(currentChatId) ? 'disabled' : ''}>
-                            <i class="fa-solid fa-plus"></i> Lock to Current Chat
-                        </button>
-                    </div>
-
-                    <hr class="vectfox-lock-divider">
-
-                    <!-- Character Locks Section -->
-                    <div class="vectfox-lock-section">
-                        <h4><i class="fa-solid fa-user"></i> Character Locks <span class="vectfox-badge vectfox-badge-muted">${characterLocks.length}</span></h4>
-                        <div class="vectfox-lock-list">
-                            ${charLocksHtml}
-                        </div>
-                        <p class="${charHintClass}">${charHintText}</p>
-                        <button id="vectfox_lock_add_character" class="vectfox-btn-sm vectfox-btn-primary" ${!currentCharacterId || characterLocks.includes(currentCharacterId) ? 'disabled' : ''}>
-                            <i class="fa-solid fa-plus"></i> Lock to Current Character
-                        </button>
-                    </div>
-                </div>
-                <div class="vectfox-modal-footer">
-                    <button class="vectfox-btn" data-action="close">
-                        <i class="fa-solid fa-check"></i> Done
-                    </button>
-                </div>
-            </div>
-        </div>
-    `;
-
-    const $dialog = $(dialogHtml);
-    $('body').append($dialog);
-
-    // Handle add lock button (chat)
-    $('#vectfox_lock_add_current').on('click', function() {
-        const chatId = getCurrentChatId();
-        if (!chatId) {
-            toastr.warning('Open a chat first');
-            return;
-        }
-
-        setCollectionLock(collectionId, chatId);
-        toastr.success('Collection locked to current chat', 'VectFox');
-
-        // Re-open dialog with updated state
-        $dialog.remove();
-        refreshActivationLockButton();
-        openCollectionLockDialog(collectionId);
-    });
-
-    // Handle add lock button (character)
-    $('#vectfox_lock_add_character').on('click', function() {
-        const context = getContext();
-        const charId = getCharacterLockKey(context);
-        if (!charId) {
-            toastr.warning('No character currently active');
-            return;
-        }
-
-        setCollectionCharacterLock(collectionId, charId);
-        toastr.success('Collection locked to current character', 'VectFox');
-
-        // Re-open dialog with updated state
-        $dialog.remove();
-        refreshActivationLockButton();
-        openCollectionLockDialog(collectionId);
-    });
-
-    // Handle remove lock buttons (chat)
-    $dialog.find('.vectfox-lock-remove-btn').on('click', function(e) {
-        e.stopPropagation();
-        const chatId = $(this).data('chat-id');
-
-        removeCollectionLock(collectionId, chatId);
-        toastr.info('Removed lock from chat', 'VectFox');
-
-        // Re-open dialog with updated state
-        $dialog.remove();
-        refreshActivationLockButton();
-        openCollectionLockDialog(collectionId);
-    });
-
-    // Handle remove lock buttons (character)
-    $dialog.find('.vectfox-lock-remove-char-btn').on('click', function(e) {
-        e.stopPropagation();
-        const charId = String($(this).attr('data-character-id'));
-
-        removeCollectionCharacterLock(collectionId, charId);
-        toastr.info('Removed lock from character', 'VectFox');
-
-        // Re-open dialog with updated state
-        $dialog.remove();
-        refreshActivationLockButton();
-        openCollectionLockDialog(collectionId);
-    });
-
-    // Handle close button
-    $dialog.find('[data-action="close"]').on('click', function(e) {
-        e.preventDefault();
-        $dialog.remove();
-    });
-
-    // Stop mousedown propagation (ST closes drawers on mousedown/touchstart)
-    $dialog.on('mousedown touchstart', function(e) {
-        e.stopPropagation();
-    });
-
-    // Close on background click
-    $dialog.on('click', function(e) {
-        if (e.target === this) {
-            $dialog.remove();
-        }
-    });
-
-    // Handle escape key
-    $(document).one('keydown.lock_dialog', function(e) {
-        if (e.key === 'Escape') {
-            $dialog.remove();
-        }
-    });
-}
-
-
