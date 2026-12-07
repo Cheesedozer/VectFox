@@ -1238,13 +1238,20 @@ export function extractCorpusKeywords(text, options = {}) {
     // 1. Extract multi-word phrases (headings, bold concepts, capitalized entities) from raw text
     const phraseInput = effectiveHeaderSize ? text.substring(0, effectiveHeaderSize) : text;
     const { phrases, headingTokens } = extractKeyPhrases(phraseInput, stopwords);
+    const titleSeedTokens = [];
     if (options.title && typeof options.title === 'string') {
         const cleanTitle = options.title.replace(/\s*\(part\s+\d+\/\d+\)\s*$/i, '').trim();
         for (const tok of (cleanTitle.toLowerCase().match(/\b[a-z]{3,}\b/g) || [])) {
-            if (!stopwords.has(tok)) headingTokens.add(tok);
+            if (!stopwords.has(tok) && !TEMPLATE_FIELD_LABELS.has(tok)) {
+                headingTokens.add(tok);
+                titleSeedTokens.push(tok);
+            }
         }
         for (const tok of extractCJKTokens(cleanTitle)) {
-            if (!stopwords.has(tok)) headingTokens.add(tok);
+            if (!stopwords.has(tok) && !TEMPLATE_FIELD_LABELS.has(tok)) {
+                headingTokens.add(tok);
+                titleSeedTokens.push(tok);
+            }
         }
         const cleanedTitlePhrase = _cleanPhraseCandidate(cleanTitle, stopwords);
         if (cleanedTitlePhrase && !phrases.has(cleanedTitlePhrase)) {
@@ -1268,6 +1275,17 @@ export function extractCorpusKeywords(text, options = {}) {
 
     // 2. Single-word & CJK TF-IDF scoring
     const { scanArea, wordCounts, surfaceForms, properNouns } = _tokenizeEntryForCorpus(text, stopwords, effectiveHeaderSize);
+    // When the entry title is a single word (not a multi-word phrase) and was
+    // stripped from chunk text, seed it so it can still surface as a keyword tag.
+    if (titleSeedTokens.length === 1) {
+        const tok = titleSeedTokens[0];
+        const stem = CJK_CHAR_RE.test(tok) ? tok : porterStemmer(tok);
+        if (!wordCounts.has(tok) && !wordCounts.has(stem)) {
+            wordCounts.set(tok, Math.max(1, config.minFrequency));
+            recordSurfaceForm(surfaceForms, tok, tok);
+            properNouns.add(tok);
+        }
+    }
     const termCandidates = [];
 
     for (const [stem, count] of wordCounts.entries()) {

@@ -217,6 +217,32 @@ describe('Lorebook vectorization & Semantic WI fixes', () => {
             expect(inserted[2].metadata.entryUid).toBe(2);
             expect(inserted[2].metadata.entryName).toBe('Beta Order');
             expect(inserted[2].keywords.map(k => k.text)).toContain('beta');
+            expect(inserted[0].text).toBe('Para A1.');
+            expect(inserted[2].text).toBe('Para B1.');
+        });
+
+        it('moves entry title into metadata.name without leaving # Title in per_entry chunk text, and still extracts single-word titles as keywords', async () => {
+            const entries = [
+                { uid: 1, comment: 'Silver Spire', key: [], content: 'Ancient tower of mages overlooking the bay.' },
+                { uid: 2, comment: 'Mayla', key: [], content: '# Mayla\nA succubus enchantress residing in the crimson tower.' },
+            ];
+            await vectorizeContent({
+                contentType: 'lorebook',
+                source: { type: 'file', name: 'CleanTitles', entries },
+                settings: { vector_backend: 'qdrant', strategy: 'per_entry', keywordLevel: 'balanced' },
+            });
+
+            const inserted = mocks.insertVectorItems.mock.calls[0][1];
+            expect(inserted).toHaveLength(2);
+            expect(inserted[0].metadata.name).toBe('Silver Spire');
+            expect(inserted[0].text).toBe('Ancient tower of mages overlooking the bay.');
+            expect(inserted[0].text).not.toContain('# Silver Spire');
+            expect(inserted[0].keywords.map(k => k.text)).toContain('silver spire');
+
+            expect(inserted[1].metadata.name).toBe('Mayla');
+            expect(inserted[1].text).toBe('A succubus enchantress residing in the crimson tower.');
+            expect(inserted[1].text).not.toContain('# Mayla');
+            expect(inserted[1].keywords.map(k => k.text)).toContain('mayla');
         });
     });
 

@@ -7,12 +7,65 @@
 import { cleanContentOrNull } from './text-cleaning.js';
 
 /**
+ * Strip a redundant leading title line from a lorebook entry's body when it
+ * matches the entry's resolved title (`comment || name || key[0]`), so the
+ * title lives cleanly in `metadata.name` / `metadata.entryName` instead of
+ * repeating at the top of the Entry text box.
+ *
+ * Matches standalone first lines such as:
+ *   `# Title\n...`, `## Title\n\n...`, `**Title**\n...`, `[Title]\n...`,
+ *   `Title:\n...`, or `Title\n...` (case-insensitive).
+ *
+ * Safety guards:
+ * - Never strips when the remaining body would be empty (single-line entries).
+ * - Never strips a heading that does not match `title` (e.g. `# Overview`).
+ * - Never strips inline prose on the first line (e.g. `Title: A fearsome ruler.`).
+ *
+ * @param {string} content
+ * @param {string} title
+ * @returns {string}
+ */
+export function stripLeadingEntryTitle(content, title) {
+    if (!content || typeof content !== 'string') return content || '';
+    const cleanTitle = String(title || '').trim();
+    if (!cleanTitle) return content;
+
+    const nlIdx = content.search(/\r?\n/);
+    if (nlIdx === -1) return content;
+
+    const firstLineRaw = content.slice(0, nlIdx).trim();
+    const rest = content.slice(nlIdx).replace(/^(?:\r?\n)+/, '').trim();
+    if (!rest) return content;
+
+    const normalizedLine = firstLineRaw
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^\*{1,2}(.+?)\*{1,2}$/, '$1')
+        .replace(/^_{1,2}(.+?)_{1,2}$/, '$1')
+        .replace(/^\[(.+?)\]$/, '$1')
+        .replace(/:\s*$/, '')
+        .trim()
+        .toLowerCase();
+    const normalizedTitle = cleanTitle
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/:\s*$/, '')
+        .trim()
+        .toLowerCase();
+
+    if (normalizedLine && normalizedLine === normalizedTitle) {
+        return rest;
+    }
+    return content;
+}
+
+/**
  * Prepare lorebook entries for chunking.
  *
- * per_entry  — each entry becomes its own chunk string, prefixed with
- *              `# <title>` when a title is available (comment > name > key[0]).
- * combined   — all entries concatenated with `\n\n---\n\n` separators, same
- *              title prefix per entry.
+ * per_entry  — each entry becomes its own chunk string containing clean body
+ *              text only (no `# <title>` prefix, and any redundant leading
+ *              title line matching the entry title is stripped). The title
+ *              is stored in chunk `metadata.name` / `metadata.entryName`.
+ * combined   — all entries concatenated with `\n\n---\n\n` separators, with
+ *              a `# <title>` header per entry to delimit sections.
  *
  * @param {{ entries?: object[], content?: object[]|object }} rawContent
  * @param {{ strategy?: string }} settings
@@ -46,14 +99,11 @@ export function prepareLorebookContent(rawContent, settings) {
         .filter(e => e.content !== null);
     const skippedCleaned = withRawContent.length - validEntries.length;
 
-    const formatEntry = (e) => {
-        const header = e.comment || e.name || e.key?.[0] || '';
-        return header ? `# ${header}\n${e.content}` : e.content;
-    };
+    const getHeader = (e) => e.comment || e.name || e.key?.[0] || '';
 
     if (settings.strategy === 'per_entry') {
         return {
-            text: validEntries.map(formatEntry),
+            text: validEntries.map(e => stripLeadingEntryTitle(e.content, getHeader(e))),
             type: 'per_entry',
             entries: validEntries,
             entryCount: validEntries.length,
@@ -63,7 +113,11 @@ export function prepareLorebookContent(rawContent, settings) {
         };
     }
 
-    const combined = validEntries.map(formatEntry).join('\n\n---\n\n');
+    const combined = validEntries.map(e => {
+        const header = getHeader(e);
+        const body = stripLeadingEntryTitle(e.content, header);
+        return header ? `# ${header}\n${body}` : body;
+    }).join('\n\n---\n\n');
 
     return {
         text: combined,

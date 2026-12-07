@@ -22,7 +22,7 @@ vi.mock('../core/text-cleaning.js', () => ({
     }),
 }));
 
-import { prepareLorebookContent } from '../core/lorebook-content-preparer.js';
+import { prepareLorebookContent, stripLeadingEntryTitle } from '../core/lorebook-content-preparer.js';
 
 // ============================================================================
 // HELPERS
@@ -42,37 +42,68 @@ function withKey(keys, content) {
 }
 
 // ============================================================================
-// per_entry — title inclusion (PR #2 regression guard)
+// per_entry — clean body text (title lives in metadata.name / entryName)
 // ============================================================================
 
 describe('prepareLorebookContent — per_entry strategy', () => {
     const settings = { strategy: 'per_entry' };
 
-    it('prepends # comment when entry has comment', () => {
+    it('keeps entry body free of # comment prefix when entry has comment', () => {
         const result = prepareLorebookContent(
             { entries: [withComment('Dragon Queen', 'A fearsome ruler.')] },
             settings,
         );
         expect(result.type).toBe('per_entry');
-        expect(result.text[0]).toBe('# Dragon Queen\nA fearsome ruler.');
+        expect(result.text[0]).toBe('A fearsome ruler.');
+        expect(result.entries[0].comment).toBe('Dragon Queen');
     });
 
-    it('prepends # name when entry has name but no comment', () => {
+    it('keeps entry body free of # name prefix when entry has name', () => {
         const result = prepareLorebookContent(
             { entries: [withName('Crystal Cave', 'A glittering cavern.')] },
             settings,
         );
         expect(result.type).toBe('per_entry');
-        expect(result.text[0]).toBe('# Crystal Cave\nA glittering cavern.');
+        expect(result.text[0]).toBe('A glittering cavern.');
     });
 
-    it('prepends # key[0] when entry has only key, no comment or name', () => {
+    it('keeps entry body free of # key[0] prefix when entry has only key', () => {
         const result = prepareLorebookContent(
             { entries: [withKey(['dragon', 'fire'], 'Breathes fire.')] },
             settings,
         );
         expect(result.type).toBe('per_entry');
-        expect(result.text[0]).toBe('# dragon\nBreathes fire.');
+        expect(result.text[0]).toBe('Breathes fire.');
+    });
+
+    it('strips redundant leading title lines from entry content when matching title', () => {
+        const result = prepareLorebookContent(
+            {
+                entries: [
+                    withComment('Dragon Queen', '# Dragon Queen\nA fearsome ruler.'),
+                    withComment('Crystal Cave', '## Crystal Cave\n\nA glittering cavern.'),
+                    withComment('Iron Guild', '**Iron Guild**\nBlacksmiths of the north.'),
+                    withComment('Shadow Pact', '[Shadow Pact]\nForbidden blood oath.'),
+                    withComment('Silver Spire', 'Silver Spire:\nAncient tower of mages.'),
+                    withComment('Runeblade', 'Runeblade\nForged in starlight.'),
+                ],
+            },
+            settings,
+        );
+        expect(result.text).toEqual([
+            'A fearsome ruler.',
+            'A glittering cavern.',
+            'Blacksmiths of the north.',
+            'Forbidden blood oath.',
+            'Ancient tower of mages.',
+            'Forged in starlight.',
+        ]);
+    });
+
+    it('preserves non-matching headings, inline title prose, and single-line title-only content', () => {
+        expect(stripLeadingEntryTitle('# Overview\nA fearsome ruler.', 'Dragon Queen')).toBe('# Overview\nA fearsome ruler.');
+        expect(stripLeadingEntryTitle('Dragon Queen: A fearsome ruler.', 'Dragon Queen')).toBe('Dragon Queen: A fearsome ruler.');
+        expect(stripLeadingEntryTitle('# Dragon Queen', 'Dragon Queen')).toBe('# Dragon Queen');
     });
 
     it('returns bare content when entry has no comment, name, or key', () => {
@@ -82,22 +113,6 @@ describe('prepareLorebookContent — per_entry strategy', () => {
         );
         expect(result.type).toBe('per_entry');
         expect(result.text[0]).toBe('Just raw lore text.');
-    });
-
-    it('comment takes priority over name and key', () => {
-        const result = prepareLorebookContent(
-            { entries: [{ comment: 'CommentTitle', name: 'NameTitle', key: ['KeyTitle'], content: 'Body.' }] },
-            settings,
-        );
-        expect(result.text[0]).toMatch('# CommentTitle\n');
-    });
-
-    it('name takes priority over key when no comment', () => {
-        const result = prepareLorebookContent(
-            { entries: [{ name: 'NameTitle', key: ['KeyTitle'], content: 'Body.' }] },
-            settings,
-        );
-        expect(result.text[0]).toMatch('# NameTitle\n');
     });
 
     it('returns one text item per entry', () => {
@@ -115,7 +130,7 @@ describe('prepareLorebookContent — per_entry strategy', () => {
             settings,
         );
         expect(result.text).toHaveLength(1);
-        expect(result.text[0]).toBe('# HasContent\nSome text.');
+        expect(result.text[0]).toBe('Some text.');
     });
 
     it('returns empty type for empty entries array', () => {
@@ -129,7 +144,7 @@ describe('prepareLorebookContent — per_entry strategy', () => {
             settings,
         );
         expect(result.type).toBe('per_entry');
-        expect(result.text[0]).toBe('# Via content\nBody.');
+        expect(result.text[0]).toBe('Body.');
     });
 
     it('accepts entries as object and converts to array', () => {
@@ -138,7 +153,7 @@ describe('prepareLorebookContent — per_entry strategy', () => {
             settings,
         );
         expect(result.type).toBe('per_entry');
-        expect(result.text[0]).toBe('# Obj entry\nBody.');
+        expect(result.text[0]).toBe('Body.');
     });
 });
 

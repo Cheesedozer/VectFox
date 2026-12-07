@@ -33,7 +33,7 @@ import {
     dedupeKeywordsByStem,
 } from './keyword-boost.js';
 import { cleanContentOrNull, cleanWikiNoise } from './text-cleaning.js';
-import { prepareLorebookContent } from './lorebook-content-preparer.js';
+import { prepareLorebookContent, stripLeadingEntryTitle } from './lorebook-content-preparer.js';
 import { extractGlossary, injectGlossary } from './glossary-extractor.js';
 import { getReformatCache, recordReformatVectorization, invalidateReformatCacheForCollections } from './reformat-store.js';
 import { progressTracker } from '../ui/progress-tracker.js';
@@ -140,7 +140,7 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
                 for (let entryIndex = 0; entryIndex < preparedContent.entries.length; entryIndex++) {
                     const entry = preparedContent.entries[entryIndex];
                     const header = entry.comment || entry.name || entry.key?.[0] || '';
-                    const entryText = header ? `# ${header}\n${entry.content}` : entry.content;
+                    const entryText = stripLeadingEntryTitle(entry.content, header);
                     const entryParts = await chunkText(entryText, {
                         strategy: effectiveStrategy,
                         chunkSize: effectiveChunkSize,

@@ -60,6 +60,7 @@ vi.mock('../core/text-cleaning.js', () => ({
 }));
 vi.mock('../core/lorebook-content-preparer.js', () => ({
     prepareLorebookContent: vi.fn(),
+    stripLeadingEntryTitle: vi.fn((c) => c),
 }));
 vi.mock('../core/glossary-extractor.js', () => ({
     extractGlossary: vi.fn(),

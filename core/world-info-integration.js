@@ -688,8 +688,8 @@ let _stagedSemanticWI = null;
 function _renderSingleLorebookEntry(e) {
     const title = _resolveEntryTitle(e);
     const content = e.content.trim();
-    // Avoid duplicating `# Title` when falling back to vector-stored text
-    // (which prepareLorebookContent already prefixed with `# Title\n`).
+    // Avoid duplicating `# Title` when falling back to a legacy vector snapshot
+    // or an entry whose own content already begins with `# Title`.
     const headingMatch = content.match(/^#{1,6}\s+([^\n]+)/);
     const alreadyHasTitle = Boolean(
         title && headingMatch && headingMatch[1].trim().toLowerCase() === title.trim().toLowerCase()
