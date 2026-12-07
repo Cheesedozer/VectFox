@@ -296,7 +296,7 @@ export class QdrantBackend extends VectorBackend {
                         // and strip EventBase's sparse-only `KEYS:` line from dense text.
                         const rawText = String(item.text || '');
                         const denseText = rawText.replace(/\nKEYS:[^\n]*/g, '').trimEnd();
-                        const sparseTitle = item.metadata?.entryName || item.metadata?.name || '';
+                        const sparseTitle = item.metadata?.name || item.metadata?.entryName || '';
                         const sparseKeywords = [
                             ...(Array.isArray(item.keywords) ? item.keywords : []),
                             ...(Array.isArray(item.metadata?.keywords) && !Array.isArray(item.keywords) ? item.metadata.keywords : []),
@@ -695,13 +695,17 @@ export class QdrantBackend extends VectorBackend {
     /**
      * Update chunk text (triggers re-embedding)
      */
-    async updateChunkText(collectionId, hash, newText, settings) {
+    async updateChunkText(collectionId, hash, newText, settings, options = {}) {
         const strippedCollectionId = this._stripRegistryPrefix(collectionId);
         const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
         let sparseVector;
         try {
-            const { encodeSparseVector } = await import('../core/sparse-vector-encoder.js');
-            sparseVector = encodeSparseVector(newText);
+            const { encodeSparseDocument } = await import('../core/sparse-vector-encoder.js');
+            sparseVector = encodeSparseDocument({
+                text: newText,
+                title: options?.title || '',
+                keywords: Array.isArray(options?.keywords) ? options.keywords : [],
+            });
         } catch (err) {
             log.warn('[Qdrant] Failed to encode sparse vector for updateChunkText:', err?.message || err);
         }
@@ -728,9 +732,29 @@ export class QdrantBackend extends VectorBackend {
     /**
      * Update chunk metadata (no re-embedding)
      */
-    async updateChunkMetadata(collectionId, hash, metadata, settings) {
+    async updateChunkMetadata(collectionId, hash, metadata, settings, options = {}) {
         const strippedCollectionId = this._stripRegistryPrefix(collectionId);
         const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
+        let sparseVector;
+        const sparseFieldsChanged = metadata && (
+            'keywords' in metadata || 'name' in metadata || 'entryName' in metadata
+        );
+        if (sparseFieldsChanged && typeof options?.text === 'string' && options.text.trim()) {
+            try {
+                const { encodeSparseDocument } = await import('../core/sparse-vector-encoder.js');
+                const title = metadata.name ?? metadata.entryName ?? options.title ?? '';
+                const keywords = Array.isArray(metadata.keywords)
+                    ? metadata.keywords
+                    : (Array.isArray(options.keywords) ? options.keywords : []);
+                sparseVector = encodeSparseDocument({
+                    text: options.text,
+                    title,
+                    keywords,
+                });
+            } catch (err) {
+                log.warn('[Qdrant] Failed to re-encode sparse vector for updateChunkMetadata:', err?.message || err);
+            }
+        }
         const response = await fetch(`/api/plugins/similharity/chunks/${encodeURIComponent(hash)}/metadata`, {
             method: 'PATCH',
             headers: getRequestHeaders(),
@@ -738,6 +762,7 @@ export class QdrantBackend extends VectorBackend {
                 backend: BACKEND_TYPE,
                 collectionId: actualCollectionId,
                 metadata: metadata,
+                ...(sparseVector ? { sparseVector } : {}),
                 source: settings.source || 'transformers',
                 model: getModelFromSettings(settings),
             }),

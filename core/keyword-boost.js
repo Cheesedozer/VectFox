@@ -294,39 +294,65 @@ function getCombinedStopwords(settings = null) {
  * @param {object} settings - VectFox settings (optional)
  * @returns {string[]} Array of keywords
  */
+/**
+ * Expand a single SillyTavern lorebook trigger key into clean keyword strings.
+ * Handles ST regex keys like `/dragon|wyrm/i` or `/\b(fire|flame)\b/gi` by
+ * extracting literal word/phrase alternatives instead of storing raw regex syntax.
+ * @param {string} rawKey
+ * @returns {string[]}
+ */
+function _normalizeLorebookKey(rawKey) {
+    if (!rawKey || typeof rawKey !== 'string') return [];
+    const trimmed = rawKey.trim();
+    if (!trimmed) return [];
+
+    // ST regex trigger key: /pattern/flags
+    const regexMatch = trimmed.match(/^\/(.+)\/([gimsuydv]*)$/);
+    if (!regexMatch) {
+        return [trimmed.toLowerCase()];
+    }
+
+    const pattern = regexMatch[1]
+        // Strip group openers (?:, (?=, (?!, (?<=, (?<!, (?<name> before splitting on |
+        .replace(/\(\?(?:[:=!]|<[=!]|<[^>]+>)/g, '(');
+    // Split alternatives and strip regex metacharacters/anchors/quantifiers/char-classes.
+    return pattern
+        .split('|')
+        .map(part => part
+            .replace(/\\[bBdDsSwW]/g, ' ')
+            .replace(/\\(.)/g, '$1')
+            .replace(/\[[^\]]*\]/g, ' ')
+            .replace(/\{[^}]*\}/g, '')
+            .replace(/[()^$*+?.]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase()
+        )
+        .filter(s => s.length >= 2 && /[\p{L}\p{N}]/u.test(s));
+}
+
 export function extractLorebookKeywords(entry, settings = null) {
     if (!entry) return [];
 
     const stopwords = getCombinedStopwords(settings);
     const keywords = [];
 
-    // Primary keys (trigger words)
-    if (Array.isArray(entry.key)) {
-        entry.key.forEach(k => {
-            if (k && typeof k === 'string' && k.trim()) {
-                const normalized = k.trim().toLowerCase();
+    const addKeys = (list) => {
+        if (!Array.isArray(list)) return;
+        for (const k of list) {
+            for (const normalized of _normalizeLorebookKey(k)) {
                 // Filter out stop words - they're too common to be useful as keywords
                 // Don't stem: keys are often names/titles that should match exactly
                 if (!stopwords.has(normalized) && normalized.length >= 2) {
                     keywords.push(normalized);
                 }
             }
-        });
-    }
+        }
+    };
 
-    // Secondary keys
-    if (Array.isArray(entry.keysecondary)) {
-        entry.keysecondary.forEach(k => {
-            if (k && typeof k === 'string' && k.trim()) {
-                const normalized = k.trim().toLowerCase();
-                // Filter out stop words
-                // Don't stem: keys are often names/titles that should match exactly
-                if (!stopwords.has(normalized) && normalized.length >= 2) {
-                    keywords.push(normalized);
-                }
-            }
-        });
-    }
+    // Primary keys (trigger words) and secondary keys
+    addKeys(entry.key);
+    addKeys(entry.keysecondary);
 
     return [...new Set(keywords)]; // Dedupe
 }
@@ -410,17 +436,27 @@ export function extractTextKeywords(text, options = {}) {
         ? cleanedText.substring(0, effectiveHeaderSize)
         : cleanedText;
 
-    // Step 2.5: Detect capitalized words (likely proper nouns/names) before lowercasing
-    // Match words that are capitalized mid-sentence or in titles
+    // Step 2.5: Detect capitalized words (likely proper nouns/names) and ALL-CAPS acronyms
+    // Match 3+ letter capitalized words (e.g. Elf, Orc, Fae, Gandalf) and 2+ letter acronyms (e.g. AI, NPC, GAMA)
     const properNouns = new Set();
-    const capitalizedPattern = /\b[A-Z][a-z]{3,}\b/g;
+    const shortProperOrAcronymTokens = [];
+    const capitalizedPattern = /\b[A-Z][a-z]{2,}\b/g;
     let match;
     while ((match = capitalizedPattern.exec(scanArea)) !== null) {
-        properNouns.add(match[0].toLowerCase());
+        const lower = match[0].toLowerCase();
+        properNouns.add(lower);
+        if (lower.length === 3) shortProperOrAcronymTokens.push(lower);
+    }
+    const acronymPattern = /\b[A-Z][A-Z0-9]{1,11}\b/g;
+    while ((match = acronymPattern.exec(scanArea)) !== null) {
+        const lower = match[0].toLowerCase();
+        properNouns.add(lower);
+        if (lower.length < 4) shortProperOrAcronymTokens.push(lower);
     }
 
     // Step 3: Extract and count words (Latin + CJK words; supports Simplified + Traditional)
     const topicWords = (scanArea.toLowerCase().match(/\b[a-z]{4,}\b/g) || [])
+        .concat(shortProperOrAcronymTokens)
         .concat(extractCJKTokens(scanArea));
     const wordCounts = new Map();
     const surfaceForms = new Map();
@@ -587,8 +623,9 @@ function _phraseNormalize(text) {
  * @param {string} [queryText] - The raw query; without it only one-word tags can match
  * @returns {string[]} The tags that matched, in the chunk's order, without repeats
  */
-export function matchChunkKeywords(chunkKeywords, queryKeywordTexts, queryText = '') {
+export function matchChunkKeywords(chunkKeywords, queryKeywordTexts, queryText = '', options = {}) {
     if (!Array.isArray(chunkKeywords) || chunkKeywords.length === 0) return [];
+    const { matchWholeWords = false } = options || {};
     const singles = new Set(Array.isArray(queryKeywordTexts) ? queryKeywordTexts : []);
     for (const m of String(queryText || '').matchAll(/(?<![\p{L}\p{N}])\p{Lu}[\p{Lu}\p{N}]{1,11}(?![\p{L}\p{N}])/gu)) {
         singles.add(m[0].toLowerCase());
@@ -604,8 +641,13 @@ export function matchChunkKeywords(chunkKeywords, queryKeywordTexts, queryText =
             continue;
         }
         const phrase = _phraseNormalize(tag);
-        // phrase is " a b ": more than one word means a space inside the padding
-        if (haystack && phrase.trim().includes(' ') && haystack.includes(phrase)) matched.push(tag);
+        if (!haystack || !phrase) continue;
+        // phrase is " a b ": more than one word means a space inside the padding.
+        // When matchWholeWords is enabled (lorebook WI), single-word curated tags
+        // also match as whole words in the normalized query.
+        if ((phrase.trim().includes(' ') || matchWholeWords) && haystack.includes(phrase)) {
+            matched.push(tag);
+        }
     }
     return matched;
 }

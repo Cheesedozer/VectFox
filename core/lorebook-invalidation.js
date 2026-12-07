@@ -55,12 +55,42 @@ function _sanitizeLorebookName(name) {
 export function findLorebookRegistryKey(lorebookName) {
     const sanitizedName = _sanitizeLorebookName(lorebookName);
     if (!sanitizedName) return null;
-    const nameNeedle = `_${sanitizedName}_`;
 
-    for (const key of getCollectionRegistry()) {
+    const registry = getCollectionRegistry();
+    const lorebookKeys = [];
+    for (const key of registry) {
         const id = String(key).includes(':') ? String(key).split(':').slice(1).join(':') : String(key);
-        const idLower = id.toLowerCase();
-        if (idLower.startsWith('vf_lorebook_') && idLower.includes(nameNeedle)) {
+        if (id.toLowerCase().startsWith('vf_lorebook_')) {
+            lorebookKeys.push({ key, idLower: id.toLowerCase() });
+        }
+    }
+
+    // Pass 1: exact meta.sourceName match (pick newest if duplicates exist)
+    const exactMetaMatches = lorebookKeys.filter(({ key, idLower }) => {
+        const meta = getCollectionMeta(key) || getCollectionMeta(idLower);
+        return meta?.sourceName && meta.sourceName === lorebookName;
+    });
+    if (exactMetaMatches.length > 0) {
+        exactMetaMatches.sort((a, b) => {
+            const ma = getCollectionMeta(a.key) || {};
+            const mb = getCollectionMeta(b.key) || {};
+            return new Date(mb.createdAt || 0).getTime() - new Date(ma.createdAt || 0).getTime();
+        });
+        return exactMetaMatches[0].key;
+    }
+
+    // Pass 2: boundary-anchored segment match before trailing timestamp (avoids substring false positives)
+    const escaped = sanitizedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const timestampedRe = /_(?:t)?\d+$/;
+    const boundaryRe = new RegExp(`_${escaped}_(?:t)?\\d+$`);
+    for (const { key, idLower } of lorebookKeys) {
+        if (boundaryRe.test(idLower)) return key;
+    }
+
+    // Pass 3: legacy fallback ONLY for non-timestamped IDs
+    const nameNeedle = `_${sanitizedName}`;
+    for (const { key, idLower } of lorebookKeys) {
+        if (!timestampedRe.test(idLower) && (idLower.endsWith(nameNeedle) || idLower.includes(`${nameNeedle}_`))) {
             return key;
         }
     }

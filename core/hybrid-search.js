@@ -116,7 +116,7 @@ export async function hybridSearch(collectionId, searchText, topK, settings, opt
         searchText,
         topK,
         settings,
-        { fusionMethod, vectorWeight, textWeight, rrfK, queryVector }
+        { fusionMethod, vectorWeight, textWeight, rrfK, queryVector, minSimilarity }
     );
 }
 
@@ -138,6 +138,7 @@ async function clientSideHybridSearch(backend, collectionId, searchText, topK, s
         textWeight,
         rrfK,
         queryVector,
+        minSimilarity = null,
     } = options;
 
     // Fetch more results for fusion (need candidates from both methods)
@@ -149,13 +150,14 @@ async function clientSideHybridSearch(backend, collectionId, searchText, topK, s
 
     let vectorResults;
     try {
-        vectorResults = await backend.queryCollection(
-            collectionId,
-            searchText,
-            expandedTopK,
-            settings,
-            queryVector
-        );
+        // When the caller passed an explicit minSimilarity (e.g. Lorebook WI's
+        // world_info_threshold), forward it so StandardBackend doesn't silently
+        // pre-filter with a higher global settings.score_threshold.
+        const queryArgs = [collectionId, searchText, expandedTopK, settings, queryVector];
+        if (typeof minSimilarity === 'number' && minSimilarity >= 0) {
+            queryArgs.push(minSimilarity);
+        }
+        vectorResults = await backend.queryCollection(...queryArgs);
         log.verbose(`[HybridSearch] Raw vector results:`, vectorResults ? `hashes=${vectorResults.hashes?.length}, metadata=${vectorResults.metadata?.length}` : 'null');
     } catch (error) {
         log.error(`[HybridSearch] Vector query failed:`, error);
@@ -172,8 +174,10 @@ async function clientSideHybridSearch(backend, collectionId, searchText, topK, s
     const resultsWithText = vectorResults.metadata.map((meta, idx) => ({
         hash: vectorResults.hashes[idx],
         text: meta.text || '',
-        title: meta.entryName || meta.title || '',
-        tags: meta.keywords || [],
+        title: meta.name || meta.entryName || meta.title || '',
+        tags: (Array.isArray(meta.keywords) ? meta.keywords : [])
+            .map(k => (typeof k === 'string' ? k : (k?.text || k?.keyword || '')))
+            .filter(Boolean),
         score: meta.score || 0,
         metadata: meta
     }));

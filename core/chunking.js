@@ -288,11 +288,12 @@ const STRATEGIES = {
         if (!Array.isArray(entries)) {
             return _splitOversizeChunks([typeof entries === 'string' ? entries : String(entries)], options);
         }
-        const raw = entries.map(e => {
+        const raw = entries.map((e, entryIndex) => {
             const text = typeof e === 'string' ? e : (e.text || e.content || String(e));
             return {
                 text,
                 metadata: {
+                    entryIndex,
                     entryName: e.comment || e.name || e.key?.[0] || undefined,
                     keys: e.key || e.keys || undefined,
                 },

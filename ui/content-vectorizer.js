@@ -2072,6 +2072,7 @@ async function loadSourceStats(contentType, sourceId) {
                 const data = await loadWorldInfo(sourceId);
                 const entries = data?.entries ? Object.values(data.entries) : [];
                 const enabledEntries = entries.filter(e => !e.disable);
+                const emptyEntries = entries.filter(e => !e || typeof e.content !== 'string' || !e.content.trim());
                 const totalChars = entries.reduce((sum, e) => sum + (e.content?.length || 0), 0);
 
                 statsContainer.html(`
@@ -2084,6 +2085,12 @@ async function loadSourceStats(contentType, sourceId) {
                             <span class="vectfox-cv-stat-value">${enabledEntries.length}</span>
                             <span class="vectfox-cv-stat-label">Enabled</span>
                         </div>
+                        ${emptyEntries.length > 0 ? `
+                        <div class="vectfox-cv-stat" title="Entries with empty content will be skipped during vectorization">
+                            <span class="vectfox-cv-stat-value">${emptyEntries.length}</span>
+                            <span class="vectfox-cv-stat-label">Empty (skipped)</span>
+                        </div>
+                        ` : ''}
                         <div class="vectfox-cv-stat">
                             <span class="vectfox-cv-stat-value">${(totalChars / 1000).toFixed(1)}k</span>
                             <span class="vectfox-cv-stat-label">Characters</span>
@@ -2208,30 +2215,32 @@ function handleFileUpload(e) {
     reader.onload = function(event) {
         const content = event.target.result;
 
-        // For lorebook JSON, parse and validate
-        if (currentContentType === 'lorebook' && ext === 'json') {
+        // For lorebook JSON / .lorebook uploads, parse and validate
+        if (currentContentType === 'lorebook' && (ext === 'json' || ext === 'lorebook')) {
             try {
                 const data = JSON.parse(content);
-                // ST lorebook format has entries object
+                // ST lorebook format has entries object (or array)
                 if (data.entries) {
-                    const entries = Object.values(data.entries).filter(e => e.content);
+                    const allEntries = Array.isArray(data.entries) ? data.entries : Object.values(data.entries);
+                    const nonEmptyCount = allEntries.filter(e => e && typeof e.content === 'string' && e.content.trim().length > 0).length;
+                    const emptyCount = allEntries.length - nonEmptyCount;
                     sourceData = {
                         type: 'file',
                         filename: file.name,
-                        content: entries,
-                        entries: entries,
+                        content: allEntries,
+                        entries: allEntries,
                         name: file.name.replace(/\.[^/.]+$/, ''),
                     };
 
                     // Show stats
-                    const enabledCount = entries.filter(e => !e.disable).length;
-                    const totalChars = entries.reduce((sum, e) => sum + (e.content?.length || 0), 0);
+                    const enabledCount = allEntries.filter(e => e && !e.disable).length;
 
                     $('#vectfox_cv_upload_zone').hide();
                     $('#vectfox_cv_upload_info').show();
                     $('#vectfox_cv_upload_filename').text(file.name);
 
-                    toastr.success(`Loaded lorebook: ${entries.length} entries (${enabledCount} enabled)`, 'VectFox');
+                    const emptyNote = emptyCount > 0 ? `, ${emptyCount} empty` : '';
+                    toastr.success(`Loaded lorebook: ${allEntries.length} entries (${enabledCount} enabled${emptyNote})`, 'VectFox');
                 } else {
                     throw new Error('Invalid lorebook format - missing entries');
                 }
@@ -3751,6 +3760,54 @@ async function startVectorization() {
         }
     }
 
+    // Check if this lorebook already has a vectorized collection so re-vectorizing
+    // doesn't silently pile up duplicate collections.
+    if (currentContentType === 'lorebook') {
+        try {
+            const { getCollectionListing, deleteCollection } = await import('../core/collection-loader.js');
+            const { resolveBackendForCollection } = await import('../core/collection-ids.js');
+            const lorebookSourceName = source.name || source.filename || source.id;
+            const listing = getCollectionListing(mergedSettings) || [];
+            const existingLorebooks = listing.filter(entry =>
+                entry.isOwn
+                && entry.collectionId.startsWith('vf_lorebook_')
+                && entry.meta?.sourceName === lorebookSourceName
+            );
+
+            if (existingLorebooks.length > 0) {
+                const choice = await callGenericPopup(
+                    `<div style="text-align: left;">
+                        <p><strong>${StringUtils.escapeHtml(lorebookSourceName)}</strong> already has ${existingLorebooks.length} vectorized collection${existingLorebooks.length === 1 ? '' : 's'}.</p>
+                        <p style="margin-top: 8px;">Replace the existing collection(s) with a fresh vectorization, or keep both?</p>
+                    </div>`,
+                    POPUP_TYPE.TEXT,
+                    '',
+                    {
+                        okButton: 'Replace Existing',
+                        cancelButton: 'Cancel',
+                        customButtons: ['Keep Both'],
+                    },
+                );
+                // callGenericPopup: 1/true = Replace Existing, 2 = Keep Both, 0/false/null = Cancel
+                if (!choice) {
+                    return;
+                }
+                if (choice === 1 || choice === true) {
+                    for (const oldEntry of existingLorebooks) {
+                        const { collectionId: oldId, backend: oldBackend } = resolveBackendForCollection(oldEntry.registryKey);
+                        const purgeSettings = oldBackend
+                            ? { ...mergedSettings, vector_backend: oldBackend }
+                            : mergedSettings;
+                        await deleteCollection(oldId, purgeSettings, oldEntry.registryKey);
+                    }
+                    toastr.info(`Replaced ${existingLorebooks.length} previous collection${existingLorebooks.length === 1 ? '' : 's'}`, 'VectFox');
+                }
+            }
+        } catch (e) {
+            console.warn('VectFox: Could not check for existing lorebook collection:', e);
+        }
+    }
+
     isVectorizing = true;
     activeVectorizeAbortController = new AbortController();
     updateVectorizeButtonState(true);
@@ -3771,7 +3828,18 @@ async function startVectorization() {
             startFromMessage,
         });
 
-        toastr.success(`Vectorized ${result.chunkCount} chunks`, 'VectFox');
+        const skippedEmpty = Number(result.skippedEmpty) || 0;
+        const skippedCleaned = Number(result.skippedCleaned) || 0;
+        const skippedTotal = skippedEmpty + skippedCleaned;
+        if (skippedTotal > 0) {
+            const reasons = [
+                skippedEmpty > 0 ? `${skippedEmpty} empty` : '',
+                skippedCleaned > 0 ? `${skippedCleaned} stripped by text cleaning` : '',
+            ].filter(Boolean).join(', ');
+            toastr.success(`Vectorized ${result.chunkCount} chunks (${skippedTotal} skipped: ${reasons})`, 'VectFox');
+        } else {
+            toastr.success(`Vectorized ${result.chunkCount} chunks`, 'VectFox');
+        }
         renderCollections();
         closeContentVectorizer();
 

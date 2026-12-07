@@ -17,6 +17,7 @@ import { getCollectionListing, getCollectionRegistry } from './collection-loader
 import { getCollectionMeta, isCollectionEnabled, shouldCollectionActivate, getCharacterLockKey } from './collection-metadata.js';
 import { LOREBOOK_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';
 import { stripKeywordTail } from './chunk-assembly.js';
+import { extractChatKeywords, matchChunkKeywords } from './keyword-boost.js';
 import { detectLorebookRenames, showLorebookRenameModal, openDatabaseBrowserForRename } from './lorebook-rename-detector.js';
 // Lorebook collection ID lookup uses registry scan (see _findLorebookRegistryEntry below);
 // the builder is intentionally not imported here because lookups can't reconstruct the
@@ -32,12 +33,13 @@ import { createDebugData, addTrace, setLastSearchDebug } from '../ui/search-debu
 
 /**
  * Resolve a display title for a semantic-activated lorebook entry.
- * Prefers stored entryName; falls back to entry.key. `key` may carry either
- * lorebook trigger strings (legacy ST shape) or VectFox keyword objects
- * (`{text, weight}` from the extractor) — handle both rather than letting
- * `[object Object], [object Object]` leak into the injected prompt.
+ * Prefers user-edited name, then stored entryName; falls back to entry.key.
+ * `key` may carry either lorebook trigger strings (legacy ST shape) or VectFox
+ * keyword objects (`{text, weight}` from the extractor) — handle both rather
+ * than letting `[object Object], [object Object]` leak into the injected prompt.
  */
 function _resolveEntryTitle(entry) {
+    if (entry.metadata?.name) return entry.metadata.name;
     if (entry.metadata?.entryName) return entry.metadata.entryName;
     if (!Array.isArray(entry.key)) return String(entry.key || '');
     return entry.key
@@ -45,6 +47,80 @@ function _resolveEntryTitle(entry) {
         .map(k => (typeof k === 'object' ? (k?.text || k?.keyword || '') : k))
         .filter(Boolean)
         .join(', ');
+}
+
+/**
+ * Apply bounded additive keyword tag boost to semantic lorebook entries
+ * (matching ChunkBase's applyQueryKeywordBoost formula, plus whole-word matching
+ * so curated lowercase single-word lorebook trigger keys boost reliably).
+ * @param {object[]} entries
+ * @param {string} queryText
+ * @param {object} settings
+ * @returns {number} Number of boosted entries
+ */
+function _applyLorebookKeywordBoost(entries, queryText, settings) {
+    if (!entries?.length || !queryText?.trim()) return 0;
+
+    const queryKeywordObjs = extractChatKeywords(queryText, {
+        baseWeight: settings?.keyword_boost_base_weight || 1.5,
+        settings,
+    });
+    const queryKeywordTexts = queryKeywordObjs.map(kw => kw.text.toLowerCase());
+
+    let boosted = 0;
+    for (const entry of entries) {
+        const rawKeywords = Array.isArray(entry.metadata?.keywords) && entry.metadata.keywords.length > 0
+            ? entry.metadata.keywords
+            : (Array.isArray(entry.key) ? entry.key : []);
+        if (!rawKeywords.length) continue;
+
+        const weightByText = new Map();
+        const chunkKeywords = [];
+        for (const kw of rawKeywords) {
+            const text = (typeof kw === 'object' ? (kw?.text || kw?.keyword) : kw)?.toLowerCase?.();
+            if (!text) continue;
+            chunkKeywords.push(text);
+            const w = typeof kw === 'object' && Number.isFinite(kw?.weight) ? kw.weight : 1.5;
+            weightByText.set(text, Math.max(weightByText.get(text) ?? 0, w));
+        }
+
+        const matched = matchChunkKeywords(chunkKeywords, queryKeywordTexts, queryText, { matchWholeWords: true });
+        if (matched.length > 0) {
+            const oldScore = entry.score ?? 0;
+            let maxWeight = 1.5;
+            for (const mk of matched) {
+                const w = weightByText.get(mk);
+                if (w && w > maxWeight) maxWeight = w;
+            }
+            const weightFactor = Math.max(0.85, Math.min(1.25, maxWeight / 1.5));
+            const bonus = Math.min(0.20, (0.10 + 0.03 * (matched.length - 1)) * weightFactor);
+            entry.originalScore = entry.originalScore ?? oldScore;
+            entry.score = Math.min(0.99, Math.max(oldScore, oldScore + bonus));
+            entry.keywordMatched = true;
+            entry.matchedQueryKeywords = matched;
+            boosted++;
+        }
+    }
+    return boosted;
+}
+
+/**
+ * Cap live-resolved lorebook entries to `topK` per collection (used after
+ * overfetching + resolveLiveEntries so dropped disabled/deleted entries are
+ * backfilled without exceeding the user's Top-K per Lorebook setting).
+ */
+function _capPerCollection(entries, topK) {
+    if (!Array.isArray(entries) || !(topK > 0)) return entries || [];
+    const counts = new Map();
+    const kept = [];
+    for (const entry of entries) {
+        const key = entry.registryKey || entry.collectionId || entry.lorebookName || '';
+        const count = counts.get(key) || 0;
+        if (count >= topK) continue;
+        counts.set(key, count + 1);
+        kept.push(entry);
+    }
+    return kept;
 }
 
 /**
@@ -57,9 +133,10 @@ function _resolveEntryTitle(entry) {
  * @param {string|null} keywordQuery - Focused last-user-message query for dual-query mode
  * @param {Array|null} preloadedCollections - Pre-fetched lorebook collections, if already fetched by the caller
  * @param {object|null} debugData - Optional SearchDebugData (ui/search-debug.js) to populate for the Search Debug modal
+ * @param {object} [options] - Optional retrieval controls ({ overfetchForLiveFilter?: boolean })
  * @returns {Promise<object[]>} Array of WI entries to activate { uid, key, content, score }
  */
-export async function getSemanticWorldInfoEntries(recentMessages, activeEntries, settings, keywordQuery = null, preloadedCollections = null, debugData = null) {
+export async function getSemanticWorldInfoEntries(recentMessages, activeEntries, settings, keywordQuery = null, preloadedCollections = null, debugData = null, options = {}) {
     if (!settings.enabled_world_info) {
         return [];
     }
@@ -86,6 +163,12 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
     const hybridActive = (supportsNativeHybrid && preferNative) || settings.keyword_scoring_method === 'hybrid';
     const threshold = hybridActive ? baseThreshold * 0.8 : baseThreshold;
     const topK = settings.world_info_top_k || 3;
+    const respectDisable = settings.world_info_respect_entry_disable !== false;
+    // When live-resolution will drop disabled/deleted entries afterward, overfetch 2x
+    // so disabled entries don't starve the user's Top-K budget (caller trims back to topK).
+    const queryTopK = (options?.overfetchForLiveFilter && respectDisable)
+        ? Math.min(topK * 2, 40)
+        : topK;
 
     // Use pre-fetched collections if provided (avoids double call from handleGenerationStarted)
     const lorebookCollections = preloadedCollections ?? await getEnabledLorebookCollections(settings, recentMessages);
@@ -112,7 +195,7 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
             const { collectionId: rawCollectionId } = resolveBackendForCollection(lookupKey);
 
             const queryResults = await Promise.all(
-                queryTexts.map((qt, qi) => queryCollection(lookupKey, qt, topK, settings, {
+                queryTexts.map((qt, qi) => queryCollection(lookupKey, qt, queryTopK, settings, {
                     ...(Array.isArray(queryVectors[qi]) && queryVectors[qi].length > 0 ? { queryVector: queryVectors[qi] } : {}),
                     ...(baseThreshold > 0 ? { minSimilarity: baseThreshold } : {}),
                 }).catch(() => null))
@@ -122,6 +205,8 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
             for (const result of queryResults) {
                 if (!result?.metadata) continue;
                 for (const meta of result.metadata) {
+                    // Respect Entry Editor chunk-level disable toggle
+                    if (meta.enabled === false) continue;
                     const uid = meta.entryUid ?? meta.uid ?? meta.hash;
                     if (uid == null || uid === '') continue;
                     const prev = bestByUid.get(uid);
@@ -167,7 +252,8 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
                 if (passesThreshold) {
                     const entry = {
                         uid: resolvedUid,
-                        key: meta.keywords || meta.entryName || [],
+                        hash: meta.hash ?? resolvedUid,
+                        key: meta.keywords || meta.name || meta.entryName || [],
                         content: stripKeywordTail(meta.text) || '',
                         score,
                         lorebookName: collection.name,
@@ -193,18 +279,44 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
         semanticEntries.push(...hits);
     }
 
-    // Sort by score descending
-    semanticEntries.sort((a, b) => b.score - a.score);
+    // Apply bounded additive keyword tag boost (matches ChunkBase + whole-word WI trigger tags)
+    const boostQueryText = dualQuery ? `${kq}\n${query}` : query;
+    const boostedCount = _applyLorebookKeywordBoost(semanticEntries, boostQueryText, settings);
+    if (boostedCount > 0) {
+        log.verbose(`VectFox WI: Boosted ${boostedCount}/${semanticEntries.length} lorebook entry/entries via keyword tag matches`);
+    }
+
+    // Sort by score descending (tie-break by originalScore)
+    semanticEntries.sort((a, b) => (b.score - a.score) || ((b.originalScore ?? b.score) - (a.originalScore ?? a.score)));
 
     // Deduplicate by (sourceName, entryUid) — multiple collections from the same lorebook
     // (different vectorization runs) can return the same entry. Keep the highest-scoring hit.
     const seenEntryKeys = new Set();
-    const uniqueEntries = semanticEntries.filter(e => {
+    let uniqueEntries = semanticEntries.filter(e => {
         const k = `${e.metadata?.sourceName ?? ''}\x00${e.metadata?.entryUid ?? e.uid}`;
         if (seenEntryKeys.has(k)) return false;
         seenEntryKeys.add(k);
         return true;
     });
+
+    // Respect chunk-level conditional activation rules authored in Entry Editor
+    const hasConditionalEntries = uniqueEntries.some(
+        e => e.metadata?.conditions?.enabled && e.metadata.conditions.rules?.length > 0
+    );
+    if (hasConditionalEntries) {
+        try {
+            const { applyChunkConditions } = await import('./conditional-activation.js');
+            if (typeof applyChunkConditions === 'function') {
+                const ctx = getContext();
+                const chatMessages = Array.isArray(ctx?.chat) && ctx.chat.length > 0
+                    ? ctx.chat
+                    : recentMessages.map(m => ({ mes: m }));
+                uniqueEntries = await applyChunkConditions(uniqueEntries, chatMessages, settings);
+            }
+        } catch (err) {
+            log.warn('VectFox WI: Chunk condition evaluation failed, continuing unfiltered:', err?.message || err);
+        }
+    }
 
     // Deduplicate with already active entries (avoid duplicates from keyword matching)
     const deduplicatedEntries = deduplicateWithActiveEntries(uniqueEntries, activeEntries);
@@ -244,7 +356,7 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
  * Get all enabled lorebook collections for semantic WI search.
  * @param {object} settings - VectFox settings
  * @param {string[]} [recentMessages] - Recent chat messages (oldest-first) for trigger/condition checks
- * @returns {Promise<Array<{id: string, name: string, sourceName: string|null}>>}
+ * @returns {Promise<Array<{id: string, name: string, sourceName: string|null, sourceType: string|null}>>}
  */
 async function getEnabledLorebookCollections(settings, recentMessages = []) {
     const listing = getCollectionListing(settings);
@@ -261,8 +373,9 @@ async function getEnabledLorebookCollections(settings, recentMessages = []) {
         if (!(await shouldCollectionActivate(entry.registryKey, context))) continue;
 
         const sourceName = entry.meta?.sourceName || null;
+        const sourceType = entry.meta?.sourceType || null;
         const name = sourceName || entry.collectionId;
-        collections.push({ id: entry.registryKey, name, sourceName });
+        collections.push({ id: entry.registryKey, name, sourceName, sourceType });
     }
 
     log.verbose(`VectFox WI: ${collections.length} lorebook collection(s) available for semantic search`);
@@ -345,23 +458,52 @@ export async function resolveLiveEntries(semanticEntries, settings) {
 }
 
 /**
- * Deduplicate semantic entries with already active entries
+ * Strip an optional leading `# <title>\n` heading from a vector-snapshot entry
+ * so content comparisons against ST's live entries (which lack `# Title`) match.
+ */
+function _stripLeadingHeading(text) {
+    return String(text || '').trim().replace(/^#{1,6}\s+[^\n]+\n+/, '').trim().toLowerCase();
+}
+
+/**
+ * Deduplicate semantic entries with already active entries.
+ * Scopes UID dedup by lorebook/world name when available so entry `uid: 0`
+ * from Lorebook A never drops semantic hit `uid: 0` from Lorebook B.
  * @param {object[]} semanticEntries - Entries from vector search
  * @param {object[]} activeEntries - Currently active WI entries (from keyword matching)
  * @returns {object[]} Deduplicated entries
  */
 function deduplicateWithActiveEntries(semanticEntries, activeEntries) {
-    const activeUids = new Set(activeEntries.map(e => e.uid));
-    const activeContents = new Set(activeEntries.map(e => e.content?.trim().toLowerCase()));
+    const activeWorldUids = new Set();
+    const activeBareUids = new Set();
+    const activeAllUids = new Set();
+    const activeContents = new Set();
+
+    for (const e of activeEntries || []) {
+        if (e.uid !== undefined && e.uid !== null) {
+            activeAllUids.add(e.uid);
+            const world = e.world || e.lorebookName || e.sourceName || e.metadata?.sourceName;
+            if (world) {
+                activeWorldUids.add(`${world}\x00${e.uid}`);
+            } else {
+                activeBareUids.add(e.uid);
+            }
+        }
+        const normContent = _stripLeadingHeading(e.content);
+        if (normContent) activeContents.add(normContent);
+    }
 
     return semanticEntries.filter(entry => {
-        // Skip if UID already active
-        if (activeUids.has(entry.uid)) {
+        const entryWorld = entry.metadata?.sourceName || entry.lorebookName;
+        if (entryWorld) {
+            if (activeWorldUids.has(`${entryWorld}\x00${entry.uid}`)) return false;
+            if (activeBareUids.has(entry.uid)) return false;
+        } else if (activeAllUids.has(entry.uid)) {
             return false;
         }
 
-        // Skip if content already active (fuzzy match)
-        const content = entry.content?.trim().toLowerCase();
+        // Skip if content already active (strip optional `# Title` header before compare)
+        const content = _stripLeadingHeading(entry.content);
         if (content && activeContents.has(content)) {
             return false;
         }
@@ -386,10 +528,10 @@ function _sanitizeLorebookName(name) {
 }
 
 /**
- * Find the registry key for a lorebook by name. Scans the registry instead of trying to
- * rebuild the exact ID — collection IDs include backend + handle + timestamp segments,
- * none of which can be known ahead of time during a lookup. We match on the lorebook
- * prefix + sanitized name segment.
+ * Find the registry key for a lorebook by name. Prefers an exact
+ * `meta.sourceName === lorebookName` match (newest first), then falls back to
+ * boundary-anchored ID matching (`_<sanitizedName>_(t)?<timestamp>$`) so short
+ * lorebook names like "World" don't false-match "My_World_2".
  *
  * @param {string} lorebookName
  * @param {object} settings
@@ -399,16 +541,45 @@ function _findLorebookRegistryEntry(lorebookName, settings) {
     const sanitizedName = _sanitizeLorebookName(lorebookName);
     if (!sanitizedName) return null;
     const lorebookPrefix = 'vf_lorebook_';
-    const nameNeedle = `_${sanitizedName}_`;
 
     // Honor caller-supplied registry (used by tests / synthetic snapshots);
     // otherwise read the module-global via getCollectionRegistry() like production.
     const registry = settings?.vectfox_collection_registry || getCollectionRegistry();
+    const lorebookKeys = [];
     for (const key of registry) {
-        // Registry keys can be "backend:collectionId" or bare "collectionId".
         const id = String(key).includes(':') ? String(key).split(':').slice(1).join(':') : String(key);
         const idLower = id.toLowerCase();
-        if (idLower.startsWith(lorebookPrefix) && idLower.includes(nameNeedle)) {
+        if (idLower.startsWith(lorebookPrefix)) {
+            lorebookKeys.push({ key, id, idLower });
+        }
+    }
+
+    // Pass 1: exact meta.sourceName match (newest createdAt wins if duplicates exist)
+    const exactMetaMatches = lorebookKeys.filter(({ key, id }) => {
+        const meta = getCollectionMeta(key) || getCollectionMeta(id);
+        return meta?.sourceName && meta.sourceName === lorebookName;
+    });
+    if (exactMetaMatches.length > 0) {
+        exactMetaMatches.sort((a, b) => {
+            const ma = getCollectionMeta(a.key) || getCollectionMeta(a.id) || {};
+            const mb = getCollectionMeta(b.key) || getCollectionMeta(b.id) || {};
+            return new Date(mb.createdAt || 0).getTime() - new Date(ma.createdAt || 0).getTime();
+        });
+        return exactMetaMatches[0].key;
+    }
+
+    // Pass 2: boundary-anchored match before trailing timestamp
+    const escaped = sanitizedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const timestampedRe = /_(?:t)?\d+$/;
+    const boundaryRe = new RegExp(`_${escaped}_(?:t)?\\d+$`);
+    for (const { key, idLower } of lorebookKeys) {
+        if (boundaryRe.test(idLower)) return key;
+    }
+
+    // Pass 3: legacy fallback ONLY for non-timestamped IDs (prevents "World" matching "My_World_2_1700...")
+    const nameNeedle = `_${sanitizedName}`;
+    for (const { key, idLower } of lorebookKeys) {
+        if (!timestampedRe.test(idLower) && (idLower.endsWith(nameNeedle) || idLower.includes(`${nameNeedle}_`))) {
             return key;
         }
     }
@@ -505,57 +676,84 @@ export function enhanceWorldInfoEntriesUI(lorebookName, entries, settings) {
 // EXPORT FOR ST INTEGRATION
 // ============================================================================
 
-/**
- * GENERATION_STARTED handler — runs the semantic lorebook query before ST's WI scan
- * and force-activates matching entries via WORLDINFO_FORCE_ACTIVATE. This lets ST
- * process them through its normal pipeline (budget, position, recursion, formatters)
- * with no dependency on handler registration order.
- *
- * Entries are identified by { world: sourceName, uid: entryUid } stored at vectorization
- * time. ST looks up the actual current lorebook entry content, so this path always
- * reflects the live lorebook rather than potentially stale vector-stored text.
- *
- * Known edge case: if a lorebook is renamed after vectorization, sourceName will not
- * match and the entry silently misses activation. Re-vectorizing fixes it.
- */
 // Staged semantic WI entries for the current generation so WORLD_INFO_ACTIVATED
 // can deduplicate them against ST's live keyword-activated World Info entries
 // before final prompt assembly.
 let _stagedSemanticWI = null;
 
-function _formatAndSetLorebookPrompt(entries, settings) {
-    const rawTexts = (entries || [])
-        .filter(e => e.content?.trim())
-        .map(e => {
-            const title = _resolveEntryTitle(e);
-            const content = e.content.trim();
-            return title ? `# ${title}\n${content}` : content;
-        });
+/**
+ * Format a single lorebook entry without duplicating an existing `# Title` header,
+ * and honor optional per-chunk `context` and `xmlTag` authored in Entry Editor.
+ */
+function _renderSingleLorebookEntry(e) {
+    const title = _resolveEntryTitle(e);
+    const content = e.content.trim();
+    // Avoid duplicating `# Title` when falling back to vector-stored text
+    // (which prepareLorebookContent already prefixed with `# Title\n`).
+    const headingMatch = content.match(/^#{1,6}\s+([^\n]+)/);
+    const alreadyHasTitle = Boolean(
+        title && headingMatch && headingMatch[1].trim().toLowerCase() === title.trim().toLowerCase()
+    );
+    let rendered = (title && !alreadyHasTitle) ? `# ${title}\n${content}` : content;
+
+    const chunkContext = typeof e.metadata?.context === 'string' ? e.metadata.context.trim() : '';
+    if (chunkContext) {
+        rendered = `[${substituteParams(chunkContext)}]\n${rendered}`;
+    }
+    const chunkTag = typeof e.metadata?.xmlTag === 'string'
+        ? e.metadata.xmlTag.trim().replace(/[^a-zA-Z0-9_-]/g, '')
+        : '';
+    if (chunkTag) {
+        rendered = `<${chunkTag}>\n${rendered}\n</${chunkTag}>`;
+    }
+    return rendered;
+}
+
+/**
+ * Format lorebook entries with soft token-budget enforcement. Shared by live
+ * injection (_formatAndSetLorebookPrompt) and the Query Tester (runLorebookWIDryRun)
+ * so both paths produce identical prompt output.
+ */
+function _formatLorebookEntries(entries, settings) {
+    const valid = (entries || []).filter(e => e.content?.trim());
+    const renderedPairs = valid.map(e => ({ entry: e, text: _renderSingleLorebookEntry(e) }));
 
     const maxTokens = Number(settings?.world_info_max_tokens_inject) || 0;
-    let entryTexts = rawTexts;
-    if (maxTokens > 0 && rawTexts.length > 1) {
+    let keptPairs = renderedPairs;
+    if (maxTokens > 0 && renderedPairs.length > 1) {
         const kept = [];
         let used = 0;
-        for (const text of rawTexts) {
-            const cost = Math.ceil(text.length / 4);
+        for (const pair of renderedPairs) {
+            const cost = Math.ceil(pair.text.length / 4);
             if (kept.length > 0 && used + cost > maxTokens) break;
-            kept.push(text);
+            kept.push(pair);
             used += cost;
         }
-        entryTexts = kept;
+        keptPairs = kept;
     }
 
-    if (!entryTexts.length) {
-        setExtensionPrompt(LOREBOOK_PROMPT_TAG, '', settings.position, settings.depth, false);
-        return { injectionText: '', count: 0 };
+    if (!keptPairs.length) {
+        return { injectionText: '', count: 0, keptEntries: [] };
     }
 
-    const xmlTag = settings.lorebook_xml_tag || 'VectFoxLorebook';
-    const injectionContent = entryTexts.join('\n\n');
+    const xmlTag = settings?.lorebook_xml_tag || 'VectFoxLorebook';
+    const injectionContent = keptPairs.map(p => p.text).join('\n\n');
     const injectionText = `<${xmlTag}>\n${injectionContent}\n</${xmlTag}>`;
+    return {
+        injectionText,
+        count: keptPairs.length,
+        keptEntries: keptPairs.map(p => p.entry),
+    };
+}
+
+function _formatAndSetLorebookPrompt(entries, settings) {
+    const { injectionText, count, keptEntries } = _formatLorebookEntries(entries, settings);
+    if (!count) {
+        setExtensionPrompt(LOREBOOK_PROMPT_TAG, '', settings.position, settings.depth, false);
+        return { injectionText: '', count: 0, keptEntries: [] };
+    }
     setExtensionPrompt(LOREBOOK_PROMPT_TAG, injectionText, settings.position, settings.depth, false);
-    return { injectionText, count: entryTexts.length };
+    return { injectionText, count, keptEntries };
 }
 
 /**
@@ -626,11 +824,14 @@ async function handleGenerationStarted(type, options, dryRun) {
 
         const debugData = createDebugData();
         debugData.source = 'lorebook-wi';
+        const topK = settings.world_info_top_k || 3;
 
         let semanticEntries;
         try {
             semanticEntries = await AsyncUtils.timeout(
-                getSemanticWorldInfoEntries(recentMessages, [], settings, keywordQuery, lorebookCollections, debugData),
+                getSemanticWorldInfoEntries(recentMessages, [], settings, keywordQuery, lorebookCollections, debugData, {
+                    overfetchForLiveFilter: true,
+                }),
                 RETRIEVAL_TIMEOUT_MS,
                 'Lorebook WI retrieval timed out',
             );
@@ -646,8 +847,10 @@ async function handleGenerationStarted(type, options, dryRun) {
             return;
         }
 
-        // Swap vector-snapshot text for live lorebook content; drop deleted/disabled entries.
-        const liveEntries = await resolveLiveEntries(semanticEntries, settings);
+        // Swap vector-snapshot text for live lorebook content; drop deleted/disabled entries,
+        // then trim each collection back to topK (backfilling any dropped disabled entries).
+        const resolvedLive = await resolveLiveEntries(semanticEntries, settings);
+        const liveEntries = _capPerCollection(resolvedLive, topK);
         if (!liveEntries.length) {
             setLastSearchDebug(debugData);
             return;
@@ -656,7 +859,7 @@ async function handleGenerationStarted(type, options, dryRun) {
         // Stage for same-turn deduplication if ST fires WORLD_INFO_ACTIVATED
         _stagedSemanticWI = { entries: liveEntries, settings };
 
-        const { injectionText, count } = _formatAndSetLorebookPrompt(liveEntries, settings);
+        const { injectionText, count, keptEntries } = _formatAndSetLorebookPrompt(liveEntries, settings);
         if (!count) {
             _stagedSemanticWI = null;
             setLastSearchDebug(debugData);
@@ -666,7 +869,7 @@ async function handleGenerationStarted(type, options, dryRun) {
         const xmlTag = settings.lorebook_xml_tag || 'VectFoxLorebook';
         log.verbose(`VectFox: Injected ${count} lorebook entries to <${xmlTag}>`);
 
-        debugData.stages.injected = liveEntries.filter(e => e.content?.trim()).map(e => ({
+        debugData.stages.injected = keptEntries.map(e => ({
             hash: e.uid,
             text: e.content,
             score: e.score,
@@ -721,10 +924,13 @@ export async function runLorebookWIDryRun({ chat, testMessage, settings }) {
     const lorebookCollections = await getEnabledLorebookCollections(settings, triggerMessages);
     if (!lorebookCollections.length) return { injectionText: null, entryCount: 0, noCollections: true };
 
+    const topK = settings.world_info_top_k || 3;
     let semanticEntries;
     try {
         semanticEntries = await AsyncUtils.timeout(
-            getSemanticWorldInfoEntries(queryMessages, [], settings, trimmedTest || null, lorebookCollections),
+            getSemanticWorldInfoEntries(queryMessages, [], settings, trimmedTest || null, lorebookCollections, null, {
+                overfetchForLiveFilter: true,
+            }),
             RETRIEVAL_TIMEOUT_MS,
             'Lorebook WI retrieval timed out',
         );
@@ -734,21 +940,17 @@ export async function runLorebookWIDryRun({ chat, testMessage, settings }) {
     }
     if (!semanticEntries.length) return { injectionText: null, entryCount: 0 };
 
-    // Same live-resolution as the real injection path, so the tester shows real behavior.
-    const liveEntries = await resolveLiveEntries(semanticEntries, settings);
+    // Same live-resolution + per-collection cap + token-budget formatting as live injection.
+    const resolvedLive = await resolveLiveEntries(semanticEntries, settings);
+    const liveEntries = _capPerCollection(resolvedLive, topK);
     if (!liveEntries.length) return { injectionText: null, entryCount: 0 };
 
-    const entryTexts = liveEntries.filter(e => e.content?.trim()).map(e => {
-        const title = _resolveEntryTitle(e);
-        const content = e.content.trim();
-        return title ? `# ${title}\n${content}` : content;
-    });
-    if (!entryTexts.length) return { injectionText: null, entryCount: 0 };
+    const { injectionText, count } = _formatLorebookEntries(liveEntries, settings);
+    if (!count) return { injectionText: null, entryCount: 0 };
 
-    const xmlTag = settings.lorebook_xml_tag || 'VectFoxLorebook';
     return {
-        injectionText: `<${xmlTag}>\n${entryTexts.join('\n\n')}\n</${xmlTag}>`,
-        entryCount: entryTexts.length,
+        injectionText,
+        entryCount: count,
     };
 }
 

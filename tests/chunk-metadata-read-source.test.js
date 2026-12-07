@@ -40,7 +40,7 @@ function mergeChunkRead(chunk) {
         keywords,
         conditions: dbMeta.conditions || stored.conditions || { enabled: false, logic: 'AND', rules: [] },
         chunkLinks: dbMeta.chunkLinks || stored.chunkLinks || [],
-        name: pickStr(dbMeta.name, stored.name) ?? null,
+        name: pickStr(dbMeta.name, pickStr(stored.name, pickStr(dbMeta.entryName, dbMeta.pageTitle))) ?? null,
         context: pickStr(dbMeta.context, stored.context) ?? '',
         xmlTag: pickStr(dbMeta.xmlTag, stored.xmlTag) ?? '',
         position: pick(dbMeta.position, stored.position) ?? null,
@@ -122,6 +122,12 @@ describe('getChunkData merge — backend-first with ext_settings fallback', () =
         expect(r.name).toBeNull();
         expect(r.context).toBe('');
         expect(r.position).toBeNull();
+    });
+
+    it('falls back to dbMeta.entryName and dbMeta.pageTitle for lorebook/wiki titles when name is unset', () => {
+        expect(mergeChunkRead({ metadata: { entryName: 'Dragon Queen' }, _stored: {} }).name).toBe('Dragon Queen');
+        expect(mergeChunkRead({ metadata: { pageTitle: 'Wiki Page' }, _stored: {} }).name).toBe('Wiki Page');
+        expect(mergeChunkRead({ metadata: { name: 'Custom Name', entryName: 'Dragon Queen' }, _stored: {} }).name).toBe('Custom Name');
     });
 });
 

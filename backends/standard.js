@@ -494,10 +494,12 @@ export class StandardBackend extends VectorBackend {
      * Query a collection for similar vectors
      * Uses native ST API
      */
-    async queryCollection(collectionId, searchText, topK, settings, queryVector = null) {
+    async queryCollection(collectionId, searchText, topK, settings, queryVector = null, thresholdOverride = null) {
         const model = getModelFromSettings(settings);
         const source = settings.source || 'transformers';
-        const threshold = settings.score_threshold || 0.0;
+        const threshold = typeof thresholdOverride === 'number' && thresholdOverride >= 0
+            ? thresholdOverride
+            : (settings.score_threshold || 0.0);
 
         // Registry keys arrive as "backend:collectionId". Strip the backend prefix
         // to get the bare ID the Similharity plugin expects.

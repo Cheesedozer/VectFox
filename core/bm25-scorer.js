@@ -531,9 +531,13 @@ export class BM25Scorer {
                         allTokens.push(...titleTokens);
                     }
                 }
-                // Tag tokens (4x weight) - high weight since tags are curated keywords
+                // Tag tokens (4x weight) - high weight since tags are curated keywords.
+                // Tags may be plain strings or VectFox { text, weight } keyword objects.
                 if (doc.tags && Array.isArray(doc.tags)) {
-                    const tagTokens = doc.tags.flatMap(tag => tokenize(tag));
+                    const tagTokens = doc.tags.flatMap(tag => {
+                        const raw = typeof tag === 'string' ? tag : (tag?.text || tag?.keyword || '');
+                        return raw ? tokenize(raw) : [];
+                    });
                     for (let i = 0; i < 4; i++) {
                         allTokens.push(...tagTokens);
                     }
@@ -721,14 +725,22 @@ export function applyBM25Scoring(results, query, options = {}) {
         alpha = 0.5,  // Weight for vector similarity
         beta = 0.5,   // Weight for BM25 score
         queryTokens: preTokenized = null,  // Pre-computed tokens (CJK-aware); bypasses internal tokenize()
-        corpusStats = null  // When provided, IDF uses full-corpus N + df (see core/corpus-stats.js)
+        corpusStats = null,  // When provided, IDF uses full-corpus N + df (see core/corpus-stats.js)
+        fieldBoosting = true, // Enable 4x title/tag boost whenever results carry title/tags metadata
     } = options;
 
     const idfMode = corpusStats ? 'corpus' : 'local';
     log.verbose(`[BM25] Applying BM25 scoring to ${results.length} results (k1=${k1}, b=${b}, α=${alpha}, β=${beta}, idf=${idfMode})`);
 
+    // Surface title + tags from metadata so Standard A1 benefits from 4x field boosting
+    const docsForScorer = results.map(r => ({
+        ...r,
+        title: r.title || r.metadata?.name || r.metadata?.entryName || r.metadata?.title || '',
+        tags: Array.isArray(r.tags) && r.tags.length > 0 ? r.tags : (r.metadata?.keywords || []),
+    }));
+
     // Create BM25 scorer
-    const scorer = createBM25Scorer(results, { k1, b, corpusStats });
+    const scorer = createBM25Scorer(docsForScorer, { k1, b, fieldBoosting, corpusStats });
 
     // Score all results — use pre-tokenized tokens when available (caller handles CJK + stemming)
     const queryTokens = preTokenized && preTokenized.length > 0 ? preTokenized : tokenize(query);

@@ -70,7 +70,9 @@ export async function detectLorebookRenames(collections) {
     // If world_names is empty we can't distinguish "renamed" from "module not loaded yet" — skip.
     if (!worldNames.length) return [];
 
-    return collections.filter(c => c.sourceName && !worldNames.includes(c.sourceName));
+    // Standalone uploaded files (sourceType === 'file') were never in ST's world_names;
+    // don't flag them as renamed/deleted on every generation.
+    return collections.filter(c => c.sourceName && c.sourceType !== 'file' && !worldNames.includes(c.sourceName));
 }
 
 /**

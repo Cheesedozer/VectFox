@@ -121,11 +121,48 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
             }
         }
         if (!chunks) {
-            chunks = await chunkText(preparedContent.text || preparedContent, {
-                strategy: settings.strategy || type.defaultStrategy,
-                chunkSize: settings.chunkSize || type.defaults.chunkSize,
-                batchSize: settings.batchSize || 4,
-            });
+            const effectiveStrategy = settings.strategy || type.defaultStrategy;
+            const effectiveChunkSize = settings.chunkSize || type.defaults.chunkSize;
+            const effectiveBatchSize = settings.batchSize || 4;
+
+            if (contentType === 'lorebook' && preparedContent.type === 'combined' && Array.isArray(preparedContent.entries) && preparedContent.entries.length > 0) {
+                // Chunk each lorebook entry with the chosen text strategy (paragraph/adaptive)
+                // so chunks never bleed across unrelated entries and every chunk retains its
+                // entryIndex -> entryName, entryUid, and WI trigger keys.
+                const perEntryChunks = [];
+                for (let entryIndex = 0; entryIndex < preparedContent.entries.length; entryIndex++) {
+                    const entry = preparedContent.entries[entryIndex];
+                    const header = entry.comment || entry.name || entry.key?.[0] || '';
+                    const entryText = header ? `# ${header}\n${entry.content}` : entry.content;
+                    const entryParts = await chunkText(entryText, {
+                        strategy: effectiveStrategy,
+                        chunkSize: effectiveChunkSize,
+                        batchSize: effectiveBatchSize,
+                    });
+                    for (let partIdx = 0; partIdx < entryParts.length; partIdx++) {
+                        const part = entryParts[partIdx];
+                        perEntryChunks.push({
+                            text: part.text,
+                            metadata: {
+                                ...(part.metadata || {}),
+                                entryIndex,
+                                ...(entryParts.length > 1 ? { subChunkIndex: partIdx, subChunkTotal: entryParts.length } : {}),
+                            },
+                        });
+                    }
+                }
+                const total = perEntryChunks.length;
+                chunks = perEntryChunks.map((c, idx) => ({
+                    ...c,
+                    metadata: { ...c.metadata, chunkIndex: idx, totalChunks: total },
+                }));
+            } else {
+                chunks = await chunkText(preparedContent.text || preparedContent, {
+                    strategy: effectiveStrategy,
+                    chunkSize: effectiveChunkSize,
+                    batchSize: effectiveBatchSize,
+                });
+            }
         }
         throwIfAborted();
 
@@ -174,10 +211,25 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
         const effectiveSettings = resolveEffectiveSettings(settings);
         
         const enrichedChunks = enrichChunks(chunks, contentType, source, settings, preparedContent, VectFoxSettings);
-        const hashedChunks = enrichedChunks.map(chunk => ({
-            ...chunk,
-            hash: getStringHash(chunk.text),
-        }));
+        // Deterministic hash per chunk; if two entries render to identical text,
+        // disambiguate by entryUid/index so Qdrant/Vectra upserts never silently
+        // overwrite one entry with another.
+        const seenHashes = new Set();
+        const hashedChunks = enrichedChunks.map((chunk, idx) => {
+            let hash = getStringHash(chunk.text);
+            if (seenHashes.has(hash)) {
+                let attempt = 0;
+                const uidPart = chunk.metadata?.entryUid ?? idx;
+                while (seenHashes.has(hash)) {
+                    hash = getStringHash(`${chunk.text}\0uid:${uidPart}:${idx}:${attempt++}`);
+                }
+            }
+            seenHashes.add(hash);
+            return {
+                ...chunk,
+                hash,
+            };
+        });
 
         // Continue mode: skip chunks already present in the collection
         let finalChunks;
@@ -320,6 +372,7 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
         setCollectionMeta(registryKey, {
             contentType,
             sourceName,
+            sourceType: source.type || null,
             scope: settings.scope || 'character',
             chunkCount: finalChunks.length,
             createdAt: new Date().toISOString(),
@@ -341,14 +394,31 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
             recordReformatVectorization(settings.reformat.sourceHash, collectionId);
         }
 
+        const skippedEmpty = Number(preparedContent?.skippedEmpty) || 0;
+        const skippedCleaned = Number(preparedContent?.skippedCleaned) || 0;
+        const skippedTotal = skippedEmpty + skippedCleaned;
+        if (skippedTotal > 0) {
+            const parts = [];
+            if (skippedEmpty > 0) parts.push(`${skippedEmpty} empty`);
+            if (skippedCleaned > 0) parts.push(`${skippedCleaned} stripped by text cleaning`);
+            log.lifecycle(`VectFox: Skipped ${skippedTotal} lorebook entr${skippedTotal === 1 ? 'y' : 'ies'} (${parts.join(', ')}) out of ${preparedContent?.totalEntries ?? finalChunks.length + skippedTotal}`);
+        }
 
         throwIfAborted();
-        progressTracker.complete(true, `Vectorized ${finalChunks.length} chunks`);
+        const doneSummary = skippedTotal > 0
+            ? `Vectorized ${finalChunks.length} chunks (${skippedTotal} skipped: ${[skippedEmpty > 0 ? `${skippedEmpty} empty` : '', skippedCleaned > 0 ? `${skippedCleaned} cleaned` : ''].filter(Boolean).join(', ')})`
+            : `Vectorized ${finalChunks.length} chunks`;
+        progressTracker.complete(true, doneSummary);
 
         return {
             success: true,
             chunkCount: finalChunks.length,
             collectionId,
+            ...(skippedTotal > 0 ? {
+                totalEntries: preparedContent?.totalEntries,
+                skippedEmpty,
+                skippedCleaned,
+            } : {}),
         };
     } catch (error) {
         if (error?.name === 'AbortError') {
@@ -491,9 +561,10 @@ async function loadLorebookContent(lorebookName, context) {
             throw new Error(`Lorebook "${lorebookName}" has no entries`);
         }
 
-        const entries = Object.values(data.entries).filter(e => e.content);
+        const entries = Object.values(data.entries);
+        const nonEmptyCount = entries.filter(e => e && typeof e.content === 'string' && e.content.trim().length > 0).length;
 
-        log.lifecycle(`VectFox: Loaded lorebook "${lorebookName}" with ${entries.length} entries`);
+        log.lifecycle(`VectFox: Loaded lorebook "${lorebookName}" with ${entries.length} entries (${nonEmptyCount} non-empty)`);
 
         return {
             content: entries,
@@ -857,16 +928,23 @@ export function enrichChunks(chunks, contentType, source, settings, preparedCont
         let keywords = []; // Will hold {text, weight} objects
         let entryName = null;
         let entryUid = null;
+        let entryDisabled = undefined;
 
-        // For lorebooks with per_entry, get keywords from the entry
-        if (contentType === 'lorebook' && preparedContent.entries?.[index]) {
-            const entry = preparedContent.entries[index];
+        // For lorebooks, resolve the source entry via chunk.metadata.entryIndex
+        // (survives >6k-char oversize splits and paragraph/adaptive per-entry chunking)
+        // before falling back to raw chunk index.
+        const lorebookEntryIdx = chunk.metadata?.entryIndex ?? index;
+        if (contentType === 'lorebook' && preparedContent.entries?.[lorebookEntryIdx]) {
+            const entry = preparedContent.entries[lorebookEntryIdx];
             entryName = entry.comment || entry.name || entry.key?.[0] || 'Entry';
             entryUid = entry.uid;
+            entryDisabled = Boolean(entry.disable);
 
-            // Get explicit trigger keys (these are manually set, so use base weight)
+            // Explicit WI trigger keys are author-curated — give them the same +0.5
+            // priority bonus as Auto-Reformat terms and character names so Qdrant
+            // sparse encoding weights them above generic body words.
             const triggerKeys = extractLorebookKeywords(entry, VectFoxSettings);
-            keywords = triggerKeys.map(k => ({ text: k, weight: keywordBaseWeight }));
+            keywords = triggerKeys.map(k => ({ text: k, weight: keywordBaseWeight + 0.5 }));
 
             // Also get auto-extracted keywords with frequency-based weights
             if (keywordLevel !== 'off') {
@@ -953,6 +1031,7 @@ export function enrichChunks(chunks, contentType, source, settings, preparedCont
         // near-duplicate (e.g. "abiliti") collapse into one chip instead of both
         // surviving as separate near-duplicate tags.
         const dedupedKeywords = dedupeKeywordsByStem(keywords);
+        const resolvedName = chunk.metadata?.name || entryName || undefined;
 
         return {
             text: chunkText,
@@ -967,8 +1046,10 @@ export function enrichChunks(chunks, contentType, source, settings, preparedCont
                 ...(chunk.metadata || {}),
                 contentType,
                 sourceName: source.name || source.filename || 'Unknown',
+                ...(resolvedName ? { name: resolvedName } : {}),
                 entryName,
                 entryUid,
+                ...(entryDisabled !== undefined ? { entryDisabled } : {}),
                 keywordLevel,
                 keywordBaseWeight,
             },

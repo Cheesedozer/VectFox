@@ -839,7 +839,11 @@ export async function queryCollection(collectionId, searchText, topK, settings, 
     // Backend name for metrics — resolved backend wins, fall back to settings.
     const actualBackendName = resolved.backend || settings?.vector_backend || 'standard';
     try {
-        rawResults = await backend.queryCollection(bareCollectionId, effectiveQuery, overfetchAmount, settings, effectiveQueryVector);
+        const queryArgs = [bareCollectionId, effectiveQuery, overfetchAmount, settings, effectiveQueryVector];
+        if (typeof minSimilarity === 'number' && minSimilarity >= 0) {
+            queryArgs.push(minSimilarity);
+        }
+        rawResults = await backend.queryCollection(...queryArgs);
         const queryLatency = Date.now() - queryStart;
         recordQuery(actualBackendName, queryLatency);
         if (log.enabled('lifecycle')) {
@@ -1130,9 +1134,9 @@ export async function listChunks(collectionId, settings, options = {}) {
  * @param {string} newText - New text content
  * @param {object} settings - VectFox settings
  */
-export async function updateChunkText(collectionId, hash, newText, settings) {
+export async function updateChunkText(collectionId, hash, newText, settings, options = {}) {
     const backend = await getBackend(settings);
-    const result = await backend.updateChunkText(collectionId, hash, newText, settings);
+    const result = await backend.updateChunkText(collectionId, hash, newText, settings, options);
     _invalidateSavedHashesMetaCache(collectionId, `update chunk text (hash ${hash})`);
     return result;
 }
@@ -1143,10 +1147,11 @@ export async function updateChunkText(collectionId, hash, newText, settings) {
  * @param {number} hash - Chunk hash
  * @param {object} metadata - Metadata to update (keywords, enabled, etc.)
  * @param {object} settings - VectFox settings
+ * @param {object} [options] - Optional context ({ text, title, keywords }) for sparse vector re-encoding
  */
-export async function updateChunkMetadata(collectionId, hash, metadata, settings) {
+export async function updateChunkMetadata(collectionId, hash, metadata, settings, options = {}) {
     const backend = await getBackend(settings);
-    const result = await backend.updateChunkMetadata(collectionId, hash, metadata, settings);
+    const result = await backend.updateChunkMetadata(collectionId, hash, metadata, settings, options);
     _invalidateSavedHashesMetaCache(collectionId, `update chunk metadata (hash ${hash})`);
     return result;
 }

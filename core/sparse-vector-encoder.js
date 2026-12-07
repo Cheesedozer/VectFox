@@ -106,11 +106,15 @@ export function encodeSparseDocument({ text = '', title = '', keywords = [] } = 
         addTokens(title, 2);
     }
     if (Array.isArray(keywords) && keywords.length > 0) {
-        const kwText = keywords
-            .map(kw => (typeof kw === 'string' ? kw : (kw?.text || kw?.keyword || '')))
-            .filter(Boolean)
-            .join(' ');
-        if (kwText) addTokens(kwText, 1);
+        for (const kw of keywords) {
+            const kwText = typeof kw === 'string' ? kw : (kw?.text || kw?.keyword || '');
+            if (!kwText) continue;
+            const rawWeight = (typeof kw === 'object' && Number.isFinite(kw?.weight)) ? kw.weight : 1.0;
+            // Default/auto keywords (<= 1.5) stay at weight 1; curated/boosted tags
+            // (e.g. lorebook trigger keys at 2.0 or user-boosted tags up to 3.0) get 2x–3x.
+            const sparseWeight = rawWeight > 1.5 ? Math.min(3, Math.round(rawWeight)) : 1;
+            addTokens(kwText, sparseWeight);
+        }
     }
 
     if (freq.size === 0) {

@@ -88,6 +88,18 @@ function isEventBaseCollection() {
     return id.startsWith('vf_eventbase_') || id.includes('_eventbase_');
 }
 
+/**
+ * Lorebook collections are retrieved via the dedicated World Info pipeline
+ * (`core/world-info-integration.js`) into `<VectFoxLorebook>` with live ST
+ * content resolution. Per-chunk links, summaries, and custom injection
+ * position/depth don't apply to WI collections.
+ */
+function isLorebookCollection() {
+    if (currentResults?.collectionType === 'lorebook') return true;
+    const id = String(currentCollectionId || '').toLowerCase();
+    return id.startsWith('vf_lorebook_') || id.includes('_lorebook_');
+}
+
 // ============================================================================
 // CHUNK DATA HELPERS
 // ============================================================================
@@ -147,7 +159,7 @@ function getChunkData(chunk) {
         conditions: dbMeta.conditions || stored.conditions || { enabled: false, logic: 'AND', rules: [] },
         chunkLinks: dbMeta.chunkLinks || stored.chunkLinks || [],
         summaries: stored.summaries || [], // client-only (dual-vector summaries), unchanged
-        name: pickStr(dbMeta.name, stored.name) ?? null,
+        name: pickStr(dbMeta.name, pickStr(stored.name, pickStr(dbMeta.entryName, dbMeta.pageTitle))) ?? null,
         // Prompt context (existing)
         context: pickStr(dbMeta.context, stored.context) ?? '',
         xmlTag: pickStr(dbMeta.xmlTag, stored.xmlTag) ?? '',
@@ -209,9 +221,15 @@ async function saveAllChanges() {
         for (const [hash, updates] of pendingChanges) {
             let activeHash = hash;
             let savedText = undefined;
+            const currentChunk = allChunks.find(c => c.hash === hash);
+            const effectiveTitle = updates.name ?? currentChunk?.data?.name ?? currentChunk?.metadata?.entryName ?? '';
+            const effectiveKeywords = updates.keywords ?? currentChunk?.data?.keywords ?? [];
 
             if (typeof updates.text === 'string' && updates.text.trim().length > 0) {
-                const updateRes = await updateChunkText(currentCollectionId, hash, updates.text, currentSettings);
+                const updateRes = await updateChunkText(currentCollectionId, hash, updates.text, currentSettings, {
+                    title: effectiveTitle,
+                    keywords: effectiveKeywords,
+                });
                 savedText = updates.text;
                 if (updateRes && (updateRes.newHash != null || updateRes.hash != null)) {
                     activeHash = updateRes.newHash ?? updateRes.hash;
@@ -269,9 +287,18 @@ async function saveAllChanges() {
             delete metadataUpdates._newSummaries;
             delete metadataUpdates._deletedSummaries;
 
+            // Keep entryName synced when a chunk with an entryName is renamed
+            if ('name' in metadataUpdates && currentChunk?.metadata?.entryName !== undefined) {
+                metadataUpdates.entryName = metadataUpdates.name;
+            }
+
             if (Object.keys(metadataUpdates).length > 0) {
                 try {
-                    await updateChunkMetadata(currentCollectionId, activeHash, metadataUpdates, currentSettings);
+                    await updateChunkMetadata(currentCollectionId, activeHash, metadataUpdates, currentSettings, {
+                        text: savedText ?? currentChunk?.data?.text ?? currentChunk?.text ?? '',
+                        title: effectiveTitle,
+                        keywords: effectiveKeywords,
+                    });
                     allChunks.forEach(c => {
                         if (c.hash === activeHash) {
                             c.metadata = { ...(c.metadata || {}), ...metadataUpdates };
@@ -795,13 +822,17 @@ function renderDetailPanel() {
     const hasSummaries = data.summaries?.length > 0;
 
     // Feature gating — EventBase chat ignores per-chunk enabled/keywords/conditions/links
-    // (its retrieval re-ranks by importance/persist/recency). XML tag and injection
-    // position still apply because they're consumed at the post-retrieval injection stage.
+    // (its retrieval re-ranks by importance/persist/recency). Lorebook WI honors
+    // enabled, keywords, conditions, context, and XML tag, but injects through
+    // <VectFoxLorebook> at global WI position/depth without chunk links or summaries.
     const isEventBase = isEventBaseCollection();
+    const isLorebook = isLorebookCollection();
     const showEnabledToggle = !isEventBase;
     const showKeywords = !isEventBase;
     const showConditions = !isEventBase;
-    const showChunkLinks = !isEventBase;
+    const showChunkLinks = !isEventBase && !isLorebook;
+    const showSummaries = !isLorebook;
+    const showPositionControls = !isLorebook;
 
     panel.html(`
         <!-- Header -->
@@ -825,8 +856,8 @@ function renderDetailPanel() {
             </span>
             <span class="vectfox-info-divider">•</span>
             <span class="vectfox-info-item">
-                <span class="vectfox-info-label">from Message</span>
-                <span class="vectfox-info-value">#${chunk.index}</span>
+                <span class="vectfox-info-label">${isLorebook ? 'Entry' : 'from Message'}</span>
+                <span class="vectfox-info-value">#${isLorebook && chunk.metadata?.entryUid != null ? chunk.metadata.entryUid : chunk.index}</span>
             </span>
             <span class="vectfox-info-divider">•</span>
             <span class="vectfox-info-item vectfox-info-hash" title="Click to copy hash" id="VectFox_copy_hash">
@@ -839,7 +870,7 @@ function renderDetailPanel() {
             <!-- Text Block - Editable Textarea -->
             <div class="vectfox-detail-text-block">
                 <label class="vectfox-detail-text-label" for="VectFox_chunk_text">
-                    <i class="fa-solid fa-pen"></i> Entry text <span class="vectfox-section-hint">(edit directly, then click Save above)</span>
+                    <i class="fa-solid fa-pen"></i> Entry text <span class="vectfox-section-hint">${isLorebook ? '(updates search vector; live ST World Info text is injected at generation time)' : '(edit directly, then click Save above)'}</span>
                 </label>
                 <textarea class="vectfox-detail-text vectfox-detail-text-area" id="VectFox_chunk_text" rows="6">${StringUtils.escapeHtml(data.text)}</textarea>
                 <div class="vectfox-detail-text-meta">
@@ -924,6 +955,7 @@ function renderDetailPanel() {
                         <input type="text" class="vectfox-chunk-xmltag-input" id="VectFox_chunk_xmltag"
                                placeholder="e.g., secret" value="${StringUtils.escapeHtml(data.xmlTag || '')}">
                     </div>
+                    ${showPositionControls ? `
                     <div class="vectfox-context-injection-row">
                         <label>Injection position:</label>
                         <select id="VectFox_chunk_position" class="vectfox-chunk-position-select">
@@ -938,6 +970,7 @@ function renderDetailPanel() {
                         <input type="range" id="VectFox_chunk_depth" class="vectfox-chunk-depth-slider"
                                min="0" max="50" step="1" value="${data.depth ?? 2}">
                     </div>
+                    ` : ''}
                     <div class="vectfox-context-hint">Supports {{user}} and {{char}}. XML tag wraps just this chunk.</div>
                 </div>
             </div>
@@ -1027,6 +1060,7 @@ function renderDetailPanel() {
             ` : ''}
 
             <!-- Summaries Section -->
+            ${showSummaries ? `
             <div class="vectfox-detail-section">
                 <div class="vectfox-detail-section-title">Dual-Vector Summaries</div>
                 <div class="vectfox-detail-summaries">
@@ -1049,6 +1083,7 @@ function renderDetailPanel() {
                     <button class="vectfox-add-summary-btn" id="VectFox_add_summary">+ Add Summary</button>
                 </div>
             </div>
+            ` : ''}
         </div>
     `);
 

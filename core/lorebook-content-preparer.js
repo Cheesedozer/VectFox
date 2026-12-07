@@ -29,6 +29,8 @@ export function prepareLorebookContent(rawContent, settings) {
         return { text: '', type: 'empty' };
     }
 
+    const totalEntries = entries.length;
+
     // Two-pass filter — pre-clean drops entries that never had content
     // to begin with (no point running cleanText on null/undefined),
     // post-clean drops entries whose content was entirely stripped by
@@ -36,27 +38,40 @@ export function prepareLorebookContent(rawContent, settings) {
     // entry's `comment` header + auto-appended `[KEYWORDS: ...]` survives
     // as a "valid-looking" chunk with no real payload. See cleanContentOrNull
     // docstring for the 2026-05-24 regression that motivated this.
-    const validEntries = entries
-        .filter(e => e && e.content)
+    const withRawContent = entries.filter(e => e && typeof e.content === 'string' && e.content.trim().length > 0);
+    const skippedEmpty = totalEntries - withRawContent.length;
+
+    const validEntries = withRawContent
         .map(e => ({ ...e, content: cleanContentOrNull(e.content) }))
         .filter(e => e.content !== null);
+    const skippedCleaned = withRawContent.length - validEntries.length;
+
+    const formatEntry = (e) => {
+        const header = e.comment || e.name || e.key?.[0] || '';
+        return header ? `# ${header}\n${e.content}` : e.content;
+    };
 
     if (settings.strategy === 'per_entry') {
         return {
-            text: validEntries.map(e => {
-                const header = e.comment || e.name || e.key?.[0] || '';
-                return header ? `# ${header}\n${e.content}` : e.content;
-            }),
+            text: validEntries.map(formatEntry),
             type: 'per_entry',
             entries: validEntries,
             entryCount: validEntries.length,
+            totalEntries,
+            skippedEmpty,
+            skippedCleaned,
         };
     }
 
-    const combined = validEntries.map(e => {
-        const header = e.comment || e.name || e.key?.[0] || '';
-        return header ? `# ${header}\n${e.content}` : e.content;
-    }).join('\n\n---\n\n');
+    const combined = validEntries.map(formatEntry).join('\n\n---\n\n');
 
-    return { text: combined, type: 'combined', entryCount: validEntries.length };
+    return {
+        text: combined,
+        type: 'combined',
+        entries: validEntries,
+        entryCount: validEntries.length,
+        totalEntries,
+        skippedEmpty,
+        skippedCleaned,
+    };
 }

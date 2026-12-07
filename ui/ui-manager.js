@@ -1007,18 +1007,22 @@ export function renderSettings(containerId, settings, callbacks) {
                                         Activates World Info entries from <strong>vectorized lorebooks</strong> based on semantic similarity to recent chat messages. Complements keyword-based activation.
                                     </small>
 
-                                    <div style="display:flex; gap:12px;">
-                                        <div style="flex:1;">
+                                    <div style="display:flex; gap:12px; flex-wrap:wrap;">
+                                        <div style="flex:1; min-width:110px;">
                                             <label for="VectFox_world_info_threshold"><small>Score Threshold</small></label>
                                             <input id="VectFox_world_info_threshold" type="number" class="vectfox-input" min="0" max="1" step="0.01" />
                                         </div>
-                                        <div style="flex:1;">
+                                        <div style="flex:1; min-width:110px;">
                                             <label for="VectFox_world_info_top_k"><small>Top-K per Lorebook</small></label>
                                             <input id="VectFox_world_info_top_k" type="number" class="vectfox-input" min="1" max="20" />
                                         </div>
-                                        <div style="flex:1;">
+                                        <div style="flex:1; min-width:110px;">
                                             <label for="VectFox_world_info_query_depth"><small>Query Depth</small></label>
                                             <input id="VectFox_world_info_query_depth" type="number" class="vectfox-input" min="1" max="10" />
+                                        </div>
+                                        <div style="flex:1; min-width:120px;">
+                                            <label for="VectFox_world_info_max_tokens_inject" title="Soft token budget across all active lorebooks (0 = unlimited)"><small>Max Tokens (0 = ∞)</small></label>
+                                            <input id="VectFox_world_info_max_tokens_inject" type="number" class="vectfox-input" min="0" max="32000" step="100" />
                                         </div>
                                     </div>
 
@@ -1030,6 +1034,14 @@ export function renderSettings(containerId, settings, callbacks) {
                                             <button id="VectFox_wi_dump_registry" class="vectfox-btn-secondary">Dump Registry</button>
                                             <button id="VectFox_wi_apply_first" class="vectfox-btn-primary">Apply First Semantic Hit</button>
                                         </div>
+                                    </div>
+
+                                    <div class="vectfox-form-group" style="margin-top:10px;">
+                                        <label class="checkbox_label" for="VectFox_world_info_respect_entry_disable">
+                                            <input type="checkbox" id="VectFox_world_info_respect_entry_disable" />
+                                            <span>Skip entries disabled in SillyTavern World Info</span>
+                                        </label>
+                                        <small class="VectFox_hint">Checks the live lorebook before injection and drops entries currently toggled off in ST.</small>
                                     </div>
 
                                     <div class="vectfox-form-group" style="margin-top:10px;">
@@ -3397,6 +3409,19 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         max: 10,
         initialValue: settings.world_info_query_depth ?? 3,
     });
+
+    _bindNumberField('#VectFox_world_info_max_tokens_inject', 'world_info_max_tokens_inject', {
+        fallback: 1500,
+        min: 0,
+        max: 32000,
+        initialValue: settings.world_info_max_tokens_inject ?? 1500,
+    });
+
+    $('#VectFox_world_info_respect_entry_disable')
+        .prop('checked', settings.world_info_respect_entry_disable !== false)
+        .on('change', function() {
+            setSetting('world_info_respect_entry_disable', $(this).prop('checked'), { immediate: true });
+        });
 
     $('#VectFox_world_info_retrieval_popup')
         .prop('checked', settings.world_info_retrieval_popup === true)
