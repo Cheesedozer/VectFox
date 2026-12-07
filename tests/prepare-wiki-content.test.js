@@ -71,6 +71,8 @@ vi.mock('../core/keyword-boost.js', () => ({
     extractTextKeywords: vi.fn(() => []),
     extractChatKeywords: vi.fn(() => []),
     extractBM25Keywords: vi.fn(() => []),
+    buildCorpusDocumentFrequencies: vi.fn(() => ({ totalDocs: 0, df: new Map(), phraseDf: new Map() })),
+    extractCorpusKeywords: vi.fn(() => []),
     EXTRACTION_LEVELS: {},
     DEFAULT_EXTRACTION_LEVEL: 'balanced',
     DEFAULT_BASE_WEIGHT: 1.5,

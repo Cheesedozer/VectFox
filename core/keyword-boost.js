@@ -892,3 +892,476 @@ export function getOverfetchAmount(topK) {
     return Math.min(100, Math.max(10, topK * 2));
 }
 
+// ============================================================================
+// LOREBOOK CORPUS TF-IDF + MULTI-WORD PHRASE EXTRACTION
+// ============================================================================
+
+/**
+ * Common SillyTavern lorebook / character-card boilerplate field headers.
+ * Only line-leading `Label:` prefixes matching this set are stripped (keeping
+ * the actual field value intact) so legitimate `Entity Name: description` lines
+ * are never damaged.
+ */
+const TEMPLATE_FIELD_LABELS = new Set([
+    // English card / worldbook template headers
+    'name', 'full name', 'title', 'alias', 'aliases', 'nickname', 'nicknames',
+    'age', 'gender', 'sex', 'pronouns', 'race', 'species', 'class', 'role',
+    'occupation', 'job', 'rank', 'faction', 'affiliation', 'affiliations',
+    'location', 'home', 'origin', 'birthplace', 'residence',
+    'appearance', 'looks', 'physical description', 'visuals', 'clothing',
+    'outfit', 'attire', 'height', 'build', 'eyes', 'hair',
+    'personality', 'traits', 'temperament', 'demeanor', 'alignment', 'mannerisms',
+    'backstory', 'background', 'history', 'lore', 'biography', 'bio',
+    'description', 'overview', 'summary', 'details', 'key facts', 'info',
+    'relationships', 'allies', 'enemies', 'family', 'friends', 'rivals',
+    'likes', 'dislikes', 'hobbies', 'interests', 'goals', 'goal',
+    'motivation', 'motivations', 'fears', 'secrets', 'secret',
+    'skills', 'abilities', 'powers', 'magic', 'equipment', 'gear',
+    'weapons', 'items', 'inventory', 'strengths', 'weaknesses', 'flaws',
+    'quirks', 'habits', 'speech', 'voice', 'dialogue', 'quotes',
+    'notes', 'trivia', 'status', 'stats', 'attributes', 'tags', 'keywords',
+    'category', 'type', 'era', 'region', 'climate', 'population',
+    'government', 'economy', 'culture', 'religion', 'military', 'rumors',
+    'hooks', 'plot hooks',
+    // CJK card template headers (Traditional / Simplified / Japanese)
+    '外貌', '外觀', '外观', '性格', '背景', '簡介', '简介', '關係', '关系',
+    '能力', '技能', '裝備', '装备', '弱點', '弱点', '備註', '备注',
+    '設定', '设定', '年齡', '年龄', '性別', '性别', '種族', '种族',
+    '職業', '职业', '外見', 'プロフィール', '概要', '特徴', '関係性',
+]);
+
+/** Leading grammar / sentence-starter words trimmed from capitalized phrase matches. */
+const PHRASE_LEADING_STARTERS = new Set([
+    'the', 'a', 'an', 'this', 'that', 'these', 'those',
+    'when', 'while', 'where', 'whereas', 'whether', 'after', 'before', 'during',
+    'since', 'although', 'though', 'however', 'once', 'here', 'there',
+    'some', 'many', 'most', 'each', 'every', 'both', 'neither', 'either',
+    'with', 'from', 'into', 'onto', 'over', 'under', 'because', 'despite',
+    'within', 'without', 'across', 'through', 'between', 'among', 'beside',
+    'behind', 'beyond', 'inside', 'outside', 'around', 'against', 'toward',
+    'towards', 'upon', 'until', 'unless', 'still', 'even', 'only', 'just',
+    'very', 'much', 'more', 'also', 'then', 'thus', 'therefore', 'meanwhile',
+    'furthermore', 'moreover', 'instead', 'otherwise', 'perhaps', 'maybe',
+    'always', 'never', 'often', 'sometimes', 'usually', 'rarely',
+    'he', 'she', 'they', 'his', 'her', 'their', 'its', 'our', 'your', 'my',
+    'who', 'whom', 'whose', 'what', 'which', 'why', 'how',
+    'but', 'and', 'nor', 'yet', 'for', 'all', 'any', 'few', 'no', 'not',
+    'one', 'two', 'three', 'first', 'second', 'third', 'last', 'next',
+]);
+
+const PHRASE_CONNECTORS = new Set(['of', 'the', 'de', 'la', 'del', 'von', 'van', 'in', 'on', 'at', 'and', '&']);
+
+/**
+ * Strip boilerplate card field labels (e.g. `Appearance:`, `- **Personality**:`,
+ * `## Backstory`) while keeping all actual values intact.
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripTemplateFieldLabels(text) {
+    if (!text || typeof text !== 'string') return '';
+    return text
+        .split('\n')
+        .map(line => {
+            // Strip pure template markdown headings like "## Appearance" or "### Backstory"
+            const headingMatch = line.match(/^\s*#{1,6}\s+(.+?)\s*$/);
+            if (headingMatch) {
+                const normHeading = headingMatch[1].replace(/\*+|_+/g, '').trim().toLowerCase();
+                if (TEMPLATE_FIELD_LABELS.has(normHeading)) {
+                    return '';
+                }
+                return line;
+            }
+            // Strip line-leading `Label:` or `- **Label**:` when Label is a known template field
+            const labelMatch = line.match(/^(\s*(?:[-*•]\s+)?)(?:\*\*|__)?([^:\n：]{1,28}?)(?:\*\*|__)?\s*[:：]\s*(.*)$/);
+            if (labelMatch) {
+                const normLabel = labelMatch[2].replace(/\*+|_+/g, '').trim().toLowerCase();
+                if (TEMPLATE_FIELD_LABELS.has(normLabel)) {
+                    return labelMatch[3];
+                }
+            }
+            return line;
+        })
+        .join('\n');
+}
+
+function _cleanPhraseCandidate(raw, stopwords) {
+    if (!raw || typeof raw !== 'string') return null;
+    let phrase = raw
+        .replace(/\s*\(part\s+\d+\/\d+\)\s*$/i, '')
+        .replace(/['’]s\b/g, '')
+        .replace(/[^\p{L}\p{N}\s&'-]/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!phrase || phrase.length < 2 || phrase.length > 48) return null;
+
+    const lower = phrase.toLowerCase();
+    if (TEMPLATE_FIELD_LABELS.has(lower)) return null;
+
+    // CJK phrase: keep concise 2–20 char terms that aren't stopwords
+    if (CJK_CHAR_RE.test(phrase)) {
+        if (phrase.length < 2 || phrase.length > 20 || stopwords.has(phrase)) return null;
+        return phrase;
+    }
+
+    // Latin phrase: trim leading sentence-starter words (e.g. "The Silver Spire" → "silver spire")
+    const words = lower.split(/\s+/).filter(Boolean);
+    while (words.length > 0 && (PHRASE_LEADING_STARTERS.has(words[0]) || PHRASE_CONNECTORS.has(words[0]))) {
+        words.shift();
+    }
+    while (words.length > 0 && PHRASE_CONNECTORS.has(words[words.length - 1])) {
+        words.pop();
+    }
+    if (words.length < 2 || words.length > 5) return null;
+
+    // Require at least 2 non-stopword content tokens (excluding connectors)
+    const contentWords = words.filter(w => !PHRASE_CONNECTORS.has(w) && !stopwords.has(w) && w.length >= 2);
+    if (contentWords.length < 2) return null;
+
+    const cleaned = words.join(' ');
+    if (TEMPLATE_FIELD_LABELS.has(cleaned)) return null;
+    return cleaned;
+}
+
+/**
+ * Extract high-signal multi-word phrases and heading/bold concepts from an entry:
+ *  - Markdown headings (`# Title`, `## Subheading`)
+ *  - Concise bold phrases (`**Blood Moon**`, `**Aetherium Core**`)
+ *  - Capitalized multi-word proper-noun entities (`Silver Spire`, `Order of Ash`, `High Inquisitor Vane`)
+ *
+ * @param {string} text - Raw (pre-lowercased) entry text
+ * @param {Set<string>} stopwords
+ * @returns {{ phrases: Map<string, { count: number, sourceBoost: number }>, headingTokens: Set<string> }}
+ */
+export function extractKeyPhrases(text, stopwords) {
+    const phrases = new Map();
+    const headingTokens = new Set();
+    if (!text || typeof text !== 'string') return { phrases, headingTokens };
+
+    const recordPhrase = (phrase, sourceBoost) => {
+        if (!phrase) return;
+        const prev = phrases.get(phrase);
+        if (prev) {
+            prev.count += 1;
+            if (sourceBoost > prev.sourceBoost) prev.sourceBoost = sourceBoost;
+        } else {
+            phrases.set(phrase, { count: 1, sourceBoost });
+        }
+    };
+
+    // 1. Markdown headings (# Title, ## Section)
+    const headingRe = /^\s*#{1,6}\s+([^\n]+)$/gm;
+    let m;
+    while ((m = headingRe.exec(text)) !== null) {
+        const rawHeading = m[1].replace(/\*+|_+/g, '').replace(/\s*\(part\s+\d+\/\d+\)\s*$/i, '').trim();
+        if (!rawHeading || TEMPLATE_FIELD_LABELS.has(rawHeading.toLowerCase())) continue;
+
+        // Collect single tokens from headings so TF-IDF gives them a title boost
+        for (const tok of (rawHeading.toLowerCase().match(/\b[a-z]{3,}\b/g) || [])) {
+            if (!stopwords.has(tok)) headingTokens.add(tok);
+        }
+        for (const tok of extractCJKTokens(rawHeading)) {
+            if (!stopwords.has(tok)) headingTokens.add(tok);
+        }
+
+        const cleaned = _cleanPhraseCandidate(rawHeading, stopwords);
+        if (cleaned) recordPhrase(cleaned, 1.8);
+    }
+
+    // 2. Concise bold phrases (**...** / __...__)
+    const boldRe = /(?:\*\*([^*\n]{2,48})\*\*|__([^_\n]{2,48})__)/g;
+    while ((m = boldRe.exec(text)) !== null) {
+        const inner = (m[1] ?? m[2]).trim();
+        if (!inner || /[:：.!?。！？]$/.test(inner)) continue;
+        if (TEMPLATE_FIELD_LABELS.has(inner.toLowerCase())) continue;
+
+        const cleaned = _cleanPhraseCandidate(inner, stopwords);
+        if (cleaned) recordPhrase(cleaned, 1.5);
+    }
+
+    // 3. Capitalized multi-word proper-noun phrases (e.g. "Silver Spire", "Order of Ash", "High Inquisitor Vane")
+    // Strip markdown bold/italic markers and parentheticals before scanning so formatting doesn't split names.
+    const entityScan = stripTemplateFieldLabels(text)
+        .replace(/^\s*#{1,6}\s+/gm, '')
+        .replace(/\([^)]*\)/g, ' ')
+        .replace(/\*+/g, '');
+    const properPhraseRe = /\b([A-Z][a-z'’-]{1,}(?:(?:[ \t]+(?:of|the|de|la|del|von|van|in|on|at|and|&))*[ \t]+[A-Z][a-z'’-]{1,}){1,3})\b/g;
+    while ((m = properPhraseRe.exec(entityScan)) !== null) {
+        const cleaned = _cleanPhraseCandidate(m[1], stopwords);
+        if (cleaned) recordPhrase(cleaned, 1.4);
+    }
+
+    return { phrases, headingTokens };
+}
+
+/**
+ * Shared pre-tokenization cleaner for corpus DF and per-entry TF-IDF so both
+ * passes produce identical normalized stems.
+ */
+function _tokenizeEntryForCorpus(rawText, stopwords, effectiveHeaderSize = null) {
+    let text = String(rawText || '');
+    text = text.replace(/\s*\[keywords?[:\s][^\]]*\]/gi, '').trimEnd();
+    text = text.replace(NON_CJK_BRACKET_RE, ' ');
+    text = stripTemplateFieldLabels(text);
+
+    // Strip parenthetical citations and italicized examples (consistent with extractTextKeywords)
+    let cleanedText = text.replace(/\([^)]+\)/g, ' ');
+    cleanedText = cleanedText.replace(/\*[^*]+\*/g, ' ');
+    cleanedText = cleanedText.replace(/'s\b/g, '');
+
+    const scanArea = effectiveHeaderSize ? cleanedText.substring(0, effectiveHeaderSize) : cleanedText;
+
+    const properNouns = new Set();
+    const shortProperOrAcronymTokens = [];
+    const capitalizedPattern = /\b[A-Z][a-z]{2,}\b/g;
+    let match;
+    while ((match = capitalizedPattern.exec(scanArea)) !== null) {
+        const lower = match[0].toLowerCase();
+        properNouns.add(lower);
+        if (lower.length === 3) shortProperOrAcronymTokens.push(lower);
+    }
+    const acronymPattern = /\b[A-Z][A-Z0-9]{1,11}\b/g;
+    while ((match = acronymPattern.exec(scanArea)) !== null) {
+        const lower = match[0].toLowerCase();
+        properNouns.add(lower);
+        if (lower.length < 4) shortProperOrAcronymTokens.push(lower);
+    }
+
+    const topicWords = (scanArea.toLowerCase().match(/\b[a-z]{4,}\b/g) || [])
+        .concat(shortProperOrAcronymTokens)
+        .concat(extractCJKTokens(scanArea));
+
+    const wordCounts = new Map();
+    const surfaceForms = new Map();
+    for (const word of topicWords) {
+        if (stopwords.has(word)) continue;
+        const stemmed = properNouns.has(word) ? word : porterStemmer(word);
+        wordCounts.set(stemmed, (wordCounts.get(stemmed) || 0) + 1);
+        recordSurfaceForm(surfaceForms, stemmed, word);
+    }
+
+    return { scanArea, wordCounts, surfaceForms, properNouns };
+}
+
+/**
+ * Build book-wide / corpus-wide document frequencies across all entries of a
+ * lorebook so `extractCorpusKeywords` can down-weight setting-wide terms
+ * (e.g. "magic", "empire", "kingdom") and elevate entry-specific terms.
+ *
+ * @param {Array<string|{text?: string, content?: string, comment?: string, name?: string}>} documents
+ * @param {object} [settings]
+ * @returns {{ totalDocs: number, df: Map<string, number>, phraseDf: Map<string, number> }}
+ */
+export function buildCorpusDocumentFrequencies(documents, settings = null) {
+    const df = new Map();
+    const phraseDf = new Map();
+    if (!Array.isArray(documents) || documents.length === 0) {
+        return { totalDocs: 0, df, phraseDf };
+    }
+
+    const stopwords = getCombinedStopwords(settings);
+    let totalDocs = 0;
+
+    for (const doc of documents) {
+        let raw = '';
+        if (typeof doc === 'string') {
+            raw = doc;
+        } else if (doc && typeof doc === 'object') {
+            const header = doc.comment || doc.name || doc.key?.[0] || '';
+            const body = doc.text || doc.content || '';
+            raw = header && !String(body).startsWith('#') ? `# ${header}\n${body}` : String(body);
+        }
+        if (!raw.trim()) continue;
+        totalDocs++;
+
+        const { wordCounts } = _tokenizeEntryForCorpus(raw, stopwords, null);
+        for (const term of wordCounts.keys()) {
+            df.set(term, (df.get(term) || 0) + 1);
+        }
+
+        const { phrases } = extractKeyPhrases(raw, stopwords);
+        for (const phrase of phrases.keys()) {
+            phraseDf.set(phrase, (phraseDf.get(phrase) || 0) + 1);
+        }
+    }
+
+    return { totalDocs, df, phraseDf };
+}
+
+/**
+ * Extract high-signal keywords from a lorebook entry using:
+ *  1. Book-wide TF-IDF (suppresses setting-global words appearing across many entries)
+ *  2. Multi-word proper-noun, markdown heading, and bold phrase extraction
+ *  3. Boilerplate card template-label stripping (`Appearance:`, `Personality:`, etc.)
+ *
+ * Falls back cleanly to single-document scoring when `corpusStats` is omitted
+ * or has fewer than 2 documents.
+ *
+ * @param {string} text - Entry text (may include leading `# Title\n`)
+ * @param {object} [options]
+ * @param {string} [options.level='balanced']
+ * @param {number} [options.baseWeight=1.5]
+ * @param {object} [options.settings]
+ * @param {{ totalDocs: number, df: Map<string, number>, phraseDf?: Map<string, number> }} [options.corpusStats]
+ * @param {string} [options.title]
+ * @returns {Array<{text: string, weight: number, frequency?: number, tfidf?: number, isPhrase?: boolean}>}
+ */
+export function extractCorpusKeywords(text, options = {}) {
+    if (!text || typeof text !== 'string' || !text.trim()) return [];
+
+    const level = options.level || DEFAULT_EXTRACTION_LEVEL;
+    const baseWeight = options.baseWeight || DEFAULT_BASE_WEIGHT;
+    const config = EXTRACTION_LEVELS[level];
+    if (!config || !config.enabled) return [];
+
+    const effectiveHeaderSize = getEffectiveHeaderSize(config, level, options.settings);
+    const stopwords = getCombinedStopwords(options.settings);
+    const cjkTokenizerMode = getCjkTokenizerMode();
+    const isJapaneseMode = cjkTokenizerMode === CJK_TOKENIZER_MODES.tiny_segmenter;
+    const isTraditionalChineseMode = cjkTokenizerMode === CJK_TOKENIZER_MODES.jieba_tw;
+    const isSimplifiedChineseMode = cjkTokenizerMode === CJK_TOKENIZER_MODES.jieba;
+
+    const corpusStats = options.corpusStats || null;
+    const totalDocs = corpusStats?.totalDocs || 0;
+    const useCorpusIdf = totalDocs >= 2 && corpusStats?.df instanceof Map;
+
+    const computeIdf = (docFreq) => {
+        if (!useCorpusIdf) return 1.0;
+        const safeDf = Math.max(1, docFreq || 1);
+        let idf = Math.log((totalDocs + 1) / (safeDf + 1)) + 0.5;
+        // Heavily suppress world-global words appearing in >50% of entries
+        if (totalDocs >= 5 && (safeDf / totalDocs) > 0.5) {
+            idf *= 0.25;
+        }
+        return idf;
+    };
+
+    // 1. Extract multi-word phrases (headings, bold concepts, capitalized entities) from raw text
+    const phraseInput = effectiveHeaderSize ? text.substring(0, effectiveHeaderSize) : text;
+    const { phrases, headingTokens } = extractKeyPhrases(phraseInput, stopwords);
+    if (options.title && typeof options.title === 'string') {
+        const cleanTitle = options.title.replace(/\s*\(part\s+\d+\/\d+\)\s*$/i, '').trim();
+        for (const tok of (cleanTitle.toLowerCase().match(/\b[a-z]{3,}\b/g) || [])) {
+            if (!stopwords.has(tok)) headingTokens.add(tok);
+        }
+        for (const tok of extractCJKTokens(cleanTitle)) {
+            if (!stopwords.has(tok)) headingTokens.add(tok);
+        }
+        const cleanedTitlePhrase = _cleanPhraseCandidate(cleanTitle, stopwords);
+        if (cleanedTitlePhrase && !phrases.has(cleanedTitlePhrase)) {
+            phrases.set(cleanedTitlePhrase, { count: 1, sourceBoost: 1.8 });
+        }
+    }
+
+    const phraseCandidates = [];
+    for (const [phrase, info] of phrases.entries()) {
+        const phraseDocFreq = corpusStats?.phraseDf?.get(phrase) ?? 1;
+        const idf = computeIdf(phraseDocFreq);
+        const tf = 1 + Math.log(info.count);
+        phraseCandidates.push({
+            text: phrase,
+            score: tf * idf * info.sourceBoost,
+            frequency: info.count,
+            isPhrase: true,
+        });
+    }
+    phraseCandidates.sort((a, b) => b.score - a.score);
+
+    // 2. Single-word & CJK TF-IDF scoring
+    const { scanArea, wordCounts, surfaceForms, properNouns } = _tokenizeEntryForCorpus(text, stopwords, effectiveHeaderSize);
+    const termCandidates = [];
+
+    for (const [stem, count] of wordCounts.entries()) {
+        if (count < config.minFrequency) continue;
+        if (!shouldKeepCjkKeyword(stem, count, isJapaneseMode, isTraditionalChineseMode, isSimplifiedChineseMode)) continue;
+
+        const display = resolveDisplayText(stem, surfaceForms);
+        const idf = computeIdf(corpusStats?.df?.get(stem) ?? 1);
+        const tf = 1 + Math.log(count);
+        const properBoost = properNouns.has(stem) || properNouns.has(display) ? 1.35 : 1.0;
+        const titleBoost = (headingTokens.has(stem) || headingTokens.has(display)) ? 1.5 : 1.0;
+
+        termCandidates.push({
+            text: display,
+            score: tf * idf * properBoost * titleBoost,
+            frequency: count,
+            isPhrase: false,
+        });
+    }
+
+    // Compound terms (e.g. "divine/time", "time_flow")
+    const compoundMatches = scanArea.match(/\b\w+[/_]\w+\b/gi) || [];
+    for (const compound of compoundMatches) {
+        const normalized = compound.toLowerCase().replace(/[/_]/g, '_');
+        if (normalized.length >= 4 && !stopwords.has(normalized)) {
+            termCandidates.push({
+                text: normalized,
+                score: computeIdf(1) * 1.2,
+                frequency: 1,
+                isPhrase: false,
+            });
+        }
+    }
+
+    termCandidates.sort((a, b) => b.score - a.score);
+
+    // 3. CJK bracket-enclosed explicit concept markers (【...】 / [CJK]) — highest priority
+    const bracketTerms = extractBracketTerms(scanArea).filter(t => !stopwords.has(t));
+
+    // 4. Merge: bracket terms + capped multi-word phrases + top distinctive single/CJK terms
+    const maxPhrases = Math.max(2, Math.floor(config.maxKeywords * 0.45));
+    const selected = [];
+    const seen = new Set();
+
+    for (const term of bracketTerms) {
+        if (seen.has(term)) continue;
+        seen.add(term);
+        selected.push({ text: term, weight: MAX_KEYWORD_WEIGHT, frequency: 1, isPhrase: false, _pinned: true });
+        if (selected.length >= config.maxKeywords) break;
+    }
+
+    let phraseCount = 0;
+    for (const p of phraseCandidates) {
+        if (selected.length >= config.maxKeywords || phraseCount >= maxPhrases) break;
+        if (seen.has(p.text)) continue;
+        seen.add(p.text);
+        selected.push(p);
+        phraseCount++;
+    }
+
+    for (const t of termCandidates) {
+        if (selected.length >= config.maxKeywords) break;
+        if (seen.has(t.text)) continue;
+        seen.add(t.text);
+        selected.push(t);
+    }
+
+    // Normalize non-pinned scores cleanly into [baseWeight, Math.min(MAX_KEYWORD_WEIGHT, baseWeight + 0.7)]
+    const unpinned = selected.filter(s => !s._pinned);
+    const maxScore = unpinned.reduce((max, s) => Math.max(max, s.score || 0), 0) || 1;
+    const weightSpan = Math.min(MAX_KEYWORD_WEIGHT - baseWeight, 0.7);
+
+    const finalResults = selected.map(item => {
+        if (item._pinned) {
+            return { text: item.text, weight: item.weight, frequency: item.frequency };
+        }
+        const ratio = Math.max(0, Math.min(1, (item.score || 0) / maxScore));
+        const weight = Math.min(MAX_KEYWORD_WEIGHT, Number((baseWeight + ratio * weightSpan).toFixed(2)));
+        return {
+            text: item.text,
+            weight,
+            frequency: item.frequency,
+            tfidf: item.score,
+            ...(item.isPhrase ? { isPhrase: true } : {}),
+        };
+    });
+
+    finalResults.sort((a, b) => b.weight - a.weight);
+
+    if (finalResults.length > 0) {
+        log.trace(`[VectFox Corpus Keywords] Level=${level}, corpusN=${totalDocs} → [${finalResults.map(k => `${k.text}(${k.weight.toFixed(2)}x)`).join(', ')}]`);
+    }
+
+    return finalResults;
+}
+
+

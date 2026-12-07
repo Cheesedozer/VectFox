@@ -132,6 +132,10 @@ import {
     extractLorebookKeywords,
     extractTextKeywords,
     matchChunkKeywords,
+    stripTemplateFieldLabels,
+    extractKeyPhrases,
+    buildCorpusDocumentFrequencies,
+    extractCorpusKeywords,
 } from '../core/keyword-boost.js';
 import { BM25Scorer, applyBM25Scoring } from '../core/bm25-scorer.js';
 import { encodeSparseDocument, hashToken } from '../core/sparse-vector-encoder.js';
@@ -513,6 +517,101 @@ describe('Lorebook vectorization & Semantic WI fixes', () => {
 
             const body = JSON.parse(fetchMock.mock.calls[0][1].body);
             expect(body.threshold).toBe(0.25);
+        });
+    });
+
+    describe('5. Option 1: Book-wide TF-IDF, multi-word phrase extraction & template-label stripping', () => {
+        it('strips card template field labels while preserving values and real entity lines', () => {
+            const raw = [
+                '# High Inquisitor Vane',
+                'Appearance: Tall scarred figure in crimson robes.',
+                '- **Personality**: Cold, calculating, obsessed with relics.',
+                '## Backstory',
+                'Silver Spire: Ancient citadel where Vane trained.',
+                '外貌：銀髮紅瞳的劍士',
+            ].join('\n');
+
+            const stripped = stripTemplateFieldLabels(raw);
+            expect(stripped).not.toContain('Appearance:');
+            expect(stripped).not.toContain('Personality');
+            expect(stripped).not.toContain('## Backstory');
+            expect(stripped).not.toContain('外貌：');
+            // Preserves values and non-template `Entity: desc` lines
+            expect(stripped).toContain('Tall scarred figure in crimson robes.');
+            expect(stripped).toContain('Cold, calculating, obsessed with relics.');
+            expect(stripped).toContain('Silver Spire: Ancient citadel where Vane trained.');
+            expect(stripped).toContain('銀髮紅瞳的劍士');
+        });
+
+        it('extracts multi-word headings, bold concepts, and capitalized entities without template headings', () => {
+            const text = [
+                '# Order of Ash',
+                '## Personality',
+                'The Silver Spire guards the **Blood Moon** relic against High Inquisitor Vane.',
+            ].join('\n');
+            const { phrases } = extractKeyPhrases(text, new Set(['the', 'against']));
+            expect(phrases.has('order of ash')).toBe(true);
+            expect(phrases.has('blood moon')).toBe(true);
+            expect(phrases.has('silver spire')).toBe(true);
+            expect(phrases.has('high inquisitor vane')).toBe(true);
+            expect(phrases.has('personality')).toBe(false);
+        });
+
+        it('down-weights world-global terms across a lorebook while elevating entry-specific terms and phrases', () => {
+            const entries = [
+                { uid: 0, comment: 'Glassworks District', content: 'Appearance: Shimmering kilns in the Empire. Magic fuels every furnace for obsidian glassblowing at the **Molten Arch**.' },
+                { uid: 1, comment: 'Sunken Crypt', content: 'Backstory: Beneath the Empire, dark magic sustains the bone necromancer of the Whispering Vault.' },
+                { uid: 2, comment: 'Sky Harbor', content: 'Description: Airships of the Empire dock here using magic sails and brass compasses.' },
+                { uid: 3, comment: 'Herbalist Row', content: 'Overview: Merchants in the Empire trade magic tinctures, moonpetal alchemy, and poultices.' },
+                { uid: 4, comment: 'Iron Barracks', content: 'Details: Soldiers of the Empire train with magic halberds and siege rams.' },
+                { uid: 5, comment: 'Astral Observatory', content: 'Notes: Scholars of the Empire chart magic eclipses through crystal astrolabes.' },
+            ];
+
+            const corpusStats = buildCorpusDocumentFrequencies(entries);
+            expect(corpusStats.totalDocs).toBe(6);
+            expect(corpusStats.df.get('empir') || corpusStats.df.get('empire')).toBe(6);
+            expect(corpusStats.df.get('magic')).toBe(6);
+
+            const kws = extractCorpusKeywords(`# ${entries[0].comment}\n${entries[0].content}`, {
+                level: 'balanced',
+                corpusStats,
+                title: entries[0].comment,
+            });
+            const texts = kws.map(k => k.text);
+
+            // Multi-word heading & bold phrases captured
+            expect(texts).toContain('glassworks district');
+            expect(texts).toContain('molten arch');
+            // Entry-specific distinctive terms present
+            expect(texts.some(t => t.includes('glassblow') || t === 'obsidian' || t === 'kilns')).toBe(true);
+            // Template label stripped
+            expect(texts).not.toContain('appearance');
+            // World-global terms ("empire", "magic") ranked below entry-specific terms (or dropped)
+            const empireKw = kws.find(k => k.text === 'empire');
+            const obsidianKw = kws.find(k => k.text === 'obsidian');
+            if (empireKw && obsidianKw) {
+                expect(obsidianKw.weight).toBeGreaterThan(empireKw.weight);
+            }
+        });
+
+        it('enrichChunks automatically applies book-wide TF-IDF and phrase extraction for lorebooks', () => {
+            const entries = [
+                { uid: 1, comment: 'Silver Spire', key: ['citadel'], content: 'Personality: Stoic mages in the Empire guard the **Aetherium Core**.' },
+                { uid: 2, comment: 'Red Harbor', key: ['port'], content: 'Backstory: Pirates in the Empire smuggle saffron spice.' },
+                { uid: 3, comment: 'Ash Desert', key: ['dunes'], content: 'Description: Nomads in the Empire cross volcanic dunes.' },
+                { uid: 4, comment: 'Frost Citadel', key: ['glacier'], content: 'Overview: Wardens in the Empire patrol glacial walls.' },
+                { uid: 5, comment: 'Jade Market', key: ['bazaar'], content: 'Notes: Artisans in the Empire carve emerald lanterns.' },
+                { uid: 6, comment: 'Sun Temple', key: ['shrine'], content: 'History: Priests in the Empire tend solar braziers.' },
+            ];
+            const prepared = prepareLorebookContent({ entries }, { strategy: 'per_entry' });
+            const chunks = prepared.text.map((t, i) => ({ text: t, metadata: { entryIndex: i } }));
+            const enriched = enrichChunks(chunks, 'lorebook', { name: 'Eldoria' }, { keywordLevel: 'balanced' }, prepared, {});
+
+            const spireTags = enriched[0].keywords.map(k => k.text);
+            expect(spireTags).toContain('citadel');
+            expect(spireTags).toContain('silver spire');
+            expect(spireTags).toContain('aetherium core');
+            expect(spireTags).not.toContain('personality');
         });
     });
 });

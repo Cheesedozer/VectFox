@@ -24,7 +24,14 @@ import {
     buildRegistryKey,
     getBackendFromCollectionId,
 } from './collection-ids.js';
-import { extractLorebookKeywords, extractTextKeywords, extractBM25Keywords, dedupeKeywordsByStem } from './keyword-boost.js';
+import {
+    extractLorebookKeywords,
+    extractTextKeywords,
+    extractBM25Keywords,
+    buildCorpusDocumentFrequencies,
+    extractCorpusKeywords,
+    dedupeKeywordsByStem,
+} from './keyword-boost.js';
 import { cleanContentOrNull, cleanWikiNoise } from './text-cleaning.js';
 import { prepareLorebookContent } from './lorebook-content-preparer.js';
 import { extractGlossary, injectGlossary } from './glossary-extractor.js';
@@ -923,6 +930,18 @@ export function enrichChunks(chunks, contentType, source, settings, preparedCont
     const keywordLevel = settings.keywordLevel || 'balanced';
     const keywordBaseWeight = settings.keywordBaseWeight || 1.5;
 
+    // Precompute book-wide document frequencies once across all lorebook entries
+    // so setting-wide boilerplate words are down-weighted and entry-specific terms
+    // + multi-word proper-noun/heading phrases rise to the top.
+    const lorebookCorpusStats = (
+        contentType === 'lorebook'
+        && keywordLevel !== 'off'
+        && Array.isArray(preparedContent?.entries)
+        && preparedContent.entries.length > 0
+    )
+        ? buildCorpusDocumentFrequencies(preparedContent.entries, VectFoxSettings)
+        : null;
+
     return chunks.map((chunk, index) => {
         const chunkText = typeof chunk === 'string' ? chunk : chunk.text;
         let keywords = []; // Will hold {text, weight} objects
@@ -946,12 +965,15 @@ export function enrichChunks(chunks, contentType, source, settings, preparedCont
             const triggerKeys = extractLorebookKeywords(entry, VectFoxSettings);
             keywords = triggerKeys.map(k => ({ text: k, weight: keywordBaseWeight + 0.5 }));
 
-            // Also get auto-extracted keywords with frequency-based weights
+            // Book-wide TF-IDF + multi-word entity/heading/bold phrase extraction +
+            // card template-label stripping (`Appearance:`, `Personality:`, etc.).
             if (keywordLevel !== 'off') {
-                const autoKeywords = extractTextKeywords(entry.content || chunkText, {
+                const autoKeywords = extractCorpusKeywords(chunkText || entry.content, {
                     level: keywordLevel,
                     baseWeight: keywordBaseWeight,
                     settings: VectFoxSettings,
+                    corpusStats: lorebookCorpusStats,
+                    title: entryName,
                 });
                 keywords = keywords.concat(autoKeywords);
             }
