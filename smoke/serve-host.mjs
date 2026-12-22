@@ -32,6 +32,11 @@ for (const name of ['index.js', 'manifest.json', 'vectfox.css', 'assets', 'backe
     fs.cpSync(path.join(root, name), path.join(target, name), { recursive: true });
 }
 
+// Auto-update would swap the files for the published version, and SillyBunny empties the folder meanwhile.
+const manifestPath = path.join(target, 'manifest.json');
+const { auto_update, homePage, ...manifest } = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 4));
+
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'vectfox-smoke-'));
 const server = spawn(process.execPath, [
     '--no-warnings', 'server.js',

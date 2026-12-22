@@ -25,7 +25,7 @@ import { retrieveEventsWithAgent } from './agentic-retrieval.js';
 import { formatEventsForInjectionDetailed } from './eventbase-injection.js';
 import { isCollectionEnabled, isCollectionLockedToChat, setCollectionLock, setCollectionMeta } from './collection-metadata.js';
 import { getBackendForCollection } from '../backends/backend-manager.js';
-import { progressTracker } from '../ui/progress-tracker.js';
+import { progressTracker } from './progress.js';
 import { log } from './log.js';
 
 /** Extension prompt tag for EventBase (distinct from legacy chunks tag) */

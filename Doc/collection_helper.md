@@ -12,7 +12,7 @@ Updated 2026-05-23 — added `resolveBackendForCollection`, refreshed line refs,
 
 | Function | File:Line | Use when |
 |---|---|---|
-| **`getCollectionListing(settings)`** | [collection-loader.js:180](../core/collection-loader.js#L180) | You need to iterate every collection (rendering a list, finding matches by pattern, computing aggregate state). |
+| **`getCollectionListing(settings)`** | [collection-registry.js](../core/collection-registry.js) | You need to iterate every collection (rendering a list, finding matches by pattern, computing aggregate state). |
 | **`getLock(collectionId, options)`** | [collection-metadata.js:793](../core/collection-metadata.js#L793) | You need lock state for *one* collection (badge, tooltip, checkbox state, "is this active right now?"). |
 | **`setLock(collectionId, action, options)`** | [collection-metadata.js:839](../core/collection-metadata.js#L839) | You need to *mutate* lock state for *one* collection (user clicks lock / unlock / clear). |
 | **`buildRegistryKey(collectionId, settings)`** | [collection-ids.js:169](../core/collection-ids.js#L169) | You only have a bare collection ID and need to convert it to the canonical `"backend:id"` storage key (for any metadata read/write). Never hand-roll `` `${backend}:${collectionId}` `` — use this instead. |
@@ -566,7 +566,8 @@ There is **no global-scope priority**. That branch (formerly "priority 1.5") was
 |---|---|
 | `core/collection-ids.js` | `buildRegistryKey`, `parseRegistryKey`, `resolveBackendForCollection`, `getBackendFromCollectionId`, `remapCollectionIdToBackend`, `normalizeBackendForId`, `KNOWN_BACKEND_LABELS` |
 | `core/collection-metadata.js` | `isCollectionActiveForContext`, `setCollectionLock`, `removeCollectionLock`, `setCollectionCharacterLock`, `removeCollectionCharacterLock`, `setCollectionAutoSync`, `shouldCollectionActivate`, `getLock`, `setLock` |
-| `core/collection-loader.js` | Migration (`scope='global'` → `'character'`), `loadAllCollections`, `getCollectionListing` |
+| `core/collection-loader.js` | Migration (`scope='global'` → `'character'`), `loadAllCollections` |
+| `core/collection-registry.js` | The list of known collections: `registerCollection`, `getCollectionListing` (also exported by `collection-loader.js`) |
 | `core/core-vector-api.js` | `queryCollection` — the canonical per-collection-backend routing entry point |
 | `core/eventbase-workflow.js` | `getChatAutoSyncStatus`, `isChatFullyVectorized`, dispatches `vectfox:eventbase-synced` |
 | `core/content-vectorization.js` | Default `scope='character'`, no `'global'` fallback |

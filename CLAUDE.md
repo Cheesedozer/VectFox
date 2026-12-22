@@ -69,6 +69,17 @@ Three rules still apply:
   find them.
 - **`reindexLorebookNow` passes the old metadata on** (`keepMeta`): locks,
   triggers, name and on/off. It still deletes before it inserts.
+- **`core/`, `backends/` and `utils/` don't import `ui/`, and no files import
+  each other in a circle**, `await import()` included.
+  `tests/import-integrity.test.js` fails otherwise. The interface is handed in:
+  `core/progress.js` (the panel registers itself) and `askAboutRenames` of
+  `injectSemanticLorebook`. `core/search-debug-data.js` holds what
+  `ui/search-debug.js` shows. `core/collection-registry.js` (the list of
+  collections) and `core/plugin-status.js` are apart from `collection-loader.js`
+  so that backends can use them; it re-exports both.
+- **The "Last Search" window (`ui/search-debug.js`) shows recorded reasons
+  only** (`explainOutcome`): a step that drops a chunk or lorebook entry must
+  call `recordChunkFate`. EventBase records nothing there.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
@@ -77,8 +88,8 @@ Three rules still apply:
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
   from `core/script-segmentation.js` too (§3.2). Low impact for
   English-majority content.
-- **11 empty `catch {}` blocks** in `core/`: `api-keys.js`,
-  `collection-loader.js`, `core-vector-api.js`, `lorebook-rename-detector.js`,
+- **10 empty `catch {}` blocks** in `core/`: `api-keys.js`,
+  `collection-loader.js`, `core-vector-api.js`,
   `model-config-notifier.js`, `reformat-idb.js` (2), `reformat-store.js` (2),
   `tokenizer-lock.js`, `world-info-integration.js`.
 - **Pointless local aliases:** `eventbase-extractor.js` `prompt = basePrompt`,

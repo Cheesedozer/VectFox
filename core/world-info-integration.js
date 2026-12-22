@@ -18,12 +18,12 @@ import { LOREBOOK_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';
 import { stripKeywordTail } from './chunk-assembly.js';
 import { applyChunkConditions, trackChunkActivation } from './chunk-conditions.js';
 import { extractChatKeywords, matchChunkKeywords } from './keyword-boost.js';
-import { detectLorebookRenames, showLorebookRenameModal, openDatabaseBrowserForRename } from './lorebook-rename-detector.js';
+import { detectLorebookRenames } from './lorebook-rename-detector.js';
 import { eventSource, event_types, setExtensionPrompt, substituteParams, getCurrentChatId } from '../../../../../script.js';
 import { getActiveLorebookEntries, recordActivatedEntries } from './generation-turn.js';
 import { log } from './log.js';
 import AsyncUtils from '../utils/async-utils.js';
-import { createDebugData, addTrace, setLastSearchDebug } from '../ui/search-debug.js';
+import { createDebugData, addTrace, setLastSearchDebug, recordChunkFate, lorebookFateKey } from './search-debug-data.js';
 
 // ============================================================================
 // WORLD INFO ACTIVATION HOOKS
@@ -119,6 +119,16 @@ function _capPerCollection(entries, topK) {
         kept.push(entry);
     }
     return kept;
+}
+
+/** Note for the debug window which entries of `before` a step left out. */
+function _recordDropped(debugData, before, after, stage, reason) {
+    if (!debugData) return;
+    const keyOf = e => lorebookFateKey(e.lorebookName, e.uid);
+    const kept = new Set(after.map(keyOf));
+    for (const entry of before) {
+        if (!kept.has(keyOf(entry))) recordChunkFate(debugData, keyOf(entry), stage, 'dropped', reason);
+    }
 }
 
 /**
@@ -248,6 +258,7 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
                     };
                     debugData.stages.initial.push(debugChunk);
                     if (passesThreshold) debugData.stages.afterThreshold.push(debugChunk);
+                    else recordChunkFate(debugData, lorebookFateKey(collection.name, resolvedUid), 'threshold', 'dropped', `Score ${effectiveScore.toFixed(3)} < threshold ${threshold}`);
                 }
 
                 if (passesThreshold) {
@@ -300,6 +311,8 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
         return true;
     });
 
+    _recordDropped(debugData, semanticEntries, uniqueEntries, 'conditions', 'Same entry as a better match');
+
     // Respect chunk-level conditional activation rules authored in Entry Editor
     if (uniqueEntries.length > 0) {
         try {
@@ -307,9 +320,11 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
             const conditionChat = Array.isArray(openChat) && openChat.length > 0
                 ? openChat
                 : recentMessages.map(m => ({ mes: m }));
-            uniqueEntries = await applyChunkConditions(uniqueEntries, conditionChat, settings, {
+            const matching = await applyChunkConditions(uniqueEntries, conditionChat, settings, {
                 generationType: options?.generationType,
             });
+            _recordDropped(debugData, uniqueEntries, matching, 'conditions', 'Its activation conditions were not met');
+            uniqueEntries = matching;
         } catch (err) {
             log.warn('VectFox WI: Chunk condition evaluation failed, continuing unfiltered:', err?.message || err);
         }
@@ -329,6 +344,7 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
             textScore: e.metadata?.textScore,
             fusionMethod: e.metadata?.fusionMethod,
             hybridSearch: e.metadata?.hybridSearch,
+            matchedQueryKeywords: e.matchedQueryKeywords,
             collection: e.lorebookName,
             metadata: e.metadata,
         }));
@@ -622,10 +638,13 @@ function handleWorldInfoActivated(activeEntries) {
  * is in the chat, which makes retrieval lag one message behind.
  *
  * @param {string} type - Generation type ('normal', 'swipe', ...)
- * @param {() => boolean} [isCurrent] - False once a newer turn has started; nothing is written then
+ * @param {object} [options]
+ * @param {() => boolean} [options.isCurrent] - False once a newer turn has started; nothing is written then
+ * @param {(mismatches: object[]) => Promise<boolean>} [options.askAboutRenames] - Warns about renamed
+ *   lorebooks; true stops the generation
  * @returns {Promise<boolean>} True when the user chose to stop the generation
  */
-export async function injectSemanticLorebook(type, isCurrent = () => true) {
+export async function injectSemanticLorebook(type, { isCurrent = () => true, askAboutRenames = async () => false } = {}) {
     const settings = extension_settings.vectfox;
     if (!settings?.enabled_world_info) return false;
 
@@ -658,12 +677,8 @@ export async function injectSemanticLorebook(type, isCurrent = () => true) {
         const mismatches = await detectLorebookRenames(lorebookCollections);
         if (mismatches.length) {
             log.warn(`VectFox: Lorebook rename detected — ${mismatches.map(m => m.sourceName).join(', ')}`);
-            const choice = await showLorebookRenameModal(mismatches);
-            if (choice === 'open_browser') {
-                openDatabaseBrowserForRename(); // async fade-wait + open; don't await here
-                return true;
-            }
-            // 'continue' — user acknowledged stale content, proceed
+            if (await askAboutRenames(mismatches)) return true;
+            // The user accepted stale content for this turn
         }
 
         const debugData = createDebugData();
@@ -698,6 +713,8 @@ export async function injectSemanticLorebook(type, isCurrent = () => true) {
         const resolvedLive = await resolveLiveEntries(semanticEntries, settings);
         const liveEntries = _capPerCollection(resolvedLive, topK);
         if (!isCurrent()) return false;
+        _recordDropped(debugData, semanticEntries, resolvedLive, 'injection', 'Disabled or deleted in the lorebook');
+        _recordDropped(debugData, resolvedLive, liveEntries, 'injection', `Over the limit of ${topK} entries per lorebook`);
         if (!liveEntries.length) {
             setLastSearchDebug(debugData);
             return false;
@@ -707,6 +724,7 @@ export async function injectSemanticLorebook(type, isCurrent = () => true) {
         _stagedSemanticWI = { entries: liveEntries, settings };
 
         const { injectionText, count, keptEntries } = _formatAndSetLorebookPrompt(liveEntries, settings);
+        _recordDropped(debugData, liveEntries, keptEntries, 'injection', 'Empty, or over the lorebook token budget');
         if (!count) {
             _stagedSemanticWI = null;
             setLastSearchDebug(debugData);
@@ -721,6 +739,7 @@ export async function injectSemanticLorebook(type, isCurrent = () => true) {
         const xmlTag = settings.lorebook_xml_tag || 'VectFoxLorebook';
         log.verbose(`VectFox: Injected ${count} lorebook entries to <${xmlTag}>`);
 
+        for (const e of keptEntries) recordChunkFate(debugData, lorebookFateKey(e.lorebookName, e.uid), 'final', 'injected');
         debugData.stages.injected = keptEntries.map(e => ({
             hash: e.uid,
             text: e.content,
@@ -729,6 +748,7 @@ export async function injectSemanticLorebook(type, isCurrent = () => true) {
             textScore: e.metadata?.textScore,
             fusionMethod: e.metadata?.fusionMethod,
             hybridSearch: e.metadata?.hybridSearch,
+            matchedQueryKeywords: e.matchedQueryKeywords,
             collection: e.lorebookName,
             metadata: e.metadata,
         }));

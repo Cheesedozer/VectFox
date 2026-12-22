@@ -79,7 +79,7 @@ vi.mock('../backends/backend-manager.js', () => ({
     getBackendForCollection: vi.fn(),
 }));
 
-vi.mock('../ui/progress-tracker.js', () => ({
+vi.mock('../core/progress.js', () => ({
     progressTracker: {
         show: vi.fn(),
         updateProgress: vi.fn(),
@@ -88,7 +88,7 @@ vi.mock('../ui/progress-tracker.js', () => ({
     },
 }));
 
-vi.mock('../ui/search-debug.js', () => ({
+vi.mock('../core/search-debug-data.js', () => ({
     createDebugData: () => ({
         query: '',
         stages: { initial: [], afterThreshold: [], afterConditions: [], afterGroups: [], injected: [] },

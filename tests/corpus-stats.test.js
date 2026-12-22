@@ -29,7 +29,7 @@ vi.mock('../core/providers.js', () => ({
 }));
 
 const pluginAvailable = { value: true, throws: false };
-vi.mock('../core/collection-loader.js', () => ({
+vi.mock('../core/plugin-status.js', () => ({
     checkPluginAvailable: async () => {
         if (pluginAvailable.throws) throw new Error('probe exploded');
         return pluginAvailable.value;

@@ -14,7 +14,7 @@ import {
 import { saveSettingsDebounced, getRequestHeaders } from '../../../../../script.js';
 import { extension_settings, getContext } from '../../../../extensions.js';
 import { getChatUUID, buildEventBaseCollectionId, getRegistryBackend, COLLECTION_PREFIXES, parseRegistryKey } from './collection-ids.js';
-import { registerCollection, getCollectionRegistry } from './collection-loader.js';
+import { registerCollection, getCollectionRegistry } from './collection-registry.js';
 import { buildEmbedText } from './eventbase-schema.js';
 import { log } from './log.js';
 

@@ -37,15 +37,14 @@ vi.mock('../core/collection-metadata.js', () => ({
 }));
 vi.mock('../core/lorebook-rename-detector.js', () => ({
     detectLorebookRenames: vi.fn(() => []),
-    showLorebookRenameModal: vi.fn(),
-    openDatabaseBrowserForRename: vi.fn(),
 }));
 
 import { setExtensionPrompt } from '../../../../../script.js';
 import { queryCollection } from '../core/core-vector-api.js';
 import { shouldCollectionActivate } from '../core/collection-metadata.js';
 import { startTurn } from '../core/generation-turn.js';
-import { detectLorebookRenames, showLorebookRenameModal } from '../core/lorebook-rename-detector.js';
+import { explainOutcome, getLastSearchDebug } from '../core/search-debug-data.js';
+import { detectLorebookRenames } from '../core/lorebook-rename-detector.js';
 import {
     getSemanticWorldInfoEntries, runLorebookWIDryRun, initializeWorldInfoIntegration, injectSemanticLorebook,
 } from '../core/world-info-integration.js';
@@ -158,10 +157,15 @@ describe('when lorebook retrieval runs', () => {
 
     it('reports a stop when the user opens the Database Browser from the rename warning', async () => {
         detectLorebookRenames.mockReturnValueOnce([{ sourceName: 'Book' }]);
-        showLorebookRenameModal.mockResolvedValueOnce('open_browser');
+        const askAboutRenames = vi.fn(async () => true);
         queryCollection.mockClear();
-        expect(await injectSemanticLorebook('normal')).toBe(true);
+        expect(await injectSemanticLorebook('normal', { askAboutRenames })).toBe(true);
+        expect(askAboutRenames).toHaveBeenCalledWith([{ sourceName: 'Book' }]);
         expect(queryCollection).not.toHaveBeenCalled();
+        askAboutRenames.mockResolvedValueOnce(false);
+        detectLorebookRenames.mockReturnValueOnce([{ sourceName: 'Book' }]);
+        expect(await injectSemanticLorebook('normal', { askAboutRenames })).toBe(false);
+        expect(queryCollection).toHaveBeenCalled();
     });
 });
 
@@ -170,7 +174,7 @@ describe('turns', () => {
 
     it('writes nothing once a newer turn has started', async () => {
         load();
-        await injectSemanticLorebook('normal', () => false);
+        await injectSemanticLorebook('normal', { isCurrent: () => false });
         expect(setExtensionPrompt.mock.calls.filter(([, text]) => text)).toEqual([]);
     });
 
@@ -185,5 +189,29 @@ describe('turns', () => {
         await injectSemanticLorebook('normal');
         await runLorebookWIDryRun({ chat: _state.chat, testMessage: null, settings: _state.vectfox });
         expect(shouldCollectionActivate.mock.calls.map(c => c[1].activeLorebookEntries)).toEqual([active, []]);
+    });
+});
+
+describe('what the Last Search window shows', () => {
+    it('has a reason for every entry that was not injected', async () => {
+        Object.assign(_state.vectfox, { world_info_top_k: 2 });
+        const entries = [
+            { ...entry(1), score: 0.95 },
+            { ...entry(2), score: 0.1 },
+            entry(3, [pattern('dragon')]),
+            { ...entry(4), score: 0.8 },
+            { ...entry(5), score: 0.7 },
+        ];
+        queryCollection.mockResolvedValue({ hashes: entries.map(e => e.hash), metadata: entries });
+        await injectSemanticLorebook('normal');
+
+        const data = getLastSearchDebug();
+        expect(Object.fromEntries(data.stages.initial.map(c => [c.hash, explainOutcome(data, c).reason ?? 'injected']))).toEqual({
+            1: 'injected',
+            2: 'Score 0.100 < threshold 0.3',
+            3: 'Its activation conditions were not met',
+            4: 'injected',
+            5: 'Over the limit of 2 entries per lorebook',
+        });
     });
 });

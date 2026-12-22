@@ -15,7 +15,7 @@ import { cleanText } from './text-cleaning.js';
 import { getCollectionRegistry, isCollectionEmpty } from './collection-loader.js';
 import { isCollectionEnabled, filterActiveCollections } from './collection-metadata.js';
 import { buildSearchContext } from './conditional-activation.js';
-import { addTrace, recordChunkFate } from '../ui/search-debug.js';
+import { addTrace, recordChunkFate } from './search-debug-data.js';
 import { LRUCache } from '../utils/data-structures.js';
 import { HASH_CACHE_SIZE } from './constants.js';
 import { COLLECTION_PREFIXES, INTERNAL_COLLECTION_IDS, parseRegistryKey } from './collection-ids.js';

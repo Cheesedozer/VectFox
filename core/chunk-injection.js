@@ -9,7 +9,7 @@
 
 import { setExtensionPrompt, substituteParams, extension_prompts } from '../../../../../script.js';
 import { getChunkMetadata, getCollectionMeta } from './collection-metadata.js';
-import { recordChunkFate } from '../ui/search-debug.js';
+import { recordChunkFate } from './search-debug-data.js';
 import { EXTENSION_PROMPT_TAG } from './constants.js';
 import { log } from './log.js';
 

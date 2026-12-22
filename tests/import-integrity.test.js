@@ -120,8 +120,36 @@ function findBrokenImports(isHostCheck) {
     return broken;
 }
 
-// core/lorebook-rename-detector.js and core/tokenizer-lock.js try two popup.js paths on purpose.
-const isKnownFallback = message => /^core\/(lorebook-rename-detector|tokenizer-lock)\.js:\d+ file not found: .*popup\.js$/.test(message);
+/** Own files that each source file imports, `await import()` included. */
+const importGraph = new Map(SOURCES.map(rel => [rel, new Set(
+    collectImports(fs.readFileSync(path.join(ROOT, rel), 'utf-8'))
+        .filter(({ source }) => source.startsWith('.'))
+        .map(({ source }) => path.posix.join(path.posix.dirname(rel), source))
+        .filter(target => SOURCES.includes(target)),
+)]));
+
+/** One path back to itself for the first file found in a circle, or null. */
+function findCircle(graph) {
+    const done = new Set();
+    const walk = (file, trail) => {
+        if (trail.includes(file)) return [...trail.slice(trail.indexOf(file)), file];
+        if (done.has(file)) return null;
+        for (const target of graph.get(file) ?? []) {
+            const circle = walk(target, [...trail, file]);
+            if (circle) return circle;
+        }
+        done.add(file);
+        return null;
+    };
+    for (const file of graph.keys()) {
+        const circle = walk(file, []);
+        if (circle) return circle;
+    }
+    return null;
+}
+
+// ui/lorebook-rename-popup.js and core/tokenizer-lock.js try two popup.js paths on purpose.
+const isKnownFallback = message => /^(ui\/lorebook-rename-popup|core\/tokenizer-lock)\.js:\d+ file not found: .*popup\.js$/.test(message);
 
 describe('import integrity', () => {
     it('reads names from every import form the code uses', () => {
@@ -142,5 +170,23 @@ describe('import integrity', () => {
 
     it.skipIf(!HOST_DIR)('every imported host name exists in HOST_DIR', () => {
         expect(findBrokenImports(true).filter(m => !isKnownFallback(m))).toEqual([]);
+    });
+});
+
+describe('import structure', () => {
+    it('finds a circle', () => {
+        expect(findCircle(new Map([['a', ['b']], ['b', ['c']], ['c', ['b']]]))).toEqual(['b', 'c', 'b']);
+    });
+
+    it('has no files that import each other in a circle', () => {
+        expect(findCircle(importGraph)).toBeNull();
+    });
+
+    // The interface is handed in instead: see core/progress.js and injectSemanticLorebook.
+    it('core, backends and utils do not import the interface', () => {
+        const wrong = [...importGraph].flatMap(([file, targets]) => (/^(core|backends|utils)\//.test(file)
+            ? [...targets].filter(target => !/^(core|backends|utils)\//.test(target)).map(target => `${file} → ${target}`)
+            : []));
+        expect(wrong).toEqual([]);
     });
 });

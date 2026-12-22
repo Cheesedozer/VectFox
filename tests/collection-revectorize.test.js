@@ -27,7 +27,7 @@ vi.mock('../core/collection-metadata.js', () => ({
 vi.mock('../core/collection-loader.js', () => ({ registerCollection: vi.fn() }));
 vi.mock('../core/providers.js', () => ({ getModelFromSettings: () => 'model-x' }));
 vi.mock('../core/corpus-stats.js', () => ({ clearCorpusStatsCache: vi.fn() }));
-vi.mock('../ui/progress-tracker.js', () => ({
+vi.mock('../core/progress.js', () => ({
     progressTracker: new Proxy({}, { get: () => vi.fn() }),
 }));
 vi.mock('../../../../extensions.js', () => ({ extension_settings: { vectfox: {} } }));

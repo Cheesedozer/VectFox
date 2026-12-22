@@ -89,8 +89,6 @@ vi.mock('../core/constants.js', () => ({
 
 vi.mock('../core/lorebook-rename-detector.js', () => ({
     detectLorebookRenames: vi.fn(() => []),
-    showLorebookRenameModal: vi.fn(),
-    openDatabaseBrowserForRename: vi.fn(),
 }));
 
 vi.mock('../core/conditional-activation.js', () => ({

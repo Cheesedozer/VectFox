@@ -63,7 +63,7 @@ vi.mock('../core/reformat-store.js', () => ({
     recordReformatVectorization: vi.fn(),
     invalidateReformatCacheForCollections: vi.fn(() => ({ invalidated: 0, unlinked: 0 })),
 }));
-vi.mock('../ui/progress-tracker.js', () => ({
+vi.mock('../core/progress.js', () => ({
     progressTracker: { start: vi.fn(), update: vi.fn(), finish: vi.fn() },
 }));
 vi.mock('../core/keyword-boost.js', () => ({

@@ -27,8 +27,8 @@ import {
 } from './chunk-retrieval.js';
 import { selectChunks } from './chunk-selection.js';
 import { clearInjectedPrompts, buildNestedInjectionText, injectChunksIntoPrompt } from './chunk-injection.js';
-import { progressTracker } from '../ui/progress-tracker.js';
-import { createDebugData, setLastSearchDebug, addTrace } from '../ui/search-debug.js';
+import { progressTracker } from './progress.js';
+import { createDebugData, setLastSearchDebug, addTrace } from './search-debug-data.js';
 import { getActiveLorebookEntries } from './generation-turn.js';
 import { getIngestibleMessages } from './eventbase-store.js';
 import { EXTENSION_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';
@@ -211,7 +211,6 @@ function _startDebugData({ queryText, queryKeywords, activeCollections, settings
     debugData.settings = {
         threshold: settings.score_threshold,
         topK,
-        protect: settings.protect,
         chatLength: chat.length,
     };
     addTrace(debugData, 'init', 'Pipeline started', {
@@ -219,7 +218,6 @@ function _startDebugData({ queryText, queryKeywords, activeCollections, settings
         queryLength: queryText.length,
         threshold: settings.score_threshold,
         topK,
-        protect: settings.protect,
     });
     return debugData;
 }
@@ -229,6 +227,7 @@ function _startDebugData({ queryText, queryKeywords, activeCollections, settings
  * @param {{verified: boolean, text: string}|null} injection null when nothing was injected
  */
 function _finishDebugData(debugData, { selected, alreadyInChat, injection, settings, dryRun }) {
+    debugData.dryRun = dryRun;
     debugData.stages.injected = selected;
     debugData.stats.actuallyInjected = selected.length;
     debugData.stats.skippedDuplicates = alreadyInChat.length;

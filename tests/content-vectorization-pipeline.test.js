@@ -65,7 +65,7 @@ vi.mock('../backends/backend-manager.js', () => ({
     getBackend: mocks.getBackend,
 }));
 
-vi.mock('../ui/progress-tracker.js', () => ({
+vi.mock('../core/progress.js', () => ({
     progressTracker: {
         show: vi.fn(),
         updateProgress: vi.fn(),
@@ -86,7 +86,7 @@ globalThis.toastr = {
 
 import { vectorizeContent } from '../core/content-vectorization.js';
 import { getStringHash } from '../../../../utils.js';
-import { progressTracker } from '../ui/progress-tracker.js';
+import { progressTracker } from '../core/progress.js';
 import { saveReformatCache, getReformatCache } from '../core/reformat-store.js';
 
 describe('Step 1.5: vectorizeContent chunk-meta gating and continueMode collectionIdOverride', () => {

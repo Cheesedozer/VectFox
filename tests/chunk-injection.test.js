@@ -45,8 +45,8 @@ vi.mock('../core/collection-loader.js', () => ({
     getCollectionRegistry: () => Object.keys(h.settings.vectfox.collections),
     isCollectionEmpty: (id) => h.empty === id,
 }));
-vi.mock('../ui/progress-tracker.js', () => ({ progressTracker: {} }));
-vi.mock('../ui/search-debug.js', () => ({
+vi.mock('../core/progress.js', () => ({ progressTracker: {} }));
+vi.mock('../core/search-debug-data.js', () => ({
     createDebugData: () => ({ stages: {}, stats: {} }),
     setLastSearchDebug: (data) => { h.debug = data; },
     addTrace: vi.fn(),
