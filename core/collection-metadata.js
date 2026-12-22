@@ -95,7 +95,7 @@ const defaultCollectionMeta = {
  * - emotion:          Hybrid emotion detection (Expressions + patterns)
  * - isGroupChat:      Group vs 1-on-1 chat
  * - generationType:   Normal, swipe, continue, regenerate, impersonate
- * - lorebookActive:   Specific lorebook entries are triggered
+ * - lorebookActive:   Lorebook entries were active in the previous message
  * - swipeCount:       Number of swipes on last message
  * - timeOfDay:        Real-world time window (supports midnight crossing)
  * - randomChance:     Probabilistic activation (0-100%)

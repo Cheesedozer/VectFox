@@ -286,8 +286,9 @@ export async function readStoredChunks(collectionId, settings) {
 
 /**
  * Replace summary chunks by the chunk they summarize (dual-vector system). The
- * summary's score is kept, since that is what matched the query. A summary
- * whose parent can't be read is used as it is.
+ * summary's score is kept, since that is what matched the query; of several
+ * summaries of one chunk, the best. A summary whose parent can't be read is
+ * used as it is.
  *
  * @param {object[]} chunks Chunks from query results
  * @param {object} settings VECTFOX settings
@@ -296,7 +297,7 @@ export async function readStoredChunks(collectionId, settings) {
  */
 export async function expandSummaryChunks(chunks, settings, debugData) {
     const expandedChunks = [];
-    const summariesByParent = new Map();
+    const summariesByParent = new Map(); // "collection:parent" → best-scoring summary
     for (const chunk of chunks) {
         const meta = chunk.metadata || {};
         const isSummary = meta.isSummaryChunk || meta.isSummary || meta.isSummaryVector;
@@ -308,7 +309,9 @@ export async function expandSummaryChunks(chunks, settings, debugData) {
         const parentHash = (typeof meta.parentHash === 'string' && /^-?\d+$/.test(meta.parentHash))
             ? Number(meta.parentHash)
             : meta.parentHash;
-        summariesByParent.set(String(parentHash), { parentHash, summary: chunk });
+        const key = `${chunk.collectionId}:${parentHash}`;
+        const best = summariesByParent.get(key);
+        if (!best || (chunk.score || 0) > (best.summary.score || 0)) summariesByParent.set(key, { parentHash, summary: chunk });
         addTrace(debugData, 'summary_expansion', 'Summary chunk found, will expand to parent', {
             summaryHash: chunk.hash,
             parentHash,

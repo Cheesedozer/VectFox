@@ -15,7 +15,7 @@ vi.mock('../../../../../script.js', () => ({
     saveSettingsDebounced: vi.fn(),
     getCurrentChatId: vi.fn(() => 'chat1'),
     eventSource: { on: vi.fn((name, fn) => { _state.handlers[name] = fn; }) },
-    event_types: { GENERATION_STARTED: 'generation_started' },
+    event_types: { GENERATION_STARTED: 'generation_started', WORLD_INFO_ACTIVATED: 'wi_activated' },
     substituteParams: vi.fn(s => s),
 }));
 vi.mock('../core/core-vector-api.js', () => ({
@@ -43,6 +43,8 @@ vi.mock('../core/lorebook-rename-detector.js', () => ({
 
 import { setExtensionPrompt } from '../../../../../script.js';
 import { queryCollection } from '../core/core-vector-api.js';
+import { shouldCollectionActivate } from '../core/collection-metadata.js';
+import { startTurn } from '../core/generation-turn.js';
 import { detectLorebookRenames, showLorebookRenameModal } from '../core/lorebook-rename-detector.js';
 import {
     getSemanticWorldInfoEntries, runLorebookWIDryRun, initializeWorldInfoIntegration, injectSemanticLorebook,
@@ -160,5 +162,28 @@ describe('when lorebook retrieval runs', () => {
         queryCollection.mockClear();
         expect(await injectSemanticLorebook('normal')).toBe(true);
         expect(queryCollection).not.toHaveBeenCalled();
+    });
+});
+
+describe('turns', () => {
+    const load = () => queryCollection.mockResolvedValue({ hashes: [1], metadata: [entry(1)] });
+
+    it('writes nothing once a newer turn has started', async () => {
+        load();
+        await injectSemanticLorebook('normal', () => false);
+        expect(setExtensionPrompt.mock.calls.filter(([, text]) => text)).toEqual([]);
+    });
+
+    it('checks lorebook collections against the entries of the previous message', async () => {
+        load();
+        initializeWorldInfoIntegration();
+        const activated = _state.handlers.wi_activated;
+        const active = [{ world: 'Tower', uid: 4 }];
+        activated(active);
+        startTurn('normal');
+        shouldCollectionActivate.mockClear();
+        await injectSemanticLorebook('normal');
+        await runLorebookWIDryRun({ chat: _state.chat, testMessage: null, settings: _state.vectfox });
+        expect(shouldCollectionActivate.mock.calls.map(c => c[1].activeLorebookEntries)).toEqual([active, []]);
     });
 });

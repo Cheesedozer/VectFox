@@ -29,13 +29,14 @@ import { selectChunks } from './chunk-selection.js';
 import { clearInjectedPrompts, buildNestedInjectionText, injectChunksIntoPrompt } from './chunk-injection.js';
 import { progressTracker } from '../ui/progress-tracker.js';
 import { createDebugData, setLastSearchDebug, addTrace } from '../ui/search-debug.js';
+import { getActiveLorebookEntries } from './generation-turn.js';
 import { getIngestibleMessages } from './eventbase-store.js';
 import { EXTENSION_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';
 import AsyncUtils from '../utils/async-utils.js';
 import { log } from './log.js';
 import { getChatUUID, parseCollectionId, parseRegistryKey, getRegistryBackend } from './collection-ids.js';
 
-// Monotonic turn token so timed-out background EventBase requests can never write stale prompts
+// Counts turns, so that a slow search can't write its result over a newer turn's prompt.
 let _currentTurnToken = 0;
 
 export { getChatUUID, parseCollectionId, parseRegistryKey };
@@ -140,7 +141,7 @@ export async function synchronizeChat(settings, triggerEvent = null) {
  * a timeout the message is sent without them.
  * @returns {Promise<{extraChunks?: object[]}|null>}
  */
-async function _runEventBase({ chat, queryText, queryVector, activeCollections, settings, turnToken }) {
+async function _runEventBase({ chat, queryText, queryVector, activeCollections, settings, isCurrent }) {
     const { runEventBaseRetrieval } = await import('./eventbase-workflow.js');
     const timeoutMs = settings.agentic_retrieval_enabled
         ? RETRIEVAL_TIMEOUT_MS + Math.min(15000, settings.agentic_retrieval_timeout_ms || 12000)
@@ -155,7 +156,7 @@ async function _runEventBase({ chat, queryText, queryVector, activeCollections, 
                 activeChunkCollections: activeCollections,
                 settings,
                 chatUUID: getChatUUID(),
-                isStale: () => timedOut || turnToken !== _currentTurnToken,
+                isStale: () => timedOut || !isCurrent(),
             }),
             timeoutMs,
             'EventBase retrieval timed out',
@@ -168,13 +169,13 @@ async function _runEventBase({ chat, queryText, queryVector, activeCollections, 
 }
 
 /** What the conditions on collections and chunks are checked against. */
-function _describeTurn(chat, type, testMessage) {
+function _describeTurn(chat, type, { dryRun, testMessage }) {
     const context = getContext();
     const runtimeContext = {
         generationType: type || 'normal',
         isGroupChat: context.groupId != null,
         currentCharacter: context.name2 || null,
-        activeLorebookEntries: [],
+        activeLorebookEntries: getActiveLorebookEntries({ nextTurn: dryRun }),
         currentChatId: getCurrentChatId(),
         currentCharacterId: getCharacterLockKey(context),
     };
@@ -284,6 +285,7 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         }
 
         const turnToken = dryRun ? 0 : ++_currentTurnToken;
+        const isCurrent = () => dryRun || turnToken === _currentTurnToken;
         if (!dryRun) clearInjectedPrompts(settings);
 
         if (!getCurrentChatId() || !Array.isArray(chat)) {
@@ -301,7 +303,7 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             return nothing();
         }
 
-        const { runtimeContext, activationChat } = _describeTurn(chat, type, testMessage);
+        const { runtimeContext, activationChat } = _describeTurn(chat, type, { dryRun, testMessage });
         const collections = gatherCollectionsToQuery(settings);
         const activeCollections = await findActiveCollections(collections, activationChat, settings, runtimeContext);
         // One embedding for EventBase and every ChunkBase collection.
@@ -311,7 +313,7 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
 
         // Started first, so that it runs alongside the ChunkBase search.
         const search = { chat, queryText, queryVector, activeCollections, settings };
-        const eventBasePromise = dryRun ? null : _runEventBase({ ...search, turnToken });
+        const eventBasePromise = dryRun ? null : _runEventBase({ ...search, isCurrent });
         if (activeCollections.length === 0 && !settings.enabled_world_info) {
             await eventBasePromise;
             log.trace('[VECTFOX ChunkBase] No active ChunkBase collections and World Info disabled — skipping non-chat chunk injection (this is normal if you only use EventBase).');
@@ -331,6 +333,7 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
             toastr.info(`Retrieving context from ${activeCollections.length} collection(s)...`, 'VectFox Retrieval');
         }
         const [eventBaseResult, found] = await Promise.all([eventBasePromise, _runChunkBase({ ...search, debugData })]);
+        if (!isCurrent()) return;
         const retrieved = mergeAgentChunks(found, eventBaseResult?.extraChunks);
         if (showPopups && settings.retrieval_popup_on_result) {
             toastr.success(`Retrieved ${retrieved.length} result(s) from backend`, 'VectFox Retrieval');
@@ -340,6 +343,7 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         const { selected, alreadyInChat } = await selectChunks(retrieved, {
             chat, activationChat, queryText, queryKeywords, settings, runtimeContext, debugData,
         });
+        if (!isCurrent()) return;
 
         if (selected.length === 0) {
             const allDuplicates = alreadyInChat.length > 0;

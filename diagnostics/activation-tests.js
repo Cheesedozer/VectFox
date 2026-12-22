@@ -42,7 +42,7 @@ export async function testConditionalActivation() {
             generationType: 'normal',
             isGroupChat: false,
             currentCharacter: 'Luna',
-            activeLorebookEntries: [{ key: 'adventure', uid: '123' }]
+            activeLorebookEntries: [{ world: 'Adventure', uid: 123 }]
         });
 
         // Helper to add test result
@@ -91,8 +91,8 @@ export async function testConditionalActivation() {
         addTest('Group Chat', evaluateConditionRule(isGroupRule, context) === true, 'Not a group chat');
 
         // Test: Lorebook active
-        const lorebookRule = { type: 'lorebookActive', settings: { values: ['adventure'], matchType: 'any' } };
-        addTest('Lorebook Active', evaluateConditionRule(lorebookRule, context) === true, '"adventure" entry active');
+        const lorebookRule = { type: 'lorebookActive', settings: { values: ['Adventure:123'], matchType: 'any' } };
+        addTest('Lorebook Active', evaluateConditionRule(lorebookRule, context) === true, 'Entry 123 of "Adventure" active');
 
         // Test: Random chance (100% should always pass)
         const randomRule100 = { type: 'randomChance', settings: { probability: 100 } };

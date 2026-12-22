@@ -52,17 +52,12 @@ Three rules still apply:
   `tests/chunk-injection.test.js` tests them together.
 - **A chunk score of 0 or none counts as 1.0** (`queryAndMergeCollections`) on
   purpose: Standard without the plugin reports no scores.
-- **Open chat injection defects**, pinned by the "known defects" block in
-  `tests/chunk-injection.test.js`:
-  - `limitInjectedChunks` spends the size budget in list order, and force-linked
-    chunks are appended last, so they are dropped first. Soft-linked and expanded
-    chunks aren't re-sorted by score either.
-  - Two retrieved summaries of one chunk: the last (lowest) score wins
-    (`expandSummaryChunks`).
-  - `activeLorebookEntries` is always empty, so a "Lorebook Active" rule never
-    matches.
-  - Only EventBase checks the turn token. A slow ChunkBase search can write its
-    result after a newer turn has cleared the prompt.
+- **"Lorebook Active" rules see the previous message's entries**
+  (`generation-turn.js`). The host scans lorebooks after its generate
+  interceptors, and a scan of our own is not free of side effects: even a dry
+  run uses up entries other extensions force-activated.
+- **Every retrieval path must check that its turn is still the newest before it
+  writes a prompt** (`isCurrent`): a stopped generation's search keeps running.
 - **Content vectorizing (everything but chat) is three files:**
   `content-vectorization.js` (the run, `vectorizeContent`), `content-sources.js`
   (load and clean) and `content-chunks.js` (split, keywords, metadata, hash).

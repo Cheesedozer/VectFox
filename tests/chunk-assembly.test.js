@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { stripKeywordTail, splitEntryKey, joinStoredParts, joinSplitEntries, dropRepeatedChunks, capChunks } from '../core/chunk-assembly.js';
+import { stripKeywordTail, splitEntryKey, joinStoredParts, joinSplitEntries, dropRepeatedChunks, rankChunks } from '../core/chunk-assembly.js';
 import { buildStoredText } from '../core/reformat-schema.js';
 
 // ---------------------------------------------------------------------------
@@ -208,20 +208,20 @@ describe('dropRepeatedChunks', () => {
     });
 });
 
-describe('capChunks', () => {
-    const chunks = [
-        { hash: 'a', score: 1.0 }, { hash: 'b', score: 0.4 }, { hash: 'c', score: 0.9 }, { hash: 'd', score: 0.4 },
-    ];
+describe('rankChunks', () => {
+    const chunk = (hash, score, extra) => ({ hash, score, collectionId: 'c', ...extra });
+    const order = chunks => rankChunks(chunks).map(c => c.hash).join('');
 
-    it('keeps the best-scoring chunks in their existing order', () => {
-        const { kept, dropped } = capChunks(chunks, 3);
-        expect(kept.map(c => c.hash)).toEqual(['a', 'b', 'c']); // b beats d on position
-        expect(dropped.map(c => c.hash)).toEqual(['d']);
+    it('puts the best score first and keeps the order of ties', () => {
+        expect(order([chunk('a', 0.4), chunk('b', 1), chunk('c', 0.4), chunk('d', 0.9)])).toBe('bdac');
     });
 
-    it('does nothing when under the limit or when the limit is off', () => {
-        expect(capChunks(chunks, 10).kept).toBe(chunks);
-        expect(capChunks(chunks, 0)).toEqual({ kept: chunks, dropped: [] });
-        expect(capChunks(chunks, undefined).kept).toBe(chunks);
+    it('puts linked chunks right behind the chunk that links to them', () => {
+        const linked = { forceLinked: true };
+        expect(order([
+            chunk('a', 0.9), chunk('b', 0.5, { forceTargets: ['c:x', 'c:gone', 'other:a'] }), chunk('d', 0.4), chunk('x', 1, linked),
+        ])).toBe('abxd');
+        expect(order([chunk('a', 0.9), chunk('x', 1, linked)])).toBe('xa'); // its source is gone
+        expect(order([chunk('a', 0.9, { forceTargets: ['c:b'] }), chunk('b', 0.1, { forceTargets: ['c:a'] })])).toBe('ab');
     });
 });

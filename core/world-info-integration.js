@@ -20,6 +20,7 @@ import { applyChunkConditions, trackChunkActivation } from './chunk-conditions.j
 import { extractChatKeywords, matchChunkKeywords } from './keyword-boost.js';
 import { detectLorebookRenames, showLorebookRenameModal, openDatabaseBrowserForRename } from './lorebook-rename-detector.js';
 import { eventSource, event_types, setExtensionPrompt, substituteParams, getCurrentChatId } from '../../../../../script.js';
+import { getActiveLorebookEntries, recordActivatedEntries } from './generation-turn.js';
 import { log } from './log.js';
 import AsyncUtils from '../utils/async-utils.js';
 import { createDebugData, addTrace, setLastSearchDebug } from '../ui/search-debug.js';
@@ -352,15 +353,16 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
  * Get all enabled lorebook collections for semantic WI search.
  * @param {object} settings - VectFox settings
  * @param {string[]} [recentMessages] - Recent chat messages (oldest-first) for trigger/condition checks
+ * @param {{nextTurn?: boolean}} [turn] - See getActiveLorebookEntries
  * @returns {Promise<Array<{id: string, name: string, sourceName: string|null, sourceType: string|null}>>}
  */
-async function getEnabledLorebookCollections(settings, recentMessages = []) {
+async function getEnabledLorebookCollections(settings, recentMessages = [], turn = {}) {
     const listing = getCollectionListing(settings);
     const collections = [];
 
     const currentChatId = getCurrentChatId() ? String(getCurrentChatId()) : null;
     const currentCharacterId = getCharacterLockKey(getContext());
-    const context = { currentChatId, currentCharacterId, recentMessages };
+    const context = { currentChatId, currentCharacterId, recentMessages, activeLorebookEntries: getActiveLorebookEntries(turn) };
 
     for (const entry of listing) {
         if (!entry.collectionId.startsWith('vf_lorebook_')) continue;
@@ -596,8 +598,10 @@ function _formatAndSetLorebookPrompt(entries, settings) {
  * WORLD_INFO_ACTIVATED listener: when ST finishes its keyword scan for this
  * generation, deduplicate any staged semantic lorebook entries against the
  * entries ST just activated so the same lorebook entry is never injected twice.
+ * They are also kept for the next turn's "Lorebook Active" rules.
  */
 function handleWorldInfoActivated(activeEntries) {
+    recordActivatedEntries(activeEntries);
     if (!_stagedSemanticWI || !Array.isArray(activeEntries) || activeEntries.length === 0) return;
     const { entries, settings } = _stagedSemanticWI;
     _stagedSemanticWI = null;
@@ -618,9 +622,10 @@ function handleWorldInfoActivated(activeEntries) {
  * is in the chat, which makes retrieval lag one message behind.
  *
  * @param {string} type - Generation type ('normal', 'swipe', ...)
+ * @param {() => boolean} [isCurrent] - False once a newer turn has started; nothing is written then
  * @returns {Promise<boolean>} True when the user chose to stop the generation
  */
-export async function injectSemanticLorebook(type) {
+export async function injectSemanticLorebook(type, isCurrent = () => true) {
     const settings = extension_settings.vectfox;
     if (!settings?.enabled_world_info) return false;
 
@@ -692,6 +697,7 @@ export async function injectSemanticLorebook(type) {
         // then trim each collection back to topK (backfilling any dropped disabled entries).
         const resolvedLive = await resolveLiveEntries(semanticEntries, settings);
         const liveEntries = _capPerCollection(resolvedLive, topK);
+        if (!isCurrent()) return false;
         if (!liveEntries.length) {
             setLastSearchDebug(debugData);
             return false;
@@ -768,7 +774,7 @@ export async function runLorebookWIDryRun({ chat, testMessage, settings }) {
     const triggerMessages = trimmedTest ? [...recentMessages, trimmedTest] : recentMessages;
     const queryMessages = recentMessages.length ? recentMessages : [trimmedTest];
 
-    const lorebookCollections = await getEnabledLorebookCollections(settings, triggerMessages);
+    const lorebookCollections = await getEnabledLorebookCollections(settings, triggerMessages, { nextTurn: true });
     if (!lorebookCollections.length) return { injectionText: null, entryCount: 0, noCollections: true };
 
     const topK = settings.world_info_top_k || 3;

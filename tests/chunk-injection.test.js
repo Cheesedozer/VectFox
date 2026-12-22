@@ -56,6 +56,7 @@ vi.mock('../ui/search-debug.js', () => ({
 import { rearrangeChat } from '../core/chat-vectorization.js';
 import { queryCollection, embedQueryOnce } from '../core/core-vector-api.js';
 import { runEventBaseRetrieval } from '../core/eventbase-workflow.js';
+import { startTurn, recordActivatedEntries } from '../core/generation-turn.js';
 import { getStringHash } from '../../../../utils.js';
 
 const DOC = 'qdrant:vf_document_qdrant_sam_bible_1';
@@ -297,44 +298,101 @@ describe('when nothing is injected', () => {
     });
 });
 
-// Current behaviour that is wrong; fixing it means changing these on purpose.
-describe('known defects', () => {
-    it('the size limit drops force-linked chunks first, although they must appear', async () => {
-        h.results = { [DOC]: [chunk(1, 'a'.repeat(40), 0.9, { chunkLinks: [{ targetHash: 5, mode: 'force' }] }), chunk(2, 'b'.repeat(40), 0.3)] };
+describe('limits and links', () => {
+    const force = targetHash => ({ chunkLinks: [{ targetHash, mode: 'force' }] });
+
+    it('gives a force-linked chunk its room before lower-scoring chunks', async () => {
+        h.results = { [DOC]: [chunk(1, 'a'.repeat(40), 0.9, force(5)), chunk(2, 'b'.repeat(40), 0.3)] };
         h.stored = { [DOC]: [chunk(5, 'Linked '.repeat(5))] };
         await send({ chunkbase_max_tokens_inject: 20 });
-        expect(prompt()).toContain('bbb');
-        expect(prompt()).not.toContain('Linked');
+        expect(prompt()).toBe(`${'a'.repeat(40)}\n\n${'Linked '.repeat(5)}`);
+        await send({ max_injected_chunks: 2 });
+        expect(prompt()).not.toContain('bbb');
     });
 
-    it('two summaries of one chunk give it the lower score', async () => {
-        const summary = (hash, score) => chunk(hash, `s${hash}`, score, { isSummary: true, parentHash: 11 });
-        h.results = { [DOC]: [summary(1, 0.9), summary(2, 0.3)] };
-        h.stored = { [DOC]: [chunk(11, 'Full')] };
-        await send({ score_threshold: 0.5 });
-        expect(prompt()).toBe('');
+    it('does the same when the linked chunk was found with a low score', async () => {
+        h.results = { [DOC]: [chunk(1, 'A', 0.9, force('5')), chunk(2, 'B', 0.8), chunk(5, 'Linked', 0.2)] };
+        await send({ max_injected_chunks: 2 });
+        expect(prompt()).toBe('A\n\nLinked');
     });
 
-    it('a collection with a "Lorebook Active" rule never activates', async () => {
-        const withRule = rule => lock(DOC, { lockedToCharacterIds: [], conditions: { enabled: true, logic: 'AND', rules: [rule] } });
-        h.results = { [DOC]: [chunk(1, 'A')] };
-        withRule({ type: 'messageCount', settings: { count: 1, operator: 'gte' } });
+    it('limits do not change the order in the prompt', async () => {
+        h.results = { [DOC]: [chunk(1, 'A', 0.9, force(5)), chunk(2, 'B', 0.8)] };
+        h.stored = { [DOC]: [chunk(5, 'Linked')] };
         await send();
-        expect(prompt()).toBe('A');
-        withRule({ type: 'lorebookActive', settings: { values: ['tower'] } });
-        await send({ enabled_world_info: true });
-        expect(prompt()).toBe('');
+        expect(prompt()).toBe('A\n\nB\n\nLinked');
     });
 
-    it('a slow search still writes its result after a newer turn has started', async () => {
+    it('never keeps a linked chunk instead of the chunk that links to it', async () => {
+        h.results = { [DOC]: [chunk(1, 'A', 0.9), chunk(2, 'B', 0.5, force(5))] };
+        h.stored = { [DOC]: [chunk(5, 'Linked')] };
+        await send({ max_injected_chunks: 1 });
+        expect(prompt()).toBe('A');
+        await send({ max_injected_chunks: 2 });
+        expect(prompt()).toBe('A\n\nB');
+    });
+
+    it('scores a chunk by its best summary, per collection', async () => {
+        lock(WIKI);
+        const summary = (hash, score) => chunk(hash, `s${hash}`, score, { isSummary: true, parentHash: 11 });
+        h.results = { [DOC]: [summary(1, 0.9), summary(2, 0.3)], [WIKI]: [summary(3, 0.8)] };
+        h.stored = { [DOC]: [chunk(11, 'Full')], [WIKI]: [chunk(11, 'Other')] };
+        await send({ score_threshold: 0.5 });
+        expect(prompt()).toBe('Full\n\nOther');
+    });
+});
+
+describe('from one turn to the next', () => {
+    it('a slow search writes nothing once a newer turn has started', async () => {
         let answer;
         h.results = { [DOC]: new Promise(resolve => { answer = resolve; }) };
         const slow = send();
         await vi.waitFor(() => expect(queryCollection).toHaveBeenCalled());
-        h.results = { [DOC]: [] };
+        h.results = { [DOC]: [chunk(2, 'New')] };
         await send();
         answer([chunk(1, 'For the old message')]);
         await slow;
-        expect(prompt()).toBe('For the old message');
+        expect(prompt()).toBe('New');
+        expect(h.debug.stages.injected.map(c => c.hash)).toEqual([2]);
+    });
+
+    it('"Lorebook Active" matches what the previous message activated', async () => {
+        const withRule = (values, extra) => lock(DOC, {
+            lockedToCharacterIds: [], conditions: { enabled: true, logic: 'AND', rules: [{ type: 'lorebookActive', settings: { values }, ...extra }] },
+        });
+        const turn = async () => { startTurn('normal'); await send(); return prompt(); };
+        h.results = { [DOC]: [chunk(1, 'A')] };
+        withRule(['Tower:4']);
+        expect(await turn()).toBe('');
+        recordActivatedEntries([{ world: 'Tower', uid: 4, key: ['guard'] }]);
+        expect(await send({}, 'normal', { dryRun: true })).toMatchObject({ injectionText: 'A' });
+        expect(await turn()).toBe('A');
+        expect(await turn()).toBe(''); // that turn's scan activated nothing
+
+        for (const [values, extra, expected] of [
+            [['tower'], {}, 'A'], [['Tower:5'], {}, ''], [['guard'], {}, ''], [['4'], {}, ''], [['Tower'], { negate: true }, ''],
+        ]) {
+            recordActivatedEntries([{ world: 'Tower', uid: 4, key: ['guard'] }]);
+            withRule(values, extra);
+            expect(await turn(), values[0]).toBe(expected);
+        }
+    });
+
+    it('forgets active entries when the chat changes', async () => {
+        lock(DOC, { lockedToCharacterIds: [], conditions: { enabled: true, logic: 'AND', rules: [{ type: 'lorebookActive', settings: { values: ['Tower'] } }] } });
+        h.results = { [DOC]: [chunk(1, 'A')] };
+        recordActivatedEntries([{ world: 'Tower', uid: 4 }]);
+        h.chatId = 'c2';
+        startTurn('normal');
+        await send();
+        expect(prompt()).toBe('');
+    });
+
+    it('quiet generations are not a turn', () => {
+        const isCurrent = startTurn('normal');
+        startTurn('quiet');
+        expect(isCurrent()).toBe(true);
+        startTurn('swipe');
+        expect(isCurrent()).toBe(false);
     });
 });

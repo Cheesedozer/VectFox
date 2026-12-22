@@ -8,7 +8,7 @@
  */
 
 import { matchChunkKeywords } from './keyword-boost.js';
-import { stripKeywordTail, splitEntryKey, joinSplitEntries, dropRepeatedChunks, capChunks } from './chunk-assembly.js';
+import { stripKeywordTail, splitEntryKey, joinSplitEntries, dropRepeatedChunks, rankChunks } from './chunk-assembly.js';
 import { getSavedHashes } from './core-vector-api.js';
 import { processChunkLinks } from './conditional-activation.js';
 import { applyChunkConditions } from './chunk-conditions.js';
@@ -238,6 +238,7 @@ async function applyGroupsAndLinksStage(chunks, settings, debugData) {
             for (const link of links) {
                 if (link.mode === 'force') forceTargetCollection.set(parseInt(link.targetHash), chunk.collectionId);
             }
+            chunk.forceTargets = links.filter(link => link.mode === 'force').map(link => `${chunk.collectionId}:${parseInt(link.targetHash)}`);
         }
     }
 
@@ -458,26 +459,28 @@ function deduplicateChunks(chunks, chat, settings, debugData) {
 /**
  * Drop chunks whose text repeats another chunk's, then keep the
  * best `max_injected_chunks` overall. Top K is per collection, so without the
- * cap the injected total grows with every enabled collection.
- * @param {object[]} chunks Chunks about to be injected, best first
+ * cap the injected total grows with every enabled collection. The chunks that
+ * are kept stay in their order.
+ * @param {object[]} chunks Chunks about to be injected
  * @param {object} settings VECTFOX settings
  * @param {object} debugData Debug tracking object
  * @returns {object[]}
  */
 function limitInjectedChunks(chunks, settings, debugData) {
-    const repeats = dropRepeatedChunks(chunks);
+    const repeats = dropRepeatedChunks(rankChunks(chunks));
     for (const chunk of repeats.dropped) {
         recordChunkFate(debugData, chunk.hash, 'injection', 'dropped', 'Same text as a better-scoring chunk from another collection', { score: chunk.score, collectionId: chunk.collectionId });
     }
 
     const maxChunks = settings.max_injected_chunks ?? DEFAULT_MAX_INJECTED_CHUNKS;
-    const capped = capChunks(repeats.kept, maxChunks);
-    for (const chunk of capped.dropped) {
+    const cap = maxChunks > 0 ? Math.floor(maxChunks) || 1 : Infinity;
+    const overCap = repeats.kept.slice(cap);
+    for (const chunk of overCap) {
         recordChunkFate(debugData, chunk.hash, 'injection', 'dropped', `Over the overall limit of ${maxChunks} injected chunks`, { score: chunk.score, collectionId: chunk.collectionId });
     }
 
     // Optional soft token budget cap (~4 chars/token; always keeps at least the top-1 chunk)
-    let kept = capped.kept;
+    let kept = repeats.kept.slice(0, cap);
     const maxTokens = Number(settings.chunkbase_max_tokens_inject) || 0;
     let droppedByBudget = 0;
     if (maxTokens > 0 && kept.length > 1) {
@@ -496,19 +499,20 @@ function limitInjectedChunks(chunks, settings, debugData) {
         kept = budgetKept;
     }
 
-    if (repeats.dropped.length > 0 || capped.dropped.length > 0 || droppedByBudget > 0) {
+    if (repeats.dropped.length > 0 || overCap.length > 0 || droppedByBudget > 0) {
         addTrace(debugData, 'injection', 'Overall limit applied', {
             before: chunks.length,
             repeatedText: repeats.dropped.length,
-            overLimit: capped.dropped.length,
+            overLimit: overCap.length,
             overTokenBudget: droppedByBudget,
             limit: maxChunks,
             maxTokens,
             after: kept.length,
         });
-        log.verbose(`VectFox: ${repeats.dropped.length} repeated, ${capped.dropped.length} over chunk cap (${maxChunks}), and ${droppedByBudget} over token budget (${maxTokens}) dropped`);
+        log.verbose(`VectFox: ${repeats.dropped.length} repeated, ${overCap.length} over chunk cap (${maxChunks}), and ${droppedByBudget} over token budget (${maxTokens}) dropped`);
     }
-    return kept;
+    const keptSet = new Set(kept);
+    return chunks.filter(chunk => keptSet.has(chunk));
 }
 
 /**
