@@ -25,26 +25,18 @@ import { openQueryTestModal, openSearchDebugModal } from './search-debug.js';
 import { openTextCleaningManager } from './text-cleaning-manager.js';
 import { progressTracker } from './progress-tracker.js';
 import { resetBackendHealth } from '../backends/backend-manager.js';
-import { getHealthIndicatorHtml, getHealthModalHtml, initializeHealthDashboard, refreshIndicator as refreshHealthIndicator } from './health-dashboard.js';
+import { getHealthModalHtml, initializeHealthDashboard } from './health-dashboard.js';
 import { getCollectionRegistry, getCollectionListing, checkPluginAvailable } from '../core/collection-loader.js';
 import { getCollectionMeta } from '../core/collection-metadata.js';
 import { parseRegistryKey } from '../core/collection-ids.js';
 import { getModelField, getEmbeddingRequestParams } from '../core/providers.js';
 import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, ensureJiebaTwLoaded } from '../core/bm25-scorer.js';
-import { LANGUAGE_MODES } from '../core/language-modes.js';
 import { log } from '../core/log.js';
 import { confirmDialog } from './popup-dialogs.js';
-import {
-    PRESET_DEFINITIONS,
-    applyPreset,
-    detectActivePreset,
-    applyMemoryAmount,
-    detectMemoryAmount,
-    applyRelevanceStrictness,
-    detectRelevanceStrictness,
-    getActiveEmbeddingModel,
-    resolveMinSimilarity,
-} from '../core/presets.js';
+import { mountConsole, openSetting } from './console/console.js';
+import { getBaseline } from './console/settings/baseline.js';
+import { refreshSettings, setControlSync } from './console/settings/panel.js';
+import { resolveMinSimilarity } from '../core/presets.js';
 import {
     getSettings,
     setSetting,
@@ -55,15 +47,15 @@ import {
 
 /**
  * Renders the VectFox settings UI
- * @param {string} containerId - The container element ID to render into
  * @param {object} settings - VectFox settings object
  * @param {object} callbacks - Object containing callback functions
+ * @param {object} callbacks.defaults - VectFox's default settings
  * @param {Function} callbacks.onVectorizeAll - Called when "Vectorize All" is clicked
  * @param {Function} callbacks.onPurge - Called when "Purge" is clicked
  * @param {Function} callbacks.onCleanupCorrupted - Called when "Cleanup Corrupted" is clicked
  * @param {Function} callbacks.onRunDiagnostics - Called when "Run Diagnostics" is clicked
  */
-export function renderSettings(containerId, settings, callbacks) {
+export function renderSettings(settings, callbacks) {
     log.lifecycle('VectFox UI: Rendering settings...');
 
     // Ensure extension_settings.vectfox exists before any UI event handlers fire.
@@ -75,1396 +67,9 @@ export function renderSettings(containerId, settings, callbacks) {
         Object.assign(extension_settings.vectfox, settings);
     }
 
+    mountConsole(callbacks.defaults ?? {});
+
     const html = `
-        <div id="VectFox_settings">
-            <div class="inline-drawer">
-                <div class="inline-drawer-toggle inline-drawer-header">
-                    <b>VectFox - Advanced RAG</b>
-                    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-                </div>
-                <div class="inline-drawer-content">
-
-                    <!-- ========================================================= -->
-                    <!-- SIMPLE VIEW (Presets & Essentials Up Front)                -->
-                    <!-- ========================================================= -->
-                    <div id="VectFox_simple_view" class="vectfox-card vectfox-simple-card">
-                        <div class="vectfox-card-body" style="padding: 16px;">
-
-                            <!-- Primary Actions -->
-                            <div class="vectfox-simple-actions">
-                                <button id="VectFox_simple_vectorize" class="vectfox-action-btn vectfox-btn-primary">
-                                    <i class="fa-solid fa-plus-circle"></i>
-                                    <span>Vectorize Content</span>
-                                </button>
-                                <button id="VectFox_simple_browser" class="vectfox-action-btn vectfox-btn-secondary">
-                                    <i class="fa-solid fa-folder-open"></i>
-                                    <span>Database Browser</span>
-                                </button>
-                                <button id="VectFox_simple_diagnostics" class="vectfox-action-btn vectfox-btn-secondary">
-                                    <i class="fa-solid fa-stethoscope"></i>
-                                    <span>Diagnostics</span>
-                                </button>
-                            </div>
-
-                            <!-- Presets -->
-                            <div class="vectfox-simple-section">
-                                <div class="vectfox-simple-section-label">
-                                    <span>Preset Profile</span>
-                                    <span id="VectFox_simple_preset_badge" class="vectfox-pill-badge" style="display:none;">Custom</span>
-                                </div>
-                                <div class="vectfox-pill-group" id="VectFox_simple_presets">
-                                    <button type="button" class="vectfox-pill-btn" data-preset="balanced_rp">Balanced RP</button>
-                                    <button type="button" class="vectfox-pill-btn" data-preset="deep_recall">Deep Recall</button>
-                                    <button type="button" class="vectfox-pill-btn" data-preset="fast_lean">Fast &amp; Lean</button>
-                                </div>
-                                <small id="VectFox_simple_preset_desc" class="VectFox_hint" style="margin-top: 6px;"></small>
-                            </div>
-
-                            <!-- Quick Toggles -->
-                            <div class="vectfox-simple-section">
-                                <div class="vectfox-simple-grid">
-                                    <label class="checkbox_label" for="VectFox_simple_autosync" style="margin: 0; padding: 10px 12px;">
-                                        <input type="checkbox" id="VectFox_simple_autosync" />
-                                        <span>Auto-Sync Chat</span>
-                                    </label>
-                                    <label class="checkbox_label" for="VectFox_simple_wi" style="margin: 0; padding: 10px 12px;">
-                                        <input type="checkbox" id="VectFox_simple_wi" />
-                                        <span>Semantic World Info</span>
-                                    </label>
-                                </div>
-                            </div>
-
-                            <!-- Connection & Models -->
-                            <div class="vectfox-simple-section">
-                                <div class="vectfox-simple-grid">
-                                    <div>
-                                        <label for="VectFox_simple_backend" style="margin-top: 0;"><small>Vector Backend</small></label>
-                                        <select id="VectFox_simple_backend" class="vectfox-select">
-                                            <option value="qdrant_cloud">Qdrant Cloud (Recommended)</option>
-                                            <option value="qdrant_local">Local Qdrant</option>
-                                            <option value="standard">Standard (Basic Mode)</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label for="VectFox_simple_language" style="margin-top: 0;"><small>Story Language</small></label>
-                                        <select id="VectFox_simple_language" class="vectfox-select">
-                                            <option value="intl">Auto / English / Mixed (Intl)</option>
-                                            <option value="jieba">Simplified Chinese (Jieba)</option>
-                                            <option value="jieba_tw">Traditional Chinese (Jieba TW)</option>
-                                            <option value="tiny_segmenter">Japanese (TinySegmenter)</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label for="VectFox_simple_embed_provider" style="margin-top: 4px;"><small>Embedding Provider</small></label>
-                                        <select id="VectFox_simple_embed_provider" class="vectfox-select">
-                                            <option value="openrouter">OpenRouter</option>
-                                            <option value="ollama">Ollama (Local)</option>
-                                            <option value="vllm">vLLM</option>
-                                            <option value="transformers">Transformers (Local)</option>
-                                        </select>
-                                    </div>
-                                    <div id="VectFox_simple_embed_model_wrap">
-                                        <label for="VectFox_simple_embed_model" style="margin-top: 4px;"><small>Embedding Model</small></label>
-                                        <input type="text" id="VectFox_simple_embed_model" class="vectfox-input" placeholder="google/gemini-embedding-2" />
-                                    </div>
-                                    <div>
-                                        <label for="VectFox_simple_llm_provider" style="margin-top: 4px;"><small>Main LLM Provider</small></label>
-                                        <select id="VectFox_simple_llm_provider" class="vectfox-select">
-                                            <option value="openrouter">OpenRouter</option>
-                                            <option value="vllm">vLLM / Custom</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label for="VectFox_simple_llm_model" style="margin-top: 4px;"><small>Main LLM Model</small></label>
-                                        <input type="text" id="VectFox_simple_llm_model" class="vectfox-input" placeholder="anthropic/claude-haiku-5.5" />
-                                    </div>
-                                </div>
-                                <small class="VectFox_hint" style="margin-top: 6px;">Configure Qdrant URL / API keys once under <b>Advanced Settings → Core</b>.</small>
-                            </div>
-
-                            <!-- Memory Amount & Relevance Strictness -->
-                            <div class="vectfox-simple-section">
-                                <div class="vectfox-simple-grid">
-                                    <div>
-                                        <div class="vectfox-simple-section-label"><span>Memory Amount</span></div>
-                                        <div class="vectfox-pill-group" id="VectFox_simple_memory_amount">
-                                            <button type="button" class="vectfox-pill-btn" data-amount="low">Low</button>
-                                            <button type="button" class="vectfox-pill-btn" data-amount="balanced">Balanced</button>
-                                            <button type="button" class="vectfox-pill-btn" data-amount="high">High</button>
-                                        </div>
-                                    </div>
-                                    <div>
-                                        <div class="vectfox-simple-section-label"><span>Relevance Strictness</span></div>
-                                        <div class="vectfox-pill-group" id="VectFox_simple_strictness">
-                                            <button type="button" class="vectfox-pill-btn" data-strictness="relaxed">Relaxed</button>
-                                            <button type="button" class="vectfox-pill-btn" data-strictness="balanced">Balanced</button>
-                                            <button type="button" class="vectfox-pill-btn" data-strictness="strict">Strict</button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Injection Placement -->
-                            <div class="vectfox-simple-section">
-                                <div class="vectfox-simple-grid">
-                                    <div>
-                                        <label for="VectFox_simple_position" style="margin-top: 0;"><small>Injection Placement</small></label>
-                                        <select id="VectFox_simple_position" class="vectfox-select">
-                                            <option value="1">In-Chat @ Depth (Recommended)</option>
-                                            <option value="0">After Main Prompt</option>
-                                            <option value="2">Before Main Prompt</option>
-                                        </select>
-                                    </div>
-                                    <div id="VectFox_simple_depth_wrap">
-                                        <label for="VectFox_simple_depth" style="margin-top: 0;"><small>Chat Depth: <span id="VectFox_simple_depth_val">4</span></small></label>
-                                        <input type="range" id="VectFox_simple_depth" class="vectfox-slider" min="0" max="50" step="1" />
-                                    </div>
-                                </div>
-                            </div>
-
-                        </div>
-                    </div>
-
-                    <!-- Collapsible Advanced Settings Toggle -->
-                    <button type="button" id="VectFox_advanced_toggle" class="vectfox-advanced-toggle-btn" aria-expanded="false">
-                        <span><i class="fa-solid fa-sliders"></i> Advanced Settings (All Tabs &amp; Fine-Tuning)</span>
-                        <i id="VectFox_advanced_chevron" class="fa-solid fa-chevron-down"></i>
-                    </button>
-
-                    <div id="VectFox_advanced_container" style="display: none;">
-
-                    <!-- Tab Navigation -->
-                    <div class="vectfox-tabs">
-                        <div class="vectfox-tab-nav-row">
-                            <button class="vectfox-tab-btn active" data-tab="action">Action</button>
-                            <button class="vectfox-tab-btn" data-tab="core">Core</button>
-                            <button class="vectfox-tab-btn" data-tab="eventbase">EventBase</button>
-                            <button class="vectfox-tab-btn" data-tab="weight">ChunkBase</button>
-                        </div>
-                        <div class="vectfox-tab-nav-row">
-                            <button class="vectfox-tab-btn" data-tab="autosync">AutoSync</button>
-                            <button class="vectfox-tab-btn" data-tab="worldinfo">WorldInfo</button>
-                            <button class="vectfox-tab-btn" data-tab="rag">RAG</button>
-                            <button class="vectfox-tab-btn" data-tab="agentmode">AgentMode</button>
-                        </div>
-                    </div>
-
-                    <!-- Core Settings Card -->
-                    <div class="vectfox-card" data-vectfox-tab="core">
-                        <div class="vectfox-card-header">
-                            <h3 class="vectfox-card-title">
-                                <span class="vectfox-icon">
-                                    <i class="fa-solid fa-cog"></i>
-                                </span>
-                                Core Settings
-                            </h3>
-                            <p class="vectfox-card-subtitle">Shared settings for embedding, retrieval, and EventBase extraction.</p>
-                        </div>
-                        <div class="vectfox-card-body">
-
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <!-- GROUP 1: Vector Storage                                -->
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection">
-                                <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
-                                    <h3 class="vectfox-card-title" style="font-size: 0.95em;">
-                                        <span class="vectfox-icon"><i class="fa-solid fa-database"></i></span>
-                                        Vector Storage
-                                    </h3>
-                                    <p class="vectfox-card-subtitle">Vector database backend</p>
-                                </div>
-
-                                <label for="VectFox_vector_backend">
-                                    <small>Vector Backend</small>
-                                </label>
-                                <!--
-                                    MAINTAINERS: the "standard" backend (ST's Vectra via similharity plugin)
-                                    has a concurrency problem on the PLUGIN side — concurrent POSTs to
-                                    /api/plugins/similharity/chunks/insert corrupt the Vectra index file
-                                    (the plugin doesn't synchronize per-collection writes). Observed
-                                    2026-05-30 under parallel-split + hedge: variable-position
-                                    truncated-JSON 500s back to the client.
-
-                                    SOLUTION (shipped 2026-05-30): serialize per-collection writes on the
-                                    CLIENT side inside backends/standard.js#_vectraWriteQueues. The Map
-                                    keys are collectionId; each new insertVectorItems call chains onto the
-                                    previous one for the same collection. Result: the plugin only ever
-                                    sees one in-flight insert per collection, no matter how many concurrent
-                                    callers (parallel-split, hedge duplicates, pipelined batches) we have.
-
-                                    Effect on the new features:
-                                      - hedge: STILL ENABLED, but duplicates queue instead of racing →
-                                        only useful when primary FAILS (then hedge runs after primary
-                                        clears), not when primary is slow
-                                      - parallel-split: STILL ENABLED, but writes serialize → behaves like
-                                        a per-event retry budget rather than true parallelism
-                                      - pipelined: STILL ENABLED, extract can still run while previous
-                                        batch's insert is being serialized through the queue
-
-                                    Trade-off accepted because the alternative (force-disable all three on
-                                    standard) is worse than serial-queue with all three enabled — see the
-                                    "Vector backend selection" change handler below.
-
-                                    Qdrant backend uses a different plugin endpoint (/qdrant/...) with
-                                    different code paths and does NOT need the queue.
-                                -->
-                                <select id="VectFox_vector_backend" class="vectfox-select">
-                                    <option value="standard">Standard (Basic Mode — local Vectra)</option>
-                                    <option value="qdrant">Qdrant (production vector search)</option>
-                                </select>
-                                <small class="vectfox-help-text" style="display: block; margin-top: -8px; margin-bottom: 16px; opacity: 0.7; font-size: 0.85em; line-height: 1.5;">
-                                    • Standard (Basic Mode): ST's built-in local Vectra with automatic client-side hybrid<br>
-                                    • Qdrant: Production-grade native hybrid, filtering, cloud support (recommended)
-                                </small>
-
-                                <!-- Qdrant Settings (shown only when Qdrant backend is selected) -->
-                                <div id="VectFox_qdrant_settings" style="display: none;">
-                                    <label class="checkbox_label">
-                                        <input type="checkbox" id="VectFox_qdrant_use_cloud" />
-                                        <span>Use Qdrant Cloud</span>
-                                    </label>
-
-                                    <!-- Local Qdrant Settings -->
-                                    <div id="VectFox_qdrant_local_settings">
-                                        <label for="VectFox_qdrant_host">
-                                            <small>Qdrant Host:</small>
-                                        </label>
-                                        <input type="text" id="VectFox_qdrant_host" class="vectfox-input" placeholder="localhost" />
-
-                                        <label for="VectFox_qdrant_port">
-                                            <small>Qdrant Port:</small>
-                                        </label>
-                                        <input type="number" id="VectFox_qdrant_port" class="vectfox-input" placeholder="6333" />
-                                    </div>
-
-                                    <!-- Cloud Qdrant Settings -->
-                                    <div id="VectFox_qdrant_cloud_settings" style="display: none;">
-                                        <label for="VectFox_qdrant_url">
-                                            <small>Qdrant Cloud URL:</small>
-                                        </label>
-                                        <input type="text" id="VectFox_qdrant_url" class="vectfox-input" placeholder="https://xxx.cloud.qdrant.io" />
-
-                                        <label for="VectFox_qdrant_api_key">
-                                            <small>API Key:</small>
-                                        </label>
-                                        <input type="password" id="VectFox_qdrant_api_key" class="vectfox-input" placeholder="Your Qdrant Cloud API key" />
-                                    </div>
-
-                                    <!-- Qdrant Multitenancy Setting -->
-                                    <div style="margin-top: 10px; padding: 8px; background: rgba(0,0,0,0.1); border-radius: 4px;">
-                                        <label class="checkbox_label" title="When enabled, uses a single Qdrant collection with content_type filtering (multitenancy). When disabled, creates separate collections for each content type (better isolation).">
-                                            <input type="checkbox" id="VectFox_qdrant_multitenancy" />
-                                            <span>Use Multitenancy (Single Collection)</span>
-                                        </label>
-                                        <small class="VectFox_hint" style="display: block; margin-top: 4px;">
-                                            <strong>Multitenancy ON:</strong> Single collection with filtering (saves resources)<br>
-                                            <strong>Multitenancy OFF:</strong> Separate collections per content type (better isolation)
-                                        </small>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <!-- GROUP 2: Embedding                                     -->
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
-                                <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
-                                    <h3 class="vectfox-card-title" style="font-size: 0.95em;">
-                                        <span class="vectfox-icon"><i class="fa-solid fa-microchip"></i></span>
-                                        Embedding
-                                    </h3>
-                                    <p class="vectfox-card-subtitle">Embedding provider and model</p>
-                                </div>
-
-                                <label for="VectFox_source">
-                                    <small>Embedding Provider</small>
-                                </label>
-                                <select id="VectFox_source" class="vectfox-select">
-                                    <option value="transformers">Transformers (Local)</option>
-                                    <option value="ollama">Ollama</option>
-                                    <option value="openrouter">OpenRouter</option>
-                                    <option value="vllm">vLLM</option>
-                                </select>
-
-                                <!-- Provider-Specific Settings -->
-                                <div id="VectFox_provider_settings">
-
-                                    <!-- Ollama Settings -->
-                                    <div class="VectFox_provider_setting" data-provider="ollama">
-                                        <label class="checkbox_label">
-                                            <input type="checkbox" id="VectFox_ollama_use_alt_endpoint" />
-                                            <span>Use Alternative Endpoint</span>
-                                        </label>
-                                        <input type="text" id="VectFox_ollama_alt_endpoint_url" class="vectfox-input" placeholder="http://localhost:11434" />
-                                        <small class="VectFox_hint">Override default Ollama API URL</small>
-                                        <label for="VectFox_ollama_model" style="margin-top: 8px;">
-                                            <small>Ollama Model:</small>
-                                        </label>
-                                        <input type="text" id="VectFox_ollama_model" class="vectfox-input" placeholder="mxbai-embed-large" />
-                                        <label class="checkbox_label" style="margin-top: 6px;">
-                                            <input type="checkbox" id="VectFox_ollama_keep" />
-                                            <span>Keep Model in Memory</span>
-                                        </label>
-                                        <small class="VectFox_hint">Enter the model name from your Ollama installation</small>
-                                    </div>
-
-                                    <!-- vLLM Settings -->
-                                    <div class="VectFox_provider_setting" data-provider="vllm">
-                                        <label class="checkbox_label">
-                                            <input type="checkbox" id="VectFox_vllm_use_alt_endpoint" />
-                                            <span>Use Alternative Endpoint</span>
-                                        </label>
-                                        <input type="text" id="VectFox_vllm_alt_endpoint_url" class="vectfox-input" placeholder="http://localhost:8000" />
-                                        <small class="VectFox_hint">Override default vLLM API URL</small>
-                                        <label for="VectFox_vllm_model" style="margin-top: 8px;">
-                                            <small>vLLM Model:</small>
-                                        </label>
-                                        <input type="text" id="VectFox_vllm_model" class="vectfox-input" placeholder="Model name" />
-                                        <small class="VectFox_hint">Enter the model name from your vLLM deployment</small>
-                                        <label for="VectFox_vllm_api_key" style="margin-top: 8px;">
-                                            <small>vLLM API Key (optional):</small>
-                                        </label>
-                                        <input type="password" id="VectFox_vllm_api_key" class="vectfox-input" placeholder="Leave blank for local / no-auth deployments" autocomplete="off" />
-                                    </div>
-
-                                    <!-- OpenRouter Model -->
-                                    <div class="VectFox_provider_setting" data-provider="openrouter">
-                                        <label for="VectFox_openrouter_model">
-                                            <small>OpenRouter Model:</small>
-                                        </label>
-                                        <div style="display: flex; gap: 6px; align-items: stretch;">
-                                            <input type="text" id="VectFox_openrouter_model" class="vectfox-input" style="flex: 1;" placeholder="openai/text-embedding-3-large" />
-                                            <button id="VectFox_openrouter_model_choose" class="menu_button" type="button" title="Browse OpenRouter's model list (filtered to embedding models)">
-                                                <i class="fa-solid fa-list"></i> Choose
-                                            </button>
-                                        </div>
-                                        <select id="VectFox_openrouter_model_list" class="vectfox-select" style="display:none; margin-top:6px;"></select>
-                                        <small class="VectFox_hint">Enter OpenRouter-compatible model ID, or click <b>Choose</b> to browse. List defaults to embedding models — toggle <i>Show all</i> if you need to pick a non-embedding one.</small>
-                                        <label for="VectFox_openrouter_apikey" style="margin-top: 8px;">
-                                            <small>OpenRouter API Key:</small>
-                                        </label>
-                                        <input type="password" id="VectFox_openrouter_apikey" class="vectfox-input" placeholder="Paste key here to save..." autocomplete="off" />
-                                    </div>
-
-                                </div>
-
-                                <!-- API Rate Limiting -->
-                                <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--grey30, #555);">
-                                    <label>
-                                        <small>API Rate Limiting (0 to disable)</small>
-                                    </label>
-                                    <div style="display: flex; gap: 10px;">
-                                        <div style="flex: 1;">
-                                            <label for="VectFox_rate_limit_calls" style="display: block; margin-bottom: 4px;">
-                                                <small>Max Calls</small>
-                                            </label>
-                                            <input type="number" id="VectFox_rate_limit_calls" class="vectfox-input" min="0" placeholder="5" />
-                                        </div>
-                                        <div style="flex: 1;">
-                                            <label for="VectFox_rate_limit_interval" style="display: block; margin-bottom: 4px;">
-                                                <small>Interval (sec)</small>
-                                            </label>
-                                            <input type="number" id="VectFox_rate_limit_interval" class="vectfox-input" min="1" placeholder="60" />
-                                        </div>
-                                    </div>
-                                    <small class="VectFox_hint">Limit the number of API requests per time interval</small>
-                                </div>
-
-                                <div class="vectfox-form-group" style="margin-top: 12px;">
-                                    <label class="checkbox_label" for="VectFox_vector_group_embedding_call">
-                                        <input type="checkbox" id="VectFox_vector_group_embedding_call" />
-                                        <span>Group embedding calls</span>
-                                    </label>
-                                    <small class="VectFox_hint">Default (checked): if unchecked, each item becomes its own embedding HTTP call, fired in parallel. One stuck upstream worker blocks only that item; the rest still succeed. More HTTP calls per batch. If checked, send all items in ONE batched call — cheaper (saves API call count) but less robust: ONE stuck item hangs the whole batch.</small>
-                                </div>
-
-                                <div class="vectfox-form-group" style="margin-top: 12px;">
-                                    <label class="checkbox_label" for="VectFox_vector_hedge_enabled">
-                                        <input type="checkbox" id="VectFox_vector_hedge_enabled" />
-                                        <span>Hedge slow embedding calls</span>
-                                    </label>
-                                    <small class="VectFox_hint">Default (checked): when an embedding HTTP call hasn't returned within 15 seconds, fire a duplicate request on a fresh connection. Whichever returns first wins. Cuts routing-stall recovery from 120s (ST's timeout) to under 20s when the upstream gateway fails. Applies only to OpenRouter and vLLM.</small>
-                                </div>
-                            </div>
-
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <!-- GROUP 3: LLM / EventBase Extraction                   -->
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
-                                <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
-                                    <h3 class="vectfox-card-title" style="font-size: 0.95em;">
-                                        <span class="vectfox-icon">
-                                            <i class="fa-solid fa-file-lines"></i>
-                                        </span>
-                                        Main LLM
-                                    </h3>
-                                    <p class="vectfox-card-subtitle">Used for EventBase extraction, and by AgentMode and Auto-Reformat unless you set another model there</p>
-                                </div>
-
-                                <label for="VectFox_summarize_provider">
-                                    <small>Main LLM Provider</small>
-                                </label>
-                                <select id="VectFox_summarize_provider" class="vectfox-select">
-                                    <option value="openrouter">OpenRouter</option>
-                                    <option value="vllm">vLLM</option>
-                                </select>
-                                <small class="VectFox_hint">Required for EventBase extraction</small>
-
-                                <div id="VectFox_summarize_settings" style="display:none; margin-top:12px;">
-
-                                    <div id="VectFox_summarize_openrouter_row" style="display:none; margin-bottom:10px;">
-                                        <label for="VectFox_summarize_openrouter_apikey">
-                                            <small>OpenRouter API Key</small>
-                                        </label>
-                                        <input type="password" id="VectFox_summarize_openrouter_apikey" class="vectfox-input"
-                                            placeholder="Paste key here to save..." autocomplete="off" />
-                                        <small class="VectFox_hint">Stored in SillyTavern's secrets (shared with Embedding + AgentMode)</small>
-                                    </div>
-
-                                    <div id="VectFox_summarize_vllm_url_row" style="display:none; margin-bottom:10px;">
-                                        <label for="VectFox_summarize_vllm_url">
-                                            <small>vLLM Base URL</small>
-                                        </label>
-                                        <input type="text" id="VectFox_summarize_vllm_url" class="vectfox-input"
-                                            placeholder="http://localhost:8000" />
-                                        <small class="VectFox_hint">Base URL of your vLLM server (OpenAI-compatible)</small>
-                                        <label for="VectFox_summarize_vllm_apikey" style="margin-top:8px;">
-                                            <small>vLLM API Key <span style="opacity:0.6;">(optional — leave blank if not required)</span></small>
-                                        </label>
-                                        <input type="password" id="VectFox_summarize_vllm_apikey" class="vectfox-input"
-                                            placeholder="Paste key here to save..." autocomplete="off" />
-                                    </div>
-
-                                    <label for="VectFox_summarize_model">
-                                        <small>Main LLM Model</small>
-                                    </label>
-                                    <div style="display: flex; gap: 6px; align-items: stretch;">
-                                        <input type="text" id="VectFox_summarize_model" class="vectfox-input" style="flex: 1;"
-                                            placeholder="e.g. google/gemini-flash-1.5-8b" />
-                                        <button id="VectFox_summarize_model_choose" class="menu_button" type="button" title="Fetch available models from the configured provider">
-                                            <i class="fa-solid fa-list"></i> Choose
-                                        </button>
-                                    </div>
-                                    <select id="VectFox_summarize_model_list" class="vectfox-select" style="display:none; margin-top:6px;"></select>
-                                    <small class="VectFox_hint">Model ID for the main LLM (separate from embedding model). Required. Click <b>Choose</b> to browse the provider's model list.</small>
-
-                                </div>
-                            </div>
-
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <!-- GROUP 4: Retrieval                                     -->
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
-                                <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
-                                    <h3 class="vectfox-card-title" style="font-size: 0.95em;">
-                                        <span class="vectfox-icon"><i class="fa-solid fa-magnifying-glass"></i></span>
-                                        Retrieval
-                                    </h3>
-                                    <p class="vectfox-card-subtitle">Shared retrieval settings (EventBase + ChunkBase)</p>
-                                </div>
-
-                                <label for="VectFox_query_depth" style="margin-top: 4px;">
-                                    <small>Query Depth: <span id="VectFox_query_depth_value">2</span> messages</small>
-                                </label>
-                                <input type="range" id="VectFox_query_depth" class="vectfox-slider" min="1" max="20" step="1" />
-                                <small class="VectFox_hint">How many recent messages to include in the search query</small>
-
-                                <label for="VectFox_min_chat_length" style="margin-top: 12px;">
-                                    <small>Minimum Messages Before Injection</small>
-                                </label>
-                                <input type="number" id="VectFox_min_chat_length" class="vectfox-input" min="0" max="100" step="1" placeholder="0" />
-                                <small class="VectFox_hint">Minimum number of messages in chat before RAG injection starts (0 = inject immediately)</small>
-
-                                <label for="VectFox_deduplication_depth" style="margin-top: 12px;">
-                                    <small>Skip Already-Visible Events: <span id="VectFox_deduplication_depth_value">0</span> messages</small>
-                                </label>
-                                <input type="range" id="VectFox_deduplication_depth" class="vectfox-slider" min="0" max="500" step="2" />
-                                <small class="VectFox_hint">Drop candidate events whose source window is in the last N messages of the chat (assumption: the LLM can already see them in raw context). <b>0 = OFF (recommended)</b> — never skip on this basis. Real raw-context visibility is usually only ~3-6 messages (depends on context budget), so larger values tend to over-filter. Independent from "Dedup Window Gap" below, which is about removing near-duplicate events from the candidate pool.</small>
-
-                                <label for="VectFox_eventbase_dedup_window_gap" style="margin-top: 12px;">
-                                    <small>Dedup Window Gap: <span id="VectFox_eventbase_dedup_window_gap_val">10</span> messages</small>
-                                </label>
-                                <input type="range" id="VectFox_eventbase_dedup_window_gap" class="vectfox-slider" min="0" max="200" step="1" />
-                                <small class="VectFox_hint">EventBase only. Minimum source-window distance at which two same-type/same-cast events are considered <b>distinct</b> (kept). <b>0 = OFF</b> (no temporal-proximity dedup; even same-window duplicates kept). <b>1</b> = only same-window duplicates suppressed. <b>10</b> (default) = events within 9 messages dedup'd; 10+ apart kept. Higher = more aggressive dedup.</small>
-
-                                <label for="VectFox_eventbase_anchor_boost" style="margin-top: 12px;">
-                                    <small>Anchor Boost: <span id="VectFox_eventbase_anchor_boost_val">0.20</span></small>
-                                </label>
-                                <input type="range" id="VectFox_eventbase_anchor_boost" class="vectfox-slider" min="0" max="0.5" step="0.05" />
-                                <small class="VectFox_hint">EventBase only. Flat additive bonus when an event's stored keyword appears verbatim in your last message. Rescues historically-distant events the user explicitly asks about. 0 = disabled. Range 0.00-0.50, default 0.20.</small>
-
-                                <div id="VectFox_eventbase_native_rerank_wrapper" style="margin-top: 12px;">
-                                    <label class="checkbox_label" for="VectFox_eventbase_native_rerank">
-                                        <input id="VectFox_eventbase_native_rerank" type="checkbox" />
-                                        <span>Push EventBase re-rank to Qdrant</span>
-                                    </label>
-                                    <small class="VectFox_hint">A3 (Qdrant) only. Computes importance/persist/recency weighted scoring inside Qdrant via a formula query, in the same /query call as the dense+sparse hybrid. Anchor boost and pairwise dedup still run locally. Requires Qdrant 1.13+; falls back gracefully when unavailable. Re-tune the cosine weight if recall changes.</small>
-                                </div>
-
-                                <div style="margin-top: 12px;">
-                                    <label class="checkbox_label" for="VectFox_retrieval_popup_on_start">
-                                        <input id="VectFox_retrieval_popup_on_start" type="checkbox" />
-                                        <span>Popup: show when backend retrieval starts</span>
-                                    </label>
-                                    <label class="checkbox_label" for="VectFox_retrieval_popup_on_result" style="margin-top: 6px; display: flex;">
-                                        <input id="VectFox_retrieval_popup_on_result" type="checkbox" />
-                                        <span>Popup: show retrieved result count</span>
-                                    </label>
-                                </div>
-                            </div>
-
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <!-- GROUP 5: Injection                                     -->
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
-                                <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
-                                    <h3 class="vectfox-card-title" style="font-size: 0.95em;">
-                                        <span class="vectfox-icon"><i class="fa-solid fa-arrow-right-to-bracket"></i></span>
-                                        Injection
-                                    </h3>
-                                    <p class="vectfox-card-subtitle">Prompt injection position</p>
-                                </div>
-
-                                <label style="margin-top: 4px;">
-                                    <small>Injection Position</small>
-                                </label>
-                                <select id="VectFox_injection_position" class="vectfox-select">
-                                    <option value="2">Before Main Prompt</option>
-                                    <option value="0">After Main Prompt</option>
-                                    <option value="1">In-Chat @ Depth</option>
-                                </select>
-                                <small class="VectFox_hint">Where retrieved chunks appear in the prompt</small>
-
-                                <div id="VectFox_injection_depth_row" style="margin-top: 12px; display: none;">
-                                    <label for="VectFox_injection_depth">
-                                        <small>Injection Depth: <span id="VectFox_injection_depth_value">2</span></small>
-                                    </label>
-                                    <input type="range" id="VectFox_injection_depth" class="vectfox-slider" min="0" max="50" step="1" />
-                                    <small class="VectFox_hint">Messages from end of chat to insert at</small>
-                                </div>
-                            </div>
-
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <!-- GROUP 6: Hybrid Search & BM25                          -->
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
-                                <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
-                                    <h3 class="vectfox-card-title" style="font-size: 0.95em;">
-                                        <span class="vectfox-icon"><i class="fa-solid fa-bolt"></i></span>
-                                        Hybrid Search &amp; BM25
-                                    </h3>
-                                    <p class="vectfox-card-subtitle">Keyword scoring and result fusion</p>
-                                </div>
-
-                                <!-- Shown instead of below when native hybrid (A3) is active -->
-                                <div id="VectFox_native_hybrid_info" style="display: none; margin-top: 12px;">
-                                    <small class="VectFox_hint"><i class="fa-solid fa-bolt"></i> Native Qdrant hybrid active: dense ANN + sparse BM25 (global IDF) fused server-side via RRF. The CJK Tokenizer Mode below is locked into each collection at upsert.</small>
-                                </div>
-
-                                <!-- Standard (Basic Mode) wrapper — hides A1/A2 BM25/RRF knobs inside a collapsed drawer -->
-                                <div id="VectFox_standard_basic_wrapper" style="display: none; margin-top: 10px;">
-                                    <div class="vectfox-standard-basic-banner">
-                                        <strong>Standard (Basic Mode — Vectra):</strong> Automatic client-side hybrid (vector + BM25 RRF) is active. Switch to Qdrant for true full-corpus sparse search and cloud scale.
-                                    </div>
-                                    <details id="VectFox_standard_tuning_drawer" class="vectfox-standard-tuning-drawer">
-                                        <summary>Legacy Vectra BM25 / RRF Tuning (Power Users)</summary>
-
-                                        <!-- Keyword Scoring Method (hidden when native hybrid active) -->
-                                        <div id="VectFox_keyword_method_section" style="margin-top: 8px;">
-                                            <label>
-                                                <small>Keyword Scoring Method</small>
-                                            </label>
-                                            <select id="VectFox_keyword_scoring_method" class="vectfox-select">
-                                                <option value="bm25">BM25 (fast re-rank of top-K)</option>
-                                                <option value="hybrid">Hybrid (vector candidates + BM25 fusion)</option>
-                                            </select>
-                                            <small class="VectFox_hint">BM25 re-ranks the vector top-K candidates. Hybrid expands the vector candidate window, scores those candidates with BM25, then fuses both signals. It is broader than BM25 mode, but not a true full-corpus keyword scan.</small>
-                                        </div>
-
-                                        <!-- BM25 Parameters (visible when client-side BM25 logic runs — A1 or A2) -->
-                                        <div id="VectFox_bm25_params" style="margin-top: 12px; padding: 12px; background: rgba(0,0,0,0.1); border-radius: 8px;">
-                                            <label for="VectFox_bm25_k1">
-                                                <small>BM25 k1 (TF saturation): <span id="VectFox_bm25_k1_value">1.5</span></small>
-                                            </label>
-                                            <input type="range" id="VectFox_bm25_k1" class="vectfox-slider" min="0.5" max="3.0" step="0.1" />
-                                            <small class="VectFox_hint">Controls term frequency saturation (1.2-2.0 typical)</small>
-
-                                            <label for="VectFox_bm25_b" style="margin-top: 8px;">
-                                                <small>BM25 b (Length norm): <span id="VectFox_bm25_b_value">0.75</span></small>
-                                            </label>
-                                            <input type="range" id="VectFox_bm25_b" class="vectfox-slider" min="0" max="1" step="0.05" />
-                                            <small class="VectFox_hint">Controls document length normalization (0.75 typical)</small>
-
-                                            <label class="checkbox_label" style="margin-top: 12px;">
-                                                <input type="checkbox" id="VectFox_bm25_use_corpus_idf" />
-                                                <span>Corpus-wide IDF for BM25 scoring &nbsp;<small style="opacity:0.7;">(recommended — default ON)</small></span>
-                                            </label>
-                                            <small class="VectFox_hint">
-                                                <strong>What it does:</strong> Makes BM25 use rarity statistics (IDF weights) computed over <em>every</em> chunk in the collection, so rare keywords keep their discriminative power. Builds once per session per collection and caches in memory. <br><br>
-                                                <strong>What it does NOT do:</strong> It does <em>not</em> search the full corpus. BM25 still only scores the candidates the vector layer surfaced — this just gives those candidates better <em>scoring weights</em>, not more candidates. For true full-corpus retrieval, switch to the Qdrant backend (A3 path). Disable if your computer slows down.<br><br>
-                                            </small>
-                                        </div>
-
-                                        <!-- Hybrid Search params (visible in A2 hybrid mode) -->
-                                        <div style="margin-top: 16px; padding: 12px; background: rgba(0,100,200,0.1); border-radius: 8px; border: 1px solid rgba(0,100,200,0.2);">
-                                            <div id="VectFox_hybrid_params" style="margin-top: 4px;">
-                                                <label style="margin-top: 8px;">
-                                                    <small>Fusion Method</small>
-                                                </label>
-                                                <select id="VectFox_hybrid_fusion_method" class="vectfox-select">
-                                                    <option value="rrf">RRF (Reciprocal Rank Fusion)</option>
-                                                    <option value="weighted">Weighted Linear Combination</option>
-                                                </select>
-                                                <small class="VectFox_hint">RRF is parameter-free and robust; Weighted allows fine-tuning</small>
-
-                                                <div id="VectFox_hybrid_weights" style="display: none; margin-top: 12px;">
-                                                    <label for="VectFox_hybrid_vector_weight">
-                                                        <small>Vector Weight: <span id="VectFox_hybrid_vector_weight_value">0.5</span></small>
-                                                    </label>
-                                                    <input type="range" id="VectFox_hybrid_vector_weight" class="vectfox-slider" min="0" max="1" step="0.1" />
-
-                                                    <label for="VectFox_hybrid_text_weight" style="margin-top: 8px;">
-                                                        <small>Text Weight: <span id="VectFox_hybrid_text_weight_value">0.5</span></small>
-                                                    </label>
-                                                    <input type="range" id="VectFox_hybrid_text_weight" class="vectfox-slider" min="0" max="1" step="0.1" />
-                                                </div>
-
-                                                <div id="VectFox_hybrid_rrf_settings" style="margin-top: 12px;">
-                                                    <label for="VectFox_hybrid_rrf_k">
-                                                        <small>RRF K Constant: <span id="VectFox_hybrid_rrf_k_value">60</span></small>
-                                                    </label>
-                                                    <input type="range" id="VectFox_hybrid_rrf_k" class="vectfox-slider" min="1" max="100" step="1" />
-                                                    <small class="VectFox_hint">Higher K = more weight to top-ranked results (60 is typical)</small>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </details>
-                                </div>
-
-                            </div>
-
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <!-- GROUP 7: Keyword Extraction                            -->
-                            <!-- ═══════════════════════════════════════════════════════ -->
-                            <div class="vectfox-subsection" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--grey30, #555);">
-                                <div class="vectfox-card-header" style="padding: 0 0 8px 0;">
-                                    <h3 class="vectfox-card-title" style="font-size: 0.95em;">
-                                        <span class="vectfox-icon"><i class="fa-solid fa-tags"></i></span>
-                                        Keyword Extraction
-                                    </h3>
-                                    <p class="vectfox-card-subtitle">CJK tokenizer and stopwords for BM25</p>
-                                </div>
-
-                                <label for="VectFox_cjk_tokenizer_mode">
-                                    <small><b>CJK Tokenizer Mode</b></small>
-                                </label>
-                                <select id="VectFox_cjk_tokenizer_mode" class="vectfox-select" style="margin-top: 4px;">
-                                    ${LANGUAGE_MODES.map(m => `<option value="${m.value}">${m.label}</option>`).join('')}
-                                </select>
-                                <small class="VectFox_hint">Default mode uses Intl.Segmenter — supports Korean, Chinese, and any Latin-script language (English, French, etc.) with no extra downloads. Jieba WASM loads only when selected. Traditional Chinese also downloads a TW dictionary (~2–5 MB, one-time). TinySegmenter is used for kana-containing Japanese text.</small>
-                            </div>
-
-                            <div style="margin-top: 12px; padding: 12px; background: rgba(100,100,100,0.1); border-radius: 8px;">
-                                <label for="VectFox_custom_stopwords">
-                                    <small><b>Custom Stopwords</b></small>
-                                </label>
-                                <textarea id="VectFox_custom_stopwords" class="vectfox-textarea" rows="2"
-                                    placeholder="{{char}}, {{user}}, character, scene, location..."
-                                    style="margin-top: 4px;"></textarea>
-                                <small class="VectFox_hint">Words to exclude from keyword extraction. Supports ST macros: {{char}}, {{user}}, {{charIfNotGroup}}, etc.</small>
-                            </div>
-
-                        </div>
-                    </div>
-
-                    <!-- ChunkBase Settings Card -->
-                    <div class="vectfox-card" data-vectfox-tab="weight">
-                        <div class="vectfox-card-header">
-                            <h3 class="vectfox-card-title">
-                                <span class="vectfox-icon">
-                                    <i class="fa-solid fa-layer-group"></i>
-                                </span>
-                                ChunkBase Settings
-                            </h3>
-                            <p class="vectfox-card-subtitle">Settings on this tab apply to chunk-based content: <b>Lorebook / World Info</b>, <b>Character Cards</b>, <b>URLs / web pages</b>, <b>custom documents</b>, <b>wiki pages</b>, and <b>YouTube transcripts</b>. Chat history is handled separately under EventBase.</p>
-                        </div>
-                        <div class="vectfox-card-body">
-
-                            <!-- Ingestion -->
-                            <p class="vectfox-section-label" style="font-weight:600; margin-bottom:8px;">Ingestion</p>
-                            <label for="VectFox_insert_batch_size">
-                                <small>Insert Batch Size: <span id="VectFox_insert_batch_size_value">50</span></small>
-                            </label>
-                            <input type="range" id="VectFox_insert_batch_size" class="vectfox-slider" min="10" max="100" step="2" />
-                            <small class="VectFox_hint">Chunks per insert batch (50-100 recommended for faster bulk operations)</small>
-
-                            <label class="checkbox_label" for="VectFox_document_glossary_injection" style="margin-top:12px;">
-                                <input type="checkbox" id="VectFox_document_glossary_injection" />
-                                <span>Acronym Glossary Injection (Documents)</span>
-                            </label>
-                            <small class="VectFox_hint">When vectorizing a <b>Document</b>, scan it once for "Full Name (ACRONYM)" definitions and prepend the matching definition to any chunk that references the bare acronym without it. Fixes retrieval handing the model an ungrounded acronym it then has to guess at.</small>
-
-                            <!-- Auto-Reformat (LLM) -->
-                            <p class="vectfox-section-label" style="font-weight:600; margin-top:16px; margin-bottom:8px;">Auto-Reformat (LLM)</p>
-                            <small class="VectFox_hint" style="display:block; margin-bottom:8px;">
-                                Optional, per-item LLM pass offered in <b>Vectorize Content</b> for Document/URL/Wiki/YouTube sources. Reads the source, splits it into clean per-entity/per-topic entries, and uses those as the final chunks — you review and accept every entry before anything is stored. Leave Provider/Model blank to inherit from <b>Core → Main LLM</b>.
-                            </small>
-
-                            <div class="vectfox-form-group">
-                                <label for="VectFox_reformat_provider"><small>Provider</small></label>
-                                <select id="VectFox_reformat_provider" class="vectfox-select">
-                                    <option value="">(Inherit from main LLM)</option>
-                                    <option value="openrouter">OpenRouter</option>
-                                    <option value="vllm">vLLM</option>
-                                </select>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label for="VectFox_reformat_model"><small>Model</small></label>
-                                <input type="text" id="VectFox_reformat_model" class="vectfox-input"
-                                    placeholder="(empty → inherit main LLM model)" />
-                            </div>
-
-                            <div class="vectfox-form-group" id="VectFox_reformat_vllm_row" style="display:none;">
-                                <label for="VectFox_reformat_vllm_url"><small>vLLM Base URL</small></label>
-                                <input type="text" id="VectFox_reformat_vllm_url" class="vectfox-input"
-                                    placeholder="(empty → inherit main LLM URL)" />
-                                <small class="VectFox_hint">API key is shared with Embedding, Main LLM and AgentMode — set it in Core → Main LLM.</small>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label for="VectFox_reformat_reasoning_effort"><small>Reasoning Effort</small></label>
-                                <select id="VectFox_reformat_reasoning_effort" class="vectfox-select">
-                                    <option value="">Model default</option>
-                                    <option value="low">Low</option>
-                                    <option value="medium">Medium</option>
-                                    <option value="high">High</option>
-                                </select>
-                                <small class="VectFox_hint">How much the model thinks before writing entries (models without thinking ignore it). Thinking counts against the output limit, so with an effort set each batch gets the model's full output limit and at least a 5-minute timeout. More thinking is not always better: Gemini 3.5 Flash Lite kept fewer facts on medium than on its default.</small>
-                            </div>
-
-                            <label for="VectFox_reformat_batch_chars">
-                                <small>Batch Size: <span id="VectFox_reformat_batch_chars_val">10000</span> chars</small>
-                            </label>
-                            <input type="range" id="VectFox_reformat_batch_chars" class="vectfox-slider" min="2000" max="16000" step="500" />
-                            <small class="VectFox_hint">Target input size per LLM call. Long documents are split into batches at header boundaries and processed one after another; each batch is shown the entry plan and earlier entries, so it adds to them instead of writing duplicates. Lower this if a section is so dense the model truncates its output.</small>
-
-                            <div style="margin-top:10px;">
-                                <label for="VectFox_reformat_ledger_detail"><small>Earlier Entries Shown to Each Batch</small></label>
-                                <select id="VectFox_reformat_ledger_detail" class="vectfox-select">
-                                    <option value="full">Names and text (fewest repeated facts)</option>
-                                    <option value="names">Names only (for small models)</option>
-                                </select>
-                                <small class="VectFox_hint">Either choice stops duplicate entries. With "Names and text" the model also sees what earlier entries already say, so it repeats less: best for Claude Haiku 5.5 and stronger models. Small models such as Gemini 3.5 Flash Lite start skipping detail when shown the text (88% of a test document's details kept, against 98.5% with names only), so use "Names only" for them.</small>
-                            </div>
-
-                            <label for="VectFox_reformat_max_output_tokens" style="margin-top:10px; display:block;">
-                                <small>Max Output Tokens: <span id="VectFox_reformat_max_output_tokens_val">16000</span></small>
-                            </label>
-                            <input type="range" id="VectFox_reformat_max_output_tokens" class="vectfox-slider" min="2000" max="32000" step="1000" />
-                            <small class="VectFox_hint">max_tokens sent to the LLM per call. If a batch's response gets cut off (finish_reason "length" — shown as a warning after the run), raise this before lowering Batch Size.</small>
-
-                            <label for="VectFox_reformat_max_body_chars" style="margin-top:10px; display:block;">
-                                <small>Max Entry Size: <span id="VectFox_reformat_max_body_chars_val">3500</span> chars</small>
-                            </label>
-                            <input type="range" id="VectFox_reformat_max_body_chars" class="vectfox-slider" min="500" max="6000" step="250" />
-                            <small class="VectFox_hint">Entries longer than this are stored in parts, so every part of a long entry can be found by search. When any part is retrieved, the whole entry is put back together and injected once. 3500 chars keeps most rich character/topic entries intact as one vector.</small>
-
-                            <label for="VectFox_reformat_name_fuzzy_threshold" style="margin-top:10px; display:block;">
-                                <small>Hallucination Guard Sensitivity: <span id="VectFox_reformat_name_fuzzy_threshold_val">0.8</span></small>
-                            </label>
-                            <input type="range" id="VectFox_reformat_name_fuzzy_threshold" class="vectfox-slider" min="0.5" max="1" step="0.05" />
-                            <small class="VectFox_hint">Minimum name-match confidence before the review screen flags an entry as possibly invented by the model. Higher = stricter (more flags, some false positives on close paraphrases).</small>
-
-                            <label for="VectFox_reformat_concurrency" style="margin-top:10px; display:block;">
-                                <small>Parallel Polish Calls: <span id="VectFox_reformat_concurrency_val">2</span></small>
-                            </label>
-                            <input type="range" id="VectFox_reformat_concurrency" class="vectfox-slider" min="1" max="6" step="1" />
-                            <small class="VectFox_hint">How many LLM calls the Polish pass runs at once. Entry extraction always runs one batch at a time, because each batch builds on the entries written before it.</small>
-
-                            <label for="VectFox_reformat_timeout_ms" style="margin-top:10px; display:block;">
-                                <small>Timeout (ms)</small>
-                            </label>
-                            <input id="VectFox_reformat_timeout_ms" type="number" class="vectfox-input" min="10000" step="1000" style="width:140px;" />
-
-                            <label class="checkbox_label" style="margin-top:10px;" title="Makes one lightweight pass over a compact document outline before extraction starts, deciding the canonical list of rich lore entries and skipping meta/global-baseline sections so early overview batches route facts into their real homes.">
-                                <input type="checkbox" id="VectFox_reformat_enable_planning_pass" />
-                                <small>Entry Planning Pass (recommended)</small>
-                            </label>
-
-                            <label class="checkbox_label" style="margin-top:6px;" title="After extraction, polishes ONLY entries that gathered facts across 2 or more batches into smooth, deduplicated lore prose while preserving all concrete facts and verbatim quotations. Single-batch entries are untouched.">
-                                <input type="checkbox" id="VectFox_reformat_enable_polish_pass" />
-                                <small>Multi-Batch Entry Polish Pass (recommended)</small>
-                            </label>
-
-                            <label class="checkbox_label" style="margin-top:6px;" title="After extraction, checks that each paragraph's concrete facts (figures, quoted terms, proper-noun phrases) appear somewhere in the entries, and lists the paragraphs that look under-covered as warnings on the review screen. It makes no extra LLM calls and changes no entries.">
-                                <input type="checkbox" id="VectFox_reformat_enable_repair_pass" />
-                                <small>Coverage Check (recommended)</small>
-                            </label>
-
-                            <label for="VectFox_reformat_custom_prompt" style="margin-top:10px; display:block;">
-                                <small>Custom Extraction Prompt (advanced)</small>
-                            </label>
-                            <textarea id="VectFox_reformat_custom_prompt" class="vectfox-input" rows="3"
-                                placeholder="Leave blank to use the built-in prompt. Must ask for a JSON array of objects with entry_type, name, aliases, affiliation, relationships ([{target, type}]), keywords, hidden (true/false) and body. Put {{text}} where the source goes and {{notes}} where per-batch notes go (both are added automatically if missing)."
-                                style="margin-top:4px;"></textarea>
-
-                            <!-- Query (ChunkBase-only) -->
-                            <p class="vectfox-section-label" style="font-weight:600; margin-top:16px; margin-bottom:8px;">Query</p>
-                            <div style="margin-top:4px; display:flex; gap:8px; align-items:center;">
-                                <label for="VectFox_topk" style="margin:0; white-space:nowrap;"><small>Top K</small></label>
-                                <input id="VectFox_topk" type="number" class="vectfox-input" min="1" style="width:90px;" />
-                                <small class="VectFox_hint" style="margin-left:8px;">Up to this many results per collection (may be fewer after filtering/dedup)</small>
-                            </div>
-                            <div style="margin-top:8px; display:flex; gap:8px; align-items:center;">
-                                <label for="VectFox_max_injected_chunks" style="margin:0; white-space:nowrap;"><small>Max Injected</small></label>
-                                <input id="VectFox_max_injected_chunks" type="number" class="vectfox-input" min="0" style="width:90px;" />
-                                <small class="VectFox_hint" style="margin-left:8px;">Most chunks injected per message across all collections together. Top K applies to each collection separately, so this keeps the total from growing with every collection you enable. 0 = no limit.</small>
-                            </div>
-
-                            <!-- Retrieval Gating (ChunkBase-only) -->
-                            <p class="vectfox-section-label" style="font-weight:600; margin-top:16px; margin-bottom:8px;">Retrieval Gating</p>
-                            <label for="VectFox_score_threshold" style="margin-top:12px;">
-                                <small>Similarity Threshold: <span id="VectFox_threshold_value">0.25</span></small>
-                            </label>
-                            <input type="range" id="VectFox_score_threshold" class="vectfox-slider" min="0" max="1" step="0.05" />
-                            <small class="VectFox_hint">Minimum relevance score for retrieval</small>
-
-                            <!-- Keyword Budget (chunk-only; visible only in A1 Standard+BM25 mode) -->
-                            <p class="vectfox-section-label" style="font-weight:600; margin-top:16px; margin-bottom:8px;">Keyword Budget</p>
-                            <small class="VectFox_hint" style="display: block; margin-bottom: 8px;">
-                                Chunk-path-only setting. Other hybrid/BM25 knobs live under <b>Core → Hybrid Search &amp; BM25</b>.
-                            </small>
-                            <div id="VectFox_hybrid_keyword_budget_wrapper" style="margin-top: 8px;">
-                                <label>
-                                    <small>Query Keyword Budget</small>
-                                </label>
-                                <select id="VectFox_hybrid_keyword_level" class="vectfox-select">
-                                    <option value="minimal">30</option>
-                                    <option value="balance">50</option>
-                                    <option value="maximum">70</option>
-                                </select>
-                                <small class="VectFox_hint">Max keywords extracted from your query for BM25 scoring (CJK priority; +10 English overflow when CJK fills budget). Used only when Standard backend + BM25 mode is active.</small>
-                            </div>
-
-                        </div>
-                    </div>
-
-                    <!-- RAG Context Card -->
-                    <div class="vectfox-card" data-vectfox-tab="rag">
-                        <div class="vectfox-card-header">
-                            <h3 class="vectfox-card-title">
-                                <span class="vectfox-icon">
-                                    <i class="fa-solid fa-quote-left"></i>
-                                </span>
-                                RAG Context
-                            </h3>
-                            <p class="vectfox-card-subtitle">Retrieval-Augmented Generation injection settings — XML tag wrapping, prompt template, injection depth and position. Applies to retrieved results from any path.</p>
-                        </div>
-                        <div class="vectfox-card-body">
-
-                            <label for="VectFox_rag_context">
-                                <small>Global Context Prompt</small>
-                            </label>
-                            <textarea id="VectFox_rag_context" class="vectfox-textarea" rows="3" placeholder="e.g., The following information may be relevant to your conversation with {{user}}:"></textarea>
-                            <small class="VectFox_hint">Shown before all RAG content. Supports {{user}} and {{char}} variables.</small>
-
-                            <label for="VectFox_rag_xml_tag" style="margin-top: 12px;">
-                                <small>Global XML Tag (optional)</small>
-                            </label>
-                            <input type="text" id="VectFox_rag_xml_tag" class="vectfox-input" placeholder="e.g., retrieved_context" />
-                            <small class="VectFox_hint">Wraps all RAG content in &lt;tag&gt;...&lt;/tag&gt;. Leave empty for no wrapping.</small>
-
-                            <div class="VectFox_info" style="margin-top: 16px; padding: 8px 12px; border-radius: 4px; background: var(--SmartThemeBlurTintColor); font-size: 0.85em;">
-                                <i class="fa-solid fa-info-circle"></i>
-                                <span>Collection and chunk-level context can be set in the Database Browser and Chunk Visualizer respectively.</span>
-                            </div>
-
-                        </div>
-                        </div>
-
-                        <!-- World Info Settings Card -->
-                        <div class="vectfox-card" data-vectfox-tab="worldinfo">
-                            <div class="vectfox-card-header">
-                                <h3 class="vectfox-card-title">
-                                    <span class="vectfox-icon">
-                                        <i class="fa-solid fa-globe"></i>
-                                    </span>
-                                    World Info settings
-                                </h3>
-                                <p class="vectfox-card-subtitle">Semantic World Info / Lorebook activation — uses vector similarity instead of keyword matching to decide which entries to inject. Operates on chunk-based lorebook collections.</p>
-                            </div>
-                            <div class="vectfox-card-body">
-                                <label class="checkbox_label" for="VectFox_enabled_world_info">
-                                    <input id="VectFox_enabled_world_info" type="checkbox" class="checkbox">
-                                    <span>Enable Semantic WI Activation</span>
-                                </label>
-                                <small class="VectFox_hint">Activates lorebook entries based on meaning, not just keywords — so relevant lore shows up even when the exact words aren't mentioned.</small>
-                                <div id="VectFox_wi_status" style="margin-top: 6px; font-size: 0.82em;"></div>
-
-                                <div id="VectFox_world_info_settings" style="margin-top:10px; display:none;">
-                                    <small style="display:block; margin-bottom:8px; opacity:0.85;">
-                                        Activates World Info entries from <strong>vectorized lorebooks</strong> based on semantic similarity to recent chat messages. Complements keyword-based activation.
-                                    </small>
-
-                                    <div style="display:flex; gap:12px; flex-wrap:wrap;">
-                                        <div style="flex:1; min-width:110px;">
-                                            <label for="VectFox_world_info_threshold"><small>Score Threshold</small></label>
-                                            <input id="VectFox_world_info_threshold" type="number" class="vectfox-input" min="0" max="1" step="0.01" />
-                                        </div>
-                                        <div style="flex:1; min-width:110px;">
-                                            <label for="VectFox_world_info_top_k"><small>Top-K per Lorebook</small></label>
-                                            <input id="VectFox_world_info_top_k" type="number" class="vectfox-input" min="1" max="20" />
-                                        </div>
-                                        <div style="flex:1; min-width:110px;">
-                                            <label for="VectFox_world_info_query_depth"><small>Query Depth</small></label>
-                                            <input id="VectFox_world_info_query_depth" type="number" class="vectfox-input" min="1" max="10" />
-                                        </div>
-                                        <div style="flex:1; min-width:120px;">
-                                            <label for="VectFox_world_info_max_tokens_inject" title="Soft token budget across all active lorebooks (0 = unlimited)"><small>Max Tokens (0 = ∞)</small></label>
-                                            <input id="VectFox_world_info_max_tokens_inject" type="number" class="vectfox-input" min="0" max="32000" step="100" />
-                                        </div>
-                                    </div>
-
-                                    <div style="margin-top:10px;">
-                                        <label for="VectFox_wi_test_input"><small>Test Messages (one per line)</small></label>
-                                        <textarea id="VectFox_wi_test_input" class="vectfox-textarea" rows="3" placeholder="Enter test messages, one per line..."></textarea>
-                                        <div style="display:flex; gap:8px; margin-top:8px;">
-                                            <button id="VectFox_wi_test_btn" class="vectfox-btn-secondary">Test Semantic WI</button>
-                                            <button id="VectFox_wi_dump_registry" class="vectfox-btn-secondary">Dump Registry</button>
-                                            <button id="VectFox_wi_apply_first" class="vectfox-btn-primary">Apply First Semantic Hit</button>
-                                        </div>
-                                    </div>
-
-                                    <div class="vectfox-form-group" style="margin-top:10px;">
-                                        <label class="checkbox_label" for="VectFox_world_info_respect_entry_disable">
-                                            <input type="checkbox" id="VectFox_world_info_respect_entry_disable" />
-                                            <span>Skip entries disabled in SillyTavern World Info</span>
-                                        </label>
-                                        <small class="VectFox_hint">Checks the live lorebook before injection and drops entries currently toggled off in ST.</small>
-                                    </div>
-
-                                    <div class="vectfox-form-group" style="margin-top:10px;">
-                                        <label class="checkbox_label" for="VectFox_world_info_retrieval_popup">
-                                            <input type="checkbox" id="VectFox_world_info_retrieval_popup" />
-                                            <span>Popup: show when lorebook entries are retrieved</span>
-                                        </label>
-                                        <small class="VectFox_hint">Show a notification toast each time semantic WI activation retrieves lorebook entries.</small>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Chat Auto-Sync Card -->
-                    <div class="vectfox-card" data-vectfox-tab="autosync">
-                        <div class="vectfox-card-header">
-                            <h3 class="vectfox-card-title">
-                                <span class="vectfox-icon">
-                                    <i class="fa-solid fa-comments"></i>
-                                </span>
-                                Chat Auto-Sync
-                            </h3>
-                            <p class="vectfox-card-subtitle">Configure automatic synchronization between the active chat and its vector collection. Per-chat toggle, behavior on new messages, and conflict resolution.</p>
-                        </div>
-                        <div class="vectfox-card-body">
-
-                            <label class="checkbox_label" for="VectFox_autosync_enabled">
-                                <input type="checkbox" id="VectFox_autosync_enabled" />
-                                <span>Enable Auto-Sync</span>
-                            </label>
-                            <small id="VectFox_autosync_hint" class="VectFox_hint">Auto-Sync new messages (requires initial vectorization)</small>
-                            <div id="VectFox_autosync_status" style="margin-top: 6px; font-size: 0.82em;"></div>
-
-                            <!-- Collection lock moved to Database Browser (per-collection settings) -->
-
-                            <div class="vectfox-form-group" style="margin-top: 12px;">
-                                <label class="vectfox-label" for="VectFox_eventbase_autosync_window_turns">
-                                    Auto-Sync Window: <span id="VectFox_eventbase_autosync_window_turns_val">1</span> turn(s)
-                                    <span id="VectFox_eventbase_autosync_window_msgs_val" style="opacity: 0.75;">(= 2 messages)</span>
-                                </label>
-                                <input type="range" id="VectFox_eventbase_autosync_window_turns" min="1" max="20" step="1" class="vectfox-range" />
-                                <small id="VectFox_autosync_window_hint" class="VectFox_hint">How many user+AI turns accumulate before Auto-Sync runs an EventBase extraction (always 0 overlap). Independent of Content Vectorizer backfill window size.</small>
-                            </div>
-
-                            <div class="vectfox-form-group" style="margin-top: 12px;">
-                                <label class="checkbox_label" for="VectFox_eventbase_inject_last_n_enabled">
-                                    <input type="checkbox" id="VectFox_eventbase_inject_last_n_enabled" />
-                                    <span>Inject Last N Turn Summary</span>
-                                </label>
-                                <small class="VectFox_hint">Always inject the most recent N EventBase turn summaries in chronological order (separate from semantic search). Locks Auto-Sync Window to 1 turn so every turn has its own summary.</small>
-                            </div>
-
-                            <div class="vectfox-form-group" id="VectFox_eventbase_inject_last_n_count_row" style="margin-top: 6px; padding-left: 16px;">
-                                <label class="vectfox-label" for="VectFox_eventbase_inject_last_n_count">
-                                    Last N turns to inject: <span id="VectFox_eventbase_inject_last_n_count_val">10</span>
-                                </label>
-                                <input type="range" id="VectFox_eventbase_inject_last_n_count" min="1" max="30" step="1" class="vectfox-range" />
-                            </div>
-
-                            <div class="vectfox-form-group" style="margin-top: 12px;">
-                                <label class="checkbox_label" for="VectFox_autosync_popup">
-                                    <input type="checkbox" id="VectFox_autosync_popup" />
-                                    <span>Popup: show when auto-sync is extracting</span>
-                                </label>
-                                <small class="VectFox_hint">Show a notification toast each time auto-sync triggers a new EventBase extraction window.</small>
-                            </div>
-
-                            <div class="vectfox-form-group" style="margin-top: 8px;">
-                                <label class="checkbox_label" for="VectFox_autosync_show_progress_modal">
-                                    <input type="checkbox" id="VectFox_autosync_show_progress_modal" />
-                                    <span>Show progress modal during auto-sync</span>
-                                </label>
-                                <small class="VectFox_hint">When unchecked, auto-sync runs silently in the background without opening the progress popup. The Vectorizing Content page always shows the progress modal regardless.</small>
-                            </div>
-
-                            <small class="VectFox_hint" style="display:block; margin-top: 8px;">
-                                Backfill window size and overlap for bulk chat vectorization live in the Vectorize Content modal.
-                            </small>
-
-                        </div>
-                    </div>
-
-                    <!-- Actions Card -->
-                    <div class="vectfox-card vectfox-tab-active" data-vectfox-tab="action">
-                        <div class="vectfox-card-header">
-                            <h3 class="vectfox-card-title">
-                                <span class="vectfox-icon">
-                                    <i class="fa-solid fa-bolt"></i>
-                                </span>
-                                Actions
-                            </h3>
-                            <p class="vectfox-card-subtitle">Run vectorization, sync chat with collections, browse the database, and run diagnostics. Operates on whatever path is currently active (Chunk or EventBase).</p>
-                        </div>
-                        <div class="vectfox-card-body">
-
-                            <div class="vectfox-actions-grid">
-                                <button id="VectFox_vectorize_content" class="vectfox-action-btn vectfox-btn-primary vectfox-action-featured">
-                                    <i class="fa-solid fa-plus-circle"></i>
-                                    <span>Vectorize Content</span>
-                                </button>
-                                <button id="VectFox_vectorize_all" class="vectfox-action-btn vectfox-btn-secondary">
-                                    <i class="fa-solid fa-sync"></i>
-                                    <span>Sync Chat</span>
-                                </button>
-                                <button id="VectFox_database_browser" class="vectfox-action-btn vectfox-btn-secondary">
-                                    <i class="fa-solid fa-folder-open"></i>
-                                    <span>Database Browser</span>
-                                </button>
-                                <button id="VectFox_run_diagnostics" class="vectfox-action-btn vectfox-btn-secondary">
-                                    <i class="fa-solid fa-stethoscope"></i>
-                                    <span>Diagnostics</span>
-                                </button>
-                                <button id="VectFox_view_results" class="vectfox-action-btn vectfox-btn-secondary">
-                                    <i class="fa-solid fa-bug"></i>
-                                    <span>Debug Query</span>
-                                </button>
-                                <button id="VectFox_search_debug" class="vectfox-action-btn vectfox-btn-secondary" title="Shows why lorebook entries and document chunks were or weren't injected in the last messages">
-                                    <i class="fa-solid fa-magnifying-glass-chart"></i>
-                                    <span>Last Search</span>
-                                </button>
-                                <button id="VectFox_purge" class="vectfox-action-btn vectfox-btn-danger-outline">
-                                    <i class="fa-solid fa-trash"></i>
-                                    <span>Purge</span>
-                                </button>
-                                <button id="VectFox_cleanup_corrupted" class="vectfox-action-btn vectfox-btn-danger-outline" title="Delete corrupted prefix-stacked collections and ST-native file_* attachments from disk. Irreversible.">
-                                    <i class="fa-solid fa-broom"></i>
-                                    <span>Cleanup Corrupted</span>
-                                </button>
-                                <button id="VectFox_text_cleaning" class="vectfox-action-btn vectfox-btn-secondary">
-                                    <i class="fa-solid fa-broom"></i>
-                                    <span>Text Cleaning</span>
-                                </button>
-                                <button id="VectFox_reopen_progress" class="vectfox-action-btn vectfox-btn-secondary">
-                                    <i class="fa-solid fa-chart-line"></i>
-                                    <span>Progress</span>
-                                </button>
-                                ${getHealthIndicatorHtml()}
-                            </div>
-
-                            <label class="checkbox_label" for="VectFox_debug_verbosity" style="margin-top: 20px; display:block;">
-                                <span>Console verbosity</span>
-                            </label>
-                            <select id="VectFox_debug_verbosity" class="text_pole" style="width: 100%; margin-top: 4px;">
-                                <option value="off">Off — silence (default)</option>
-                                <option value="lifecycle">Lifecycle — major events only (~50 lines / 100 windows)</option>
-                                <option value="verbose">Verbose — + per-batch/window timing (~300 lines / 100 windows)</option>
-                                <option value="trace">Trace — + per-item detail (~700 lines / 100 windows)</option>
-                            </select>
-                            <small class="VectFox_hint">Single noise floor for all EventBase / vectorization / insert logging. Errors and warnings always log regardless. Replaces the old Debug Logging + Vectorizing toggles.</small>
-
-                            <label class="checkbox_label" for="VectFox_injection_debug_logging" style="margin-top: 12px;">
-                                <input type="checkbox" id="VectFox_injection_debug_logging" />
-                                <span>Debug Injection Logging</span>
-                            </label>
-                            <small class="VectFox_hint">Log injection details (ChunkBase + EventBase) to the browser console (useful for diagnosing retrieval/injection issues)</small>
-
-                            <label class="checkbox_label" for="VectFox_debug_domain_raw_llm" style="margin-top: 12px;">
-                                <input type="checkbox" id="VectFox_debug_domain_raw_llm" />
-                                <span>Raw LLM reply (deep-dive)</span>
-                            </label>
-                            <small class="VectFox_hint">Log the raw LLM reply and parser candidate-array diagnostics per window. Very noisy — use only when investigating extraction/parse problems. Independent of the verbosity dropdown.</small>
-
-                            <label class="checkbox_label" for="VectFox_eventbase_debug_qdrant_backend" style="margin-top: 12px;">
-                                <input type="checkbox" id="VectFox_eventbase_debug_qdrant_backend" />
-                                <span>Debug Qdrant backend</span>
-                            </label>
-                            <small class="VectFox_hint">Log native hybrid backend keyword/fusion diagnostics from the Similharity Qdrant backend. Turn this off when not actively debugging to avoid noisy console output.</small>
-
-                            <label class="checkbox_label" for="VectFox_agentic_debug" style="margin-top: 12px;">
-                                <input type="checkbox" id="VectFox_agentic_debug" />
-                                <span>Debug Agent Mode</span>
-                            </label>
-                            <small class="VectFox_hint">Log [VectFox-Agentic] details: mode marker, narrative context preview (~50 words per turn), LLM round-trip ms, planner output JSON, Qdrant fanout ms, total agent overhead ms, per-query hit counts. Only fires when Agent Mode is enabled (AgentMode tab).</small>
-
-                        </div>
-                    </div>
-
-                    <!-- EventBase Card -->
-                    <div class="vectfox-card" data-vectfox-tab="eventbase">
-                        <div class="vectfox-card-header">
-                            <h3 class="vectfox-card-title">
-                                <span class="vectfox-icon"><i class="fa-solid fa-database"></i></span>
-                                EventBase
-                            </h3>
-                            <p class="vectfox-card-subtitle">Settings on this tab apply to chat content: <b>Current Chat history</b> and <b>uploaded Archive Chat history (.jsonl)</b>. AI-extracted structured events are stored for semantic retrieval.</p>
-                        </div>
-                        <div class="vectfox-card-body">
-
-                            <!-- Extraction settings -->
-                            <p class="vectfox-section-label"><strong>Extraction</strong></p>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Min Importance to Store <span id="VectFox_eventbase_min_importance_store_val">3</span></label>
-                                <input type="range" id="VectFox_eventbase_min_importance_store" min="1" max="10" step="1" class="vectfox-range" />
-                                <small class="VectFox_hint">Events below this importance threshold are discarded before writing to Qdrant.</small>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Max Events per Window <span id="VectFox_eventbase_max_events_per_window_val">3</span></label>
-                                <input type="range" id="VectFox_eventbase_max_events_per_window" min="1" max="10" step="1" class="vectfox-range" />
-                                <small class="VectFox_hint">Hard cap per LLM call. AI is instructed to return fewer (or zero) for filler / 日常 nichijou / non-narrative scenes.</small>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Temperature</label>
-                                <input type="number" id="VectFox_eventbase_temperature" class="vectfox-input" min="0" max="2" step="0.05" style="width:100px;" />
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Max Output Tokens</label>
-                                <input type="number" id="VectFox_eventbase_max_tokens" class="vectfox-input" min="256" max="8192" step="64" style="width:120px;" />
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Timeout (ms)</label>
-                                <input type="number" id="VectFox_eventbase_timeout_ms" class="vectfox-input" min="5000" max="300000" step="1000" style="width:130px;" />
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="checkbox_label" for="VectFox_eventbase_disable_pipeline">
-                                    <input type="checkbox" id="VectFox_eventbase_disable_pipeline" />
-                                    <span>Serial extract→insert</span>
-                                </label>
-                                <small class="VectFox_hint">Default (unchecked): extract and insert overlap for ~35% faster throughput. Check to make each batch finish embedding before the next batch starts extracting — safer on slower vector DB backends.</small>
-                            </div>
-
-                            <hr style="margin: 16px 0; opacity:0.2;" />
-
-                            <!-- Retrieval settings -->
-                            <p class="vectfox-section-label"><strong>Retrieval</strong></p>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Retrieve Top-K <span id="VectFox_eventbase_retrieval_top_k_val">10</span></label>
-                                <input type="range" id="VectFox_eventbase_retrieval_top_k" min="1" max="32" step="1" class="vectfox-range" />
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Min Importance for Retrieval <span id="VectFox_eventbase_retrieval_min_importance_val">1</span></label>
-                                <input type="range" id="VectFox_eventbase_retrieval_min_importance" min="1" max="10" step="1" class="vectfox-range" />
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Min Similarity for Retrieval <span id="VectFox_eventbase_min_similarity_val">Off</span></label>
-                                <input type="range" id="VectFox_eventbase_min_similarity" min="0" max="0.9" step="0.01" class="vectfox-range" />
-                                <small class="VectFox_hint">Events less similar to the current messages than this are not injected, so a message unrelated to anything in memory injects no events instead of the "best" ten anyway. The right value depends on your embedding model, so until you move this slider or pick a preset it is set automatically (auto): 0.60 for Gemini Embedding 2, 0.45 for Qwen3 Embedding, off for other models. Measured on real chats: with google/gemini-embedding-2 unrelated messages scored up to 0.59 and related ones from 0.67 (try 0.60); with qwen/qwen3-embedding-8b up to 0.41 and from 0.55 (try 0.45). Set it too high and no events are injected at all. On Qdrant this needs Similharity plugin 3.3.5 or newer; older plugins ignore it.</small>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Injection Format</label>
-                                <select id="VectFox_eventbase_injection_format" class="vectfox-select">
-                                    <option value="compact">Compact (Chronological — Recommended)</option>
-                                    <option value="densetext">DenseText</option>
-                                    <option value="jsonarray">JSONArray</option>
-                                    <option value="summaryonly">Summary Only</option>
-                                </select>
-                                <small class="VectFox_hint">Compact sorts events chronologically with concise metadata (~45% fewer tokens). DenseText uses key/value blocks. JSONArray keeps full JSON. Summary Only injects only summary + DateTime.</small>
-                            </div>
-
-                            <!-- Re-rank weights -->
-                            <p style="margin: 12px 0 4px; font-size:0.85em; font-weight:600;">Re-rank Weights</p>
-                            <small class="VectFox_hint">Weights are normalized to sum to 1.0 on save. Defaults are tuned for long-form SillyTavern RP.</small>
-                            <small id="VectFox_eventbase_cosine_plugin_warning" class="VectFox_hint" style="display:none; color:#c08a3a; margin-top:4px;">
-                                ⚠ Cosine weight inactive — native Standard backend without the Similharity plugin returns no vector scores. Its share is auto-redistributed to Importance / Persist / Recency at query time.
-                            </small>
-
-                            <div class="vectfox-rerank-weights" style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px;">
-                                <div class="vectfox-form-group" id="VectFox_eventbase_cosine_group">
-                                    <label class="vectfox-label">Cosine (semantic)</label>
-                                    <input type="number" id="VectFox_eventbase_rerank_w_cosine" class="vectfox-input" min="0" max="1" step="0.05" style="width:80px;" />
-                                </div>
-                                <div class="vectfox-form-group">
-                                    <label class="vectfox-label">Importance</label>
-                                    <input type="number" id="VectFox_eventbase_rerank_w_importance" class="vectfox-input" min="0" max="1" step="0.05" style="width:80px;" />
-                                </div>
-                                <div class="vectfox-form-group">
-                                    <label class="vectfox-label">Persist bonus</label>
-                                    <input type="number" id="VectFox_eventbase_rerank_w_persist" class="vectfox-input" min="0" max="1" step="0.05" style="width:80px;" />
-                                </div>
-                                <div class="vectfox-form-group">
-                                    <label class="vectfox-label">Recency decay</label>
-                                    <input type="number" id="VectFox_eventbase_rerank_w_recency" class="vectfox-input" min="0" max="1" step="0.05" style="width:80px;" />
-                                </div>
-                            </div>
-                            <button id="VectFox_eventbase_reset_weights" class="vectfox-btn vectfox-btn-secondary" style="margin-top:6px; font-size:0.8em;">Reset to defaults</button>
-
-                            <hr style="margin: 16px 0; opacity:0.2;" />
-
-                            <hr style="margin: 16px 0; opacity:0.2;" />
-
-                            <!-- Extraction Prompt -->
-                            <div class="vectfox-setting-row" style="flex-direction:column; align-items:flex-start; gap:6px;">
-                                <label style="font-weight:600;">Extraction Prompt</label>
-                                <small class="VectFox_hint">Full prompt sent to the LLM for each window. Use <code>{{text}}</code> where the excerpt goes and <code>{{maxCount}}</code> for the event cap. Leave empty to use the built-in default.</small>
-                                <div style="display:flex; gap:6px; width:100%; margin-bottom:4px;">
-                                    <button id="VectFox_eventbase_prompt_reset" class="vectfox-action-btn vectfox-btn-secondary" style="font-size:11px; padding:3px 10px;">Reset to Default</button>
-                                </div>
-                                <textarea id="VectFox_eventbase_custom_prompt"
-                                    class="vectfox-input"
-                                    rows="12"
-                                    style="width:100%; font-family:monospace; font-size:11px; resize:vertical;"
-                                    placeholder="Leave empty to use the built-in default prompt…"></textarea>
-                            </div>
-
-                        </div>
-                    </div>
-
-                    <!-- AgentMode Card -->
-                    <div class="vectfox-card" data-vectfox-tab="agentmode">
-                        <div class="vectfox-card-header">
-                            <h3 class="vectfox-card-title">
-                                <span class="vectfox-icon"><i class="fa-solid fa-robot"></i></span>
-                                AgentMode — Agentic Retrieval
-                            </h3>
-                            <p class="vectfox-card-subtitle">An optional LLM-planner step that runs between pre-search and re-rank. It reads recent chat context plus pre-search candidates, then fans out 1-4 follow-up queries in parallel against Qdrant. Purely additive — never replaces the normal flow.</p>
-                        </div>
-                        <div class="vectfox-card-body">
-
-                            <!-- Master toggle -->
-                            <div class="vectfox-form-group">
-                                <label class="checkbox_label" for="VectFox_agentic_retrieval_enabled">
-                                    <input id="VectFox_agentic_retrieval_enabled" type="checkbox" />
-                                    <span><b>Enable AgentMode</b></span>
-                                </label>
-                                <small class="VectFox_hint" style="display:block; margin-top:6px;">
-                                    Requires Qdrant backend (A3). Adds ~$0.0002 and ~300ms per turn. Always merged with normal search — never replaces it. Falls back gracefully on any failure.
-                                </small>
-                            </div>
-
-                            <!-- LLM Provider (inherits from the main LLM) -->
-                            <p class="vectfox-section-label" style="margin-top:16px;"><strong>LLM Provider</strong></p>
-                            <small class="VectFox_hint" style="display:block; margin-bottom:8px;">
-                                Leave any field blank to inherit from <b>Core → Main LLM</b>. Use a cheaper model here (e.g. <code>anthropic/claude-haiku-4-5</code>) to save cost.
-                            </small>
-
-                            <div class="vectfox-form-group">
-                                <label for="VectFox_agentic_provider"><small>Provider</small></label>
-                                <select id="VectFox_agentic_provider" class="vectfox-select">
-                                    <option value="">(Inherit from main LLM)</option>
-                                    <option value="openrouter">OpenRouter</option>
-                                    <option value="vllm">vLLM</option>
-                                </select>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label for="VectFox_agentic_model"><small>Model</small></label>
-                                <input type="text" id="VectFox_agentic_model" class="vectfox-input"
-                                    placeholder="(empty → inherit main LLM model)" />
-                                <small class="VectFox_hint">e.g. <code>anthropic/claude-haiku-4-5</code> for OpenRouter.</small>
-                            </div>
-
-                            <div class="vectfox-form-group" id="VectFox_agentic_openrouter_row">
-                                <label for="VectFox_agentic_openrouter_apikey"><small>OpenRouter API Key</small></label>
-                                <input type="password" id="VectFox_agentic_openrouter_apikey" class="vectfox-input"
-                                    placeholder="(empty → inherit main LLM key)" autocomplete="off" />
-                            </div>
-
-                            <div class="vectfox-form-group" id="VectFox_agentic_vllm_row" style="display:none;">
-                                <label for="VectFox_agentic_vllm_url"><small>vLLM Base URL</small></label>
-                                <input type="text" id="VectFox_agentic_vllm_url" class="vectfox-input"
-                                    placeholder="(empty → inherit main LLM URL)" />
-                                <label for="VectFox_agentic_vllm_apikey" style="margin-top:8px;"><small>vLLM API Key</small></label>
-                                <input type="password" id="VectFox_agentic_vllm_apikey" class="vectfox-input"
-                                    placeholder="(empty → inherit main LLM key)" autocomplete="off" />
-                            </div>
-
-                            <!-- Retrieval Tuning -->
-                            <p class="vectfox-section-label" style="margin-top:16px;"><strong>Retrieval Tuning</strong></p>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Past chat turns sent to planner: <span id="VectFox_agentic_chat_depth_val">3</span></label>
-                                <input type="range" id="VectFox_agentic_chat_depth" min="1" max="10" step="1" class="vectfox-range" />
-                                <small class="VectFox_hint">How many recent non-system chat turns are included as narrative context for the planner. Lower = faster + cheaper LLM call; higher = more story context for the planner to reason about.</small>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Candidates shown to planner: <span id="VectFox_agentic_candidates_val">12</span></label>
-                                <input type="range" id="VectFox_agentic_candidates" min="5" max="20" step="1" class="vectfox-range" />
-                                <small class="VectFox_hint">How many top pre-search events the planner sees when deciding what extra queries to run.</small>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label class="vectfox-label">Max planner queries: <span id="VectFox_agentic_max_queries_val">4</span></label>
-                                <input type="range" id="VectFox_agentic_max_queries" min="1" max="4" step="1" class="vectfox-range" />
-                                <small class="VectFox_hint">Hard ceiling on how many follow-up queries the planner can emit. Each query is one Qdrant call per live collection.</small>
-                            </div>
-
-                            <div class="vectfox-form-group">
-                                <label for="VectFox_agentic_timeout"><small>Planner LLM Timeout (ms)</small></label>
-                                <input type="number" id="VectFox_agentic_timeout" class="vectfox-input" min="1000" max="60000" step="1000" />
-                                <small class="VectFox_hint">Hard timeout for the planner call. Default <b>30000 ms (30s)</b>. On timeout, agent mode falls back to pre-search only. Increase if your planner model is slow (large models / free-tier providers often take 10-20s on a 1500-token prompt).</small>
-                            </div>
-
-                            <!-- Apply planner filters (Phase 1.5) -->
-                            <div class="vectfox-form-group">
-                                <label class="checkbox_label" for="VectFox_agentic_filters_enabled">
-                                    <input id="VectFox_agentic_filters_enabled" type="checkbox" />
-                                    <span><b>Apply planner filters</b></span>
-                                </label>
-                                <small class="VectFox_hint" style="display:block; margin-top:6px;">
-                                    When on, the planner's character / location / concept / importance filters narrow each Qdrant query. Turn off to run all queries without filters (useful for A/B comparison). Has no effect on the pre-search. Qdrant only.
-                                </small>
-                            </div>
-
-                            <!-- Confidence / turn gate (Step 5.1) -->
-                            <div class="vectfox-form-group">
-                                <label class="checkbox_label" for="VectFox_agentic_gate_enabled">
-                                    <input id="VectFox_agentic_gate_enabled" type="checkbox" />
-                                    <span><b>Smart turn gate (skip planner on short reactions)</b></span>
-                                </label>
-                                <small class="VectFox_hint" style="display:block; margin-top:6px;">
-                                    Skips the planner LLM call (0 ms delay, $0 cost) when your message is a short non-question reaction (&lt; 25 chars) and pre-search already returned strong matches. Always runs on questions or recall cues.
-                                </small>
-                            </div>
-
-                        </div>
-                    </div>
-
-                    </div><!-- /#VectFox_advanced_container -->
-
-                </div>
-            </div>
-        </div>
-
         <!-- Diagnostics Modal -->
         <div id="VectFox_diagnostics_modal" class="vectfox-modal" style="display: none;">
             <div class="vectfox-modal-overlay"></div>
@@ -1568,21 +173,13 @@ export function renderSettings(containerId, settings, callbacks) {
         ${getHealthModalHtml()}
     `;
 
-    $(`#${containerId}`).append(html);
 
-    // Mount the Diagnostics and Backend Health modals directly on document.body so drawer overflow/stacking
-    // contexts (SillyTavern & SillyBunny) never clip or trap it.
-    $('#VectFox_diagnostics_modal').appendTo('body');
-    $('#VectFox_health_modal').appendTo('body').on('mousedown touchstart', e => e.stopPropagation());
+    // On body, so the host's panels never clip them.
+    $('body').append(html);
+    $('#VectFox_health_modal').on('mousedown touchstart', e => e.stopPropagation());
 
     // Bind all events
     bindSettingsEvents(settings, callbacks);
-
-    // Initialize collapsible cards
-    initializeCollapsibleCards();
-
-    // Initialize tab navigation
-    initializeTabs();
 
     // Initialize modal
     initializeDiagnosticsModal();
@@ -1807,43 +404,7 @@ async function executeDiagnostics() {
     }
 }
 
-/**
- * Initializes collapsible functionality
- */
-function initializeCollapsibleCards() {
-    $('.vectfox-collapsible-header').on('click', function() {
-        const content = $(this).next('.vectfox-collapsible-content');
-        const icon = $(this).find('.vectfox-collapsible-icon');
-
-        content.slideToggle(200);
-        icon.toggleClass('rotated');
-    });
-}
-
-    /**
-     * Initializes two-row tab navigation for settings panels.
-     * Each .vectfox-card[data-vectfox-tab] is a panel; only the active one is shown.
-     */
-    function initializeTabs() {
-        $('#VectFox_settings').on('click', '.vectfox-tab-btn', function() {
-            const tab = $(this).data('tab');
-            // Update button active state
-            $('.vectfox-tab-btn', '#VectFox_settings').removeClass('active');
-            $(this).addClass('active');
-            // Show only the matching tab panel
-            $('[data-vectfox-tab]', '#VectFox_settings').removeClass('vectfox-tab-active');
-            $(`[data-vectfox-tab="${tab}"]`, '#VectFox_settings').addClass('vectfox-tab-active');
-            if (tab === 'action') refreshHealthIndicator();
-            if (tab === 'worldinfo') refreshWIStatus();
-            if (tab === 'autosync') refreshAutoSyncCheckbox(extension_settings.vectfox);
-        });
-    }
-
-/**
- * Refreshes the auto-sync checkbox state from current chat's collection
- * Call this when chat changes to keep UI in sync
- * @param {object} settings - VectFox settings object (unused, kept for API compatibility)
- */
+/** Shows on "Find lorebook entries by meaning" whether a lorebook is active in this chat. */
 export async function refreshWIStatus() {
     const $status = $('#VectFox_wi_status');
     if (!$status.length) return;
@@ -1860,9 +421,8 @@ export async function refreshWIStatus() {
         }
         if ($wiCheckbox.length && $wiCheckbox.prop('checked') !== enabled) {
             $wiCheckbox.prop('checked', enabled);
-            $('#VectFox_world_info_settings').toggle(enabled);
         }
-        $('#VectFox_simple_wi').prop('checked', enabled);
+        refreshSettings();
     };
 
     // Single source of truth for ownership AND isActive — getCollectionListing
@@ -1871,7 +431,7 @@ export async function refreshWIStatus() {
         .filter(e => e.isOwn && e.collectionId.startsWith('vf_lorebook_'));
 
     if (ownLorebookEntries.length === 0) {
-        $status.html('<i class="fa-solid fa-circle-exclamation" style="color: var(--warning-color, #f39c12);"></i> No lorebooks vectorized — vectorize one first');
+        $status.html('<i class="fa-solid fa-circle-exclamation" style="color: var(--warning-color, #f39c12);"></i> No lorebook is saved yet. Use Add content first.');
         _setWIEnabled(false);
         return;
     }
@@ -1881,7 +441,7 @@ export async function refreshWIStatus() {
     if (activeEntries.length === 0) {
         $status.html(
             '<i class="fa-solid fa-circle-exclamation" style="color: var(--warning-color, #f39c12);"></i> ' +
-            'Lorebook vectorized but not active here — click "Use here" in Database Browser'
+            'Your saved lorebooks are off here. In the Archive tab, choose Search and manage, then "Use here".'
         );
         _setWIEnabled(false);
         return;
@@ -1896,6 +456,7 @@ export async function refreshWIStatus() {
     _setWIEnabled(true);
 }
 
+/** Shows the open chat's Auto-Sync state. Call it when the chat changes. */
 export async function refreshAutoSyncCheckbox(settings) {
     await showAutoSyncState(settings);
     // The card in the Extensions panel and the VectFox window show the same state.
@@ -1904,7 +465,6 @@ export async function refreshAutoSyncCheckbox(settings) {
 
 async function showAutoSyncState(settings) {
     const $checkbox = $('#VectFox_autosync_enabled');
-    const $simpleCheckbox = $('#VectFox_simple_autosync');
     const $status = $('#VectFox_autosync_status');
     const $hint = $('#VectFox_autosync_hint');
 
@@ -1923,18 +483,16 @@ async function showAutoSyncState(settings) {
     // no-chat: no chat open at all
     if (status.state === 'no-chat') {
         $checkbox.prop('checked', false);
-        $simpleCheckbox.prop('checked', false);
         $hint.show();
-        $status.html(`${LED.yellow} No chat loaded`);
+        $status.html(`${LED.yellow} No chat is open.`);
         return;
     }
 
     // no-collection: chat is open but no eventbase collection exists yet
     if (status.state === 'no-collection') {
         $checkbox.prop('checked', false);
-        $simpleCheckbox.prop('checked', false);
         $hint.show();
-        $status.html(`${LED.yellow} Not initialized — vectorize chat first`);
+        $status.html(`${LED.yellow} This chat isn't saved yet. Use Add content first.`);
         return;
     }
 
@@ -1946,7 +504,6 @@ async function showAutoSyncState(settings) {
     const isLocked = chatId && isCollectionLockedToChat(lookupKey, chatId);
     const checked = Boolean(isEnabled && isLocked);
     $checkbox.prop('checked', checked);
-    $simpleCheckbox.prop('checked', checked);
     $hint.hide();
 
     // Helper to format the "chat: N msgs · vectorization: M msgs" tail.
@@ -1989,24 +546,6 @@ async function showAutoSyncState(settings) {
     } else {
         $status.html(`${LED.yellow} Locked — will sync to latest history on next auto-sync trigger${counts}`);
     }
-}
-
-/**
- * Toggles provider-specific settings visibility
- * @param {string} selectedProvider - Currently selected provider
- * @param {object} settings - VectFox settings object
- */
-function toggleProviderSettings(selectedProvider, settings) {
-    // Hide all provider-specific settings
-    $('.VectFox_provider_setting').hide();
-
-    // Show settings for selected provider
-    $(`.VectFox_provider_setting`).each(function() {
-        const providers = $(this).attr('data-provider').split(',');
-        if (providers.includes(selectedProvider)) {
-            $(this).show();
-        }
-    });
 }
 
 /**
@@ -2342,19 +881,12 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     // Keep the underlying settings fields for backward compatibility / migration only.
 
     // Main LLM (settings keys keep their old summarize_ prefix)
-    const updateSummarizeUI = (provider) => {
-        $('#VectFox_summarize_settings').show();
-        $('#VectFox_summarize_openrouter_row').toggle(provider === 'openrouter');
-        $('#VectFox_summarize_vllm_url_row').toggle(provider === 'vllm');
-    };
     $('#VectFox_summarize_provider')
         .val(settings.summarize_provider || 'openrouter')
         .on('change', function() {
             const val = String($(this).val());
             setSetting('summarize_provider', val, { immediate: true });
-            updateSummarizeUI(val);
         });
-    updateSummarizeUI(settings.summarize_provider || 'openrouter');
 
     $('#VectFox_summarize_model')
         .val(settings.summarize_model || '')
@@ -2475,123 +1007,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             setSetting('summarize_vllm_url', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
 
-    // vLLM API key (summarize input) — writes to SECRET_KEYS.CUSTOM
-    // 2026-05-26 architecture pivot: ONE vLLM key shared across
-    // summarize/agentic chat paths, stored in ST's well-known
-    // SECRET_KEYS.CUSTOM slot (same slot ST's own Chat Completion →
-    // Custom (OpenAI-compatible) source uses). Real key lives server-side;
-    // client only sees a masked placeholder. Chat-side calls route through
-    // ST's /api/backends/chat-completions/generate proxy with
-    // `chat_completion_source: 'custom'` — see core/api-keys.js for the
-    // full rationale and the migration history.
-    //
-    // Embedding side reads SECRET_KEYS.VLLM (separate ST slot) — user
-    // configures that key in ST's Text Completion → vLLM UI directly,
-    // not through VectFox. The two slots are intentionally separate so
-    // chat and embedding endpoints can use different credentials if the
-    // user wants.
-    //
-    // Cross-input refresh: each display function also listens for the
-    // `vectfox:vllm-key-changed` custom event, so saving the key in any
-    // of the three inputs updates all three placeholders.
-    const updateSummarizeVllmKeyDisplay = () => {
-        const savedKey = getCustomApiKey();
-        if (savedKey) {
-            const masked = savedKey.length > 4
-                ? '*'.repeat(Math.min(savedKey.length - 4, 8)) + savedKey.slice(-4)
-                : '*'.repeat(savedKey.length);
-            $('#VectFox_summarize_vllm_apikey').attr('placeholder', `Key saved: ${masked} (shared with Embedding + AgentMode)`);
-        } else {
-            $('#VectFox_summarize_vllm_apikey').attr('placeholder', 'Paste vLLM / Custom OpenAI-compatible key (shared with Embedding + AgentMode)');
-        }
-    };
-    updateSummarizeVllmKeyDisplay();
-    $(document).on('vectfox:vllm-key-changed', updateSummarizeVllmKeyDisplay);
-    $('#VectFox_summarize_vllm_apikey').on('change', async function() {
-        const value = String($(this).val()).trim();
-        if (value) {
-            // Dual-write: CUSTOM (chat-side proxy) + VLLM (embedding-side
-            // proxy). One key, both slots. Either failure is non-fatal — toast
-            // the user which side didn't land so they can manually re-enter
-            // via ST's UI if needed.
-            const errors = [];
-            try {
-                await writeSecret(SECRET_KEYS.CUSTOM, value);
-            } catch (err) {
-                log.error('[VectFox] writeSecret(SECRET_KEYS.CUSTOM) failed:', err);
-                errors.push('chat-side (CUSTOM)');
-            }
-            try {
-                await writeSecret(SECRET_KEYS.VLLM, value);
-            } catch (err) {
-                log.error('[VectFox] writeSecret(SECRET_KEYS.VLLM) failed:', err);
-                errors.push('embedding-side (VLLM)');
-            }
-            await readSecretState();
-            if (errors.length === 0) {
-                toastr.success('vLLM API key saved (shared across Embedding, Main LLM and AgentMode)');
-            } else if (errors.length === 2) {
-                toastr.error('Failed to save vLLM key to either slot — see console');
-                return;
-            } else {
-                toastr.warning(`vLLM key partially saved — ${errors.join(', ')} write failed. See console.`);
-            }
-            $(this).val('');
-            $(document).trigger('vectfox:vllm-key-changed');
-        }
-    });
-
-    // OpenRouter API key (summarize input) — writes to SECRET_KEYS.OPENROUTER
-    // 2026-05-25: ONE OpenRouter key shared across embedding/summarize/agentic,
-    // stored in ST's well-known SECRET_KEYS.OPENROUTER slot (same slot ST's own
-    // Connection Profile uses). The real key value lives server-side; the client
-    // only ever sees a masked placeholder. Chat-completion calls are routed
-    // through ST's /api/backends/chat-completions/generate proxy so the server
-    // can read the real key — see core/api-keys.js for the full rationale.
-    //
-    // Cross-input refresh: each display function also listens for the
-    // `vectfox:openrouter-key-changed` custom event, so saving the key in any
-    // of the three inputs updates all three placeholders immediately.
-    const updateSummarizeORKeyDisplay = () => {
-        const savedKey = getOpenRouterApiKey();
-        if (savedKey) {
-            const masked = savedKey.length > 4
-                ? '*'.repeat(Math.min(savedKey.length - 4, 8)) + savedKey.slice(-4)
-                : '*'.repeat(savedKey.length);
-            $('#VectFox_summarize_openrouter_apikey').attr('placeholder', `Key saved: ${masked} (shared with Embedding + AgentMode)`);
-        } else {
-            $('#VectFox_summarize_openrouter_apikey').attr('placeholder', 'Paste OpenRouter key (shared with Embedding + AgentMode)');
-        }
-    };
-    updateSummarizeORKeyDisplay();
-    $(document).on('vectfox:openrouter-key-changed', updateSummarizeORKeyDisplay);
-    $('#VectFox_summarize_openrouter_apikey').on('change', async function() {
-        const value = String($(this).val()).trim();
-        if (value) {
-            try {
-                await writeSecret(SECRET_KEYS.OPENROUTER, value);
-                await readSecretState();
-                toastr.success('OpenRouter API key saved (shared across Embedding, Main LLM and AgentMode)');
-            } catch (err) {
-                log.error('[VectFox] writeSecret(SECRET_KEYS.OPENROUTER) failed:', err);
-                toastr.error('Failed to save OpenRouter key — see console');
-                return;
-            }
-            $(this).val('');
-            $(document).trigger('vectfox:openrouter-key-changed');
-        }
-    });
-
     // ─── AgentMode (Agentic Retrieval) ─────────────────────────────────────
-    // Toggle provider-specific rows in the AgentMode tab. Treats empty provider
-    // as "inherit from main LLM" — both row blocks hide in that case so the
-    // user is reminded inheritance is in effect.
-    const updateAgenticUI = (provider) => {
-        const resolved = String(provider || '').trim();
-        $('#VectFox_agentic_openrouter_row').toggle(resolved === 'openrouter');
-        $('#VectFox_agentic_vllm_row').toggle(resolved === 'vllm');
-    };
-
     $('#VectFox_agentic_retrieval_enabled')
         .prop('checked', !!settings.agentic_retrieval_enabled)
         .on('change', function() {
@@ -2603,9 +1019,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         .on('change', function() {
             const val = String($(this).val());
             setSetting('agentic_retrieval_provider', val, { immediate: true });
-            updateAgenticUI(val);
         });
-    updateAgenticUI(settings.agentic_retrieval_provider || '');
 
     $('#VectFox_agentic_model')
         .val(settings.agentic_retrieval_model || '')
@@ -2613,94 +1027,11 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             setSetting('agentic_retrieval_model', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
 
-    // AgentMode OpenRouter input — writes to SECRET_KEYS.OPENROUTER
-    // (same shared slot as Embedding + Summarize inputs). Per the 2026-05-25
-    // architecture pivot, the "override" semantics are gone — there's now
-    // ONE OpenRouter key everywhere.
-    const updateAgenticORKeyDisplay = () => {
-        const savedKey = getOpenRouterApiKey();
-        if (savedKey) {
-            const masked = savedKey.length > 4
-                ? '*'.repeat(Math.min(savedKey.length - 4, 8)) + savedKey.slice(-4)
-                : '*'.repeat(savedKey.length);
-            $('#VectFox_agentic_openrouter_apikey').attr('placeholder', `Key saved: ${masked} (shared with Embedding + Main LLM)`);
-        } else {
-            $('#VectFox_agentic_openrouter_apikey').attr('placeholder', 'Paste OpenRouter key (shared with Embedding + Main LLM)');
-        }
-    };
-    updateAgenticORKeyDisplay();
-    $(document).on('vectfox:openrouter-key-changed', updateAgenticORKeyDisplay);
-    $('#VectFox_agentic_openrouter_apikey').on('change', async function() {
-        const value = String($(this).val()).trim();
-        if (value) {
-            try {
-                await writeSecret(SECRET_KEYS.OPENROUTER, value);
-                await readSecretState();
-                toastr.success('OpenRouter API key saved (shared across Embedding, Main LLM and AgentMode)');
-            } catch (err) {
-                log.error('[VectFox] writeSecret(SECRET_KEYS.OPENROUTER) failed:', err);
-                toastr.error('Failed to save OpenRouter key — see console');
-                return;
-            }
-            $(this).val('');
-            $(document).trigger('vectfox:openrouter-key-changed');
-        }
-    });
-
     $('#VectFox_agentic_vllm_url')
         .val(settings.agentic_retrieval_vllm_url || '')
         .on('input change', function(e) {
             setSetting('agentic_retrieval_vllm_url', String($(this).val()).trim(), { immediate: e.type === 'change' });
         });
-
-    // AgentMode vLLM input — writes to SECRET_KEYS.CUSTOM (shared with
-    // Summarize input). Same architecture as the Summarize input above:
-    // chat-side routes through ST's chat-completions proxy with
-    // `chat_completion_source: 'custom'`; embedding-side reads
-    // SECRET_KEYS.VLLM (ST's Text Completion vLLM slot) separately.
-    const updateAgenticVllmKeyDisplay = () => {
-        const savedKey = getCustomApiKey();
-        if (savedKey) {
-            const masked = savedKey.length > 4
-                ? '*'.repeat(Math.min(savedKey.length - 4, 8)) + savedKey.slice(-4)
-                : '*'.repeat(savedKey.length);
-            $('#VectFox_agentic_vllm_apikey').attr('placeholder', `Key saved: ${masked} (shared with Embedding + Main LLM)`);
-        } else {
-            $('#VectFox_agentic_vllm_apikey').attr('placeholder', 'Paste vLLM / Custom OpenAI-compatible key (shared with Embedding + Main LLM)');
-        }
-    };
-    updateAgenticVllmKeyDisplay();
-    $(document).on('vectfox:vllm-key-changed', updateAgenticVllmKeyDisplay);
-    $('#VectFox_agentic_vllm_apikey').on('change', async function() {
-        const value = String($(this).val()).trim();
-        if (value) {
-            // Dual-write: same pattern as the summarize input above.
-            const errors = [];
-            try {
-                await writeSecret(SECRET_KEYS.CUSTOM, value);
-            } catch (err) {
-                log.error('[VectFox] writeSecret(SECRET_KEYS.CUSTOM) failed:', err);
-                errors.push('chat-side (CUSTOM)');
-            }
-            try {
-                await writeSecret(SECRET_KEYS.VLLM, value);
-            } catch (err) {
-                log.error('[VectFox] writeSecret(SECRET_KEYS.VLLM) failed:', err);
-                errors.push('embedding-side (VLLM)');
-            }
-            await readSecretState();
-            if (errors.length === 0) {
-                toastr.success('vLLM API key saved (shared across Embedding, Main LLM and AgentMode)');
-            } else if (errors.length === 2) {
-                toastr.error('Failed to save vLLM key to either slot — see console');
-                return;
-            } else {
-                toastr.warning(`vLLM key partially saved — ${errors.join(', ')} write failed. See console.`);
-            }
-            $(this).val('');
-            $(document).trigger('vectfox:vllm-key-changed');
-        }
-    });
 
     // Sliders — chat depth, candidates, max queries
     const bindAgenticSlider = (inputId, valSpanId, settingKey, defaultVal) => {
@@ -2749,19 +1080,12 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     // ─── Auto-Reformat (Document/URL/Wiki/YouTube LLM restructuring) ───────────────
     // Mirrors the AgentMode inherit-from-main-LLM pattern above. No dedicated
     // API-key fields — reuses the same shared OpenRouter/vLLM key slots.
-    const updateReformatProviderUI = (provider) => {
-        const resolved = String(provider || '').trim();
-        $('#VectFox_reformat_vllm_row').toggle(resolved === 'vllm');
-    };
-
     $('#VectFox_reformat_provider')
         .val(settings.reformat_provider || '')
         .on('change', function() {
             const val = String($(this).val());
             setSetting('reformat_provider', val, { immediate: true });
-            updateReformatProviderUI(val);
         });
-    updateReformatProviderUI(settings.reformat_provider || '');
 
     $('#VectFox_reformat_model')
         .val(settings.reformat_model || '')
@@ -2833,37 +1157,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             setSetting('reformat_custom_prompt', String($(this).val()), { immediate: e.type === 'change' });
         });
 
-    // Helper: update visibility of native-hybrid-dependent UI elements
-    function updateNativeHybridUI() {
-        const s = getSettings();
-        const backend       = s.vector_backend || 'standard';
-        const method        = s.keyword_scoring_method || 'hybrid';
-        const supportsNative = backend === 'qdrant';
-        const preferNative  = s.hybrid_native_prefer !== false;
-        const nativeActive  = supportsNative && preferNative;        // A3
-        const isHybridMode  = !nativeActive && method === 'hybrid';  // A2 (or Qdrant+prefer=false fallback)
-        const isBM25Mode    = !nativeActive && method === 'bm25';    // A1
-
-        // Standard (Basic Mode) wrapper vs static "native active" notice
-        $('#VectFox_standard_basic_wrapper').toggle(!nativeActive);
-        $('#VectFox_keyword_method_section').toggle(!nativeActive);
-        $('#VectFox_native_hybrid_info').toggle(nativeActive);
-
-        // BM25 k1/b: visible whenever client-side BM25 logic runs (A1 or A2)
-        $('#VectFox_bm25_params').toggle(!nativeActive);
-
-        // Fusion Method + RRF K: visible only for A2 (Standard + Hybrid). A3 (Qdrant) ignores
-        // these — Qdrant always runs server-side RRF with its own internal k constant — so the
-        // controls would just confuse Qdrant users.
-        $('#VectFox_hybrid_params').toggle(isHybridMode);
-
-        // Query Keyword Budget (lives in ChunkBase tab): visible only in A1
-        $('#VectFox_hybrid_keyword_budget_wrapper').toggle(isBM25Mode);
-
-        // Native rerank checkbox: Qdrant only
-        $('#VectFox_eventbase_native_rerank_wrapper').toggle(supportsNative);
-    }
-
     // Apply backend-specific hybrid defaults when backend changes or on first load.
     // Only rewrites settings that make sense for the new backend — does not touch user-tuned values
     // like rrf_k, vector/text weights, or BM25 k1/b.
@@ -2886,16 +1179,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         $('#VectFox_hybrid_fusion_method').val(live.hybrid_fusion_method || 'rrf');
     }
 
-    const _syncQdrantModeVisibility = (useCloud) => {
-        if (useCloud) {
-            $('#VectFox_qdrant_local_settings').hide();
-            $('#VectFox_qdrant_cloud_settings').show();
-        } else {
-            $('#VectFox_qdrant_local_settings').show();
-            $('#VectFox_qdrant_cloud_settings').hide();
-        }
-    };
-
     // Vector backend selection
     $('#VectFox_vector_backend')
         .val(settings.vector_backend || 'qdrant')
@@ -2903,10 +1186,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             const backend = String($(this).val());
             setSetting('vector_backend', backend, { immediate: true });
 
-            // Show/hide Qdrant settings
             if (backend === 'qdrant') {
-                $('#VectFox_qdrant_settings').show();
-
                 // Qdrant hard-requires the Similharity server plugin (no native
                 // fallback, unlike standard). If it's not reachable, walk the
                 // user through installing it instead of failing later.
@@ -2917,8 +1197,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
                     const { showPluginSetupGuide } = await import('./plugin-setup-guide.js');
                     await showPluginSetupGuide();
                 })().catch(() => { /* guide is best-effort — backend change itself already applied */ });
-            } else {
-                $('#VectFox_qdrant_settings').hide();
             }
 
             // NOTE: standard backend is now safe to use with hedge, parallel-split,
@@ -2935,7 +1213,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             // is still much better than the legacy batched-POST behavior under
             // OpenRouter timeouts.
             applyBackendHybridDefaults(backend);
-            updateNativeHybridUI();
             log.lifecycle(`VectFox: Vector backend changed to ${backend}`);
             // Reset health cache so new backend gets properly initialized
             resetBackendHealth();
@@ -2950,8 +1227,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         .on('change', async function() {
             const useCloud = $(this).prop('checked');
             const live = setSetting('qdrant_use_cloud', useCloud, { immediate: true });
-
-            _syncQdrantModeVisibility(useCloud);
 
             // Reset backend health to force re-initialization with new config
             log.lifecycle('VectFox: Qdrant mode changed, forcing re-initialization...');
@@ -2972,7 +1247,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
                 }
             }
         });
-    _syncQdrantModeVisibility(settings.qdrant_use_cloud || false);
 
     // Qdrant settings
     $('#VectFox_qdrant_host')
@@ -3048,18 +1322,12 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             setSetting('qdrant_multitenancy', $(this).prop('checked'), { immediate: true });
         });
 
-    // Show Qdrant settings if backend is qdrant
-    if (settings.vector_backend === 'qdrant') {
-        $('#VectFox_qdrant_settings').show();
-    }
-
     // Embedding provider
     $('#VectFox_source')
         .val(settings.source)
         .on('change', function() {
             const source = String($(this).val());
-            const live = setSetting('source', source, { immediate: true });
-            toggleProviderSettings(source, live);
+            setSetting('source', source, { immediate: true });
             log.lifecycle(`VectFox: Embedding provider changed to ${source}`);
             // Reset health cache since provider change may affect backend connectivity
             resetBackendHealth();
@@ -3126,7 +1394,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             const method = String($(this).val());
             setSetting('keyword_scoring_method', method, { immediate: true });
             log.lifecycle(`VectFox: Keyword scoring method changed to ${method}`);
-            updateNativeHybridUI();
         });
 
     // Hybrid keyword level
@@ -3175,17 +1442,8 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         .on('change', function() {
             const method = String($(this).val());
             setSetting('hybrid_fusion_method', method, { immediate: true });
-            // Show weights only for weighted method, RRF settings for RRF
-            const isWeighted = method === 'weighted';
-            $('#VectFox_hybrid_weights').toggle(isWeighted);
-            $('#VectFox_hybrid_rrf_settings').toggle(!isWeighted);
             log.lifecycle(`VectFox: Hybrid fusion method changed to ${method}`);
         });
-    // Initialize visibility based on current method
-    const isWeightedMethod = (settings.hybrid_fusion_method || 'rrf') === 'weighted';
-    $('#VectFox_hybrid_weights').toggle(isWeightedMethod);
-    $('#VectFox_hybrid_rrf_settings').toggle(!isWeightedMethod);
-
     // Vector weight slider
     $('#VectFox_hybrid_vector_weight')
         .val(settings.hybrid_vector_weight ?? 0.5)
@@ -3219,8 +1477,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         });
     $('#VectFox_hybrid_rrf_k_value').text(settings.hybrid_rrf_k || 60);
 
-    // Initialize native-hybrid-dependent visibility
-    updateNativeHybridUI();
 
     // Query depth (how many recent messages to include in search query)
     $('#VectFox_query_depth')
@@ -3250,25 +1506,23 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     // Auto-Sync independent window turns + Inject Last N Turn Summary
     const _renderAutoSyncWindowLabels = (turns) => {
         $('#VectFox_eventbase_autosync_window_turns_val').text(turns);
-        $('#VectFox_eventbase_autosync_window_msgs_val').text(`(= ${turns * 2} messages)`);
     };
 
     const _applyLastNLock = (enabled) => {
         const $slider = $('#VectFox_eventbase_autosync_window_turns');
-        $('#VectFox_eventbase_inject_last_n_count_row').toggle(!!enabled);
         if (enabled) {
             if (getSettings().eventbase_autosync_window_turns !== 1) {
                 setSetting('eventbase_autosync_window_turns', 1, { immediate: true });
             }
             $slider.val(1).prop('disabled', true);
             _renderAutoSyncWindowLabels(1);
-            $('#VectFox_autosync_window_hint').text('Locked to 1 turn (= 2 messages) while "Inject Last N Turn Summary" is enabled so every turn produces a summary.');
+            $('#VectFox_autosync_window_hint').text('Always 1 while "Always add recent events" is on.');
         } else {
             $slider.prop('disabled', false);
             const turns = Math.max(1, Math.min(20, Number(getSettings().eventbase_autosync_window_turns) || 1));
             $slider.val(turns);
             _renderAutoSyncWindowLabels(turns);
-            $('#VectFox_autosync_window_hint').text('How many user+AI turns accumulate before Auto-Sync runs an EventBase extraction (always 0 overlap). Independent of Content Vectorizer backfill window size.');
+            $('#VectFox_autosync_window_hint').text('A turn is your message and the reply.');
         }
     };
 
@@ -3396,7 +1650,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             }
 
             setSetting('enabled_world_info', enabled, { immediate: true });
-            $('#VectFox_world_info_settings').toggle(enabled);
         });
 
     _bindNumberField('#VectFox_world_info_threshold', 'world_info_threshold', {
@@ -3473,8 +1726,6 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             }
         });
 
-    // Initialize world info settings visibility based on current setting
-    $('#VectFox_world_info_settings').toggle(settings.enabled_world_info || false);
     refreshWIStatus();
     document.addEventListener('vectfox:collections-updated', refreshWIStatus);
     eventSource.on(event_types.CHAT_CHANGED, refreshWIStatus);
@@ -3678,12 +1929,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         .on('change', function() {
             const value = parseInt($(this).val(), 10);
             setSetting('position', value, { immediate: true });
-            // Show/hide depth slider based on position
-            $('#VectFox_injection_depth_row').toggle(value === 1);
         });
-    // Initialize depth row visibility
-    $('#VectFox_injection_depth_row').toggle((settings.position ?? 0) === 1);
-
     // Injection depth (for in-chat position)
     $('#VectFox_injection_depth')
         .val(settings.depth ?? 2)
@@ -3719,12 +1965,10 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         .on('input change', function() {
             const checked = $(this).prop('checked');
             setSetting('ollama_use_alt_endpoint', checked, { immediate: true });
-            $('#VectFox_ollama_alt_endpoint_url').toggle(checked);
         });
 
     $('#VectFox_ollama_alt_endpoint_url')
         .val(settings.ollama_alt_endpoint_url)
-        .toggle(settings.ollama_use_alt_endpoint)
         .on('input change', function(e) {
             setSetting('ollama_alt_endpoint_url', String($(this).val()), { immediate: e.type === 'change' });
         });
@@ -3745,12 +1989,10 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         .on('input change', function() {
             const checked = $(this).prop('checked');
             setSetting('vllm_use_alt_endpoint', checked, { immediate: true });
-            $('#VectFox_vllm_alt_endpoint_url').toggle(checked);
         });
 
     $('#VectFox_vllm_alt_endpoint_url')
         .val(settings.vllm_alt_endpoint_url)
-        .toggle(settings.vllm_use_alt_endpoint)
         .on('input change', function(e) {
             setSetting('vllm_alt_endpoint_url', String($(this).val()), { immediate: e.type === 'change' });
         });
@@ -3825,7 +2067,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     // Group embedding-call toggle (default unchecked = parallel-split per item).
     // Checked = legacy batched POST. Path-agnostic — affects both EventBase ingestion
     // and document vectorization via the shared insertVectorItems entry point.
-    // UI lives in the Core tab → Embedding section (the setting's actual scope).
+    // It is with the embedding model, because that is the setting's actual scope.
     // Skipped automatically for local providers (Ollama uses batch=1 per item;
     // rate-limit forces serial via dynamicRateLimiter).
     $('#VectFox_vector_group_embedding_call')
@@ -3900,7 +2142,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         });
     _showMinSimilarity();
     // Delegated, so it runs after the handlers that save the provider or model.
-    $('#VectFox_settings').on('input change', '#VectFox_source, #VectFox_openrouter_model, #VectFox_ollama_model, #VectFox_vllm_model, #VectFox_simple_embed_provider, #VectFox_simple_embed_model', _showMinSimilarity);
+    $('#VectFox_settings').on('input change', '#VectFox_source, #VectFox_openrouter_model, #VectFox_ollama_model, #VectFox_vllm_model', _showMinSimilarity);
 
     $('#VectFox_eventbase_injection_format')
         .val(settings.eventbase_injection_format || 'compact')
@@ -3950,29 +2192,24 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     // remaining 3 weights renormalize to a full 1.0 — see eventbase-retrieval.js.
     _refreshCosineWeightAvailability = async function() {
         const $input = $('#VectFox_eventbase_rerank_w_cosine');
-        const $group = $('#VectFox_eventbase_cosine_group');
         const $warn  = $('#VectFox_eventbase_cosine_plugin_warning');
         if ($input.length === 0) return;
         const backend = getSettings().vector_backend || 'standard';
         const pluginUp = await checkPluginAvailable();
         const inactive = backend === 'standard' && !pluginUp;
         $input.prop('disabled', inactive);
-        $group.css('opacity', inactive ? 0.5 : 1);
         $warn.toggle(inactive);
     };
     _refreshCosineWeightAvailability();
 
     $('#VectFox_eventbase_reset_weights').on('click', function() {
-        const live = patchSettings({
-            eventbase_rerank_w_cosine: 0.55,
-            eventbase_rerank_w_importance: 0.20,
-            eventbase_rerank_w_persist: 0.15,
-            eventbase_rerank_w_recency: 0.10,
-        }, { immediate: true });
+        const keys = ['cosine', 'importance', 'persist', 'recency'].map(k => `eventbase_rerank_w_${k}`);
+        const baseline = getBaseline(getSettings(), callbacks.defaults ?? {});
+        const live = patchSettings(Object.fromEntries(keys.map(key => [key, baseline[key]])), { immediate: true });
         ['rerank_w_cosine', 'rerank_w_importance', 'rerank_w_persist', 'rerank_w_recency'].forEach(k => {
             $(`#VectFox_eventbase_${k}`).val(live[`eventbase_${k}`]);
         });
-        toastr.success('Re-rank weights reset to defaults');
+        toastr.success('The four weights are reset');
     });
 
     // Custom extraction prompt textarea — pre-fill with default if nothing saved.
@@ -4262,24 +2499,10 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     });
 
     // Action buttons
-    $('#VectFox_vectorize_content').on('click', () => {
-        openContentVectorizer();
-    });
     $('#VectFox_vectorize_all').on('click', callbacks.onVectorizeAll);
     $('#VectFox_purge').on('click', callbacks.onPurge);
     $('#VectFox_cleanup_corrupted').on('click', callbacks.onCleanupCorrupted);
     $('#VectFox_run_diagnostics').on('click', callbacks.onRunDiagnostics);
-    $('#VectFox_database_browser').on('click', () => {
-        log.lifecycle('VECTFOX: Database Browser button clicked');
-        try {
-            const p = openDatabaseBrowser();
-            if (p && typeof p.catch === 'function') {
-                p.catch(err => log.error('VECTFOX: openDatabaseBrowser rejected:', err));
-            }
-        } catch (err) {
-            log.error('VECTFOX: Database Browser click handler threw synchronously:', err);
-        }
-    });
     $('#VectFox_view_results').on('click', () => {
         openQueryTestModal();
     });
@@ -4293,12 +2516,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         }
     });
 
-    // Initialize provider-specific settings visibility
-    toggleProviderSettings(settings.source, settings);
-
-    // ═══════════════════════════════════════════════════════════════════════
-    // SIMPLE VIEW & PRESETS (Step 4.2) — Two-way synced with Advanced tabs
-    // ═══════════════════════════════════════════════════════════════════════
+    // Presets, memory amount and relevance change many settings at once.
     const _syncAdvancedControlsFromSettings = () => {
         const s = getSettings();
         $('#VectFox_eventbase_min_importance_store').val(s.eventbase_min_importance_store ?? 4);
@@ -4329,211 +2547,13 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         $('#VectFox_injection_position').val(s.position ?? 1);
         $('#VectFox_injection_depth').val(s.depth ?? 4);
         $('#VectFox_injection_depth_value').text(s.depth ?? 4);
-        $('#VectFox_injection_depth_row').toggle((s.position ?? 1) === 1);
+        $('#VectFox_eventbase_dedup_window_gap').val(s.eventbase_dedup_window_gap ?? 10);
+        $('#VectFox_eventbase_dedup_window_gap_val').text(s.eventbase_dedup_window_gap ?? 10);
+        $('#VectFox_world_info_max_tokens_inject').val(s.world_info_max_tokens_inject ?? 1500);
+        $('#VectFox_agentic_gate_enabled').prop('checked', s.agentic_gate_enabled !== false);
     };
-
-    const _refreshSimpleViewFromSettings = () => {
-        const s = getSettings();
-        // Preset pills + description
-        const activePreset = detectActivePreset(s);
-        $('#VectFox_simple_presets .vectfox-pill-btn').removeClass('active');
-        if (activePreset !== 'custom') {
-            $(`#VectFox_simple_presets .vectfox-pill-btn[data-preset="${activePreset}"]`).addClass('active');
-            $('#VectFox_simple_preset_badge').hide();
-            $('#VectFox_simple_preset_desc').text(PRESET_DEFINITIONS[activePreset]?.description || '');
-        } else {
-            $('#VectFox_simple_preset_badge').show();
-            $('#VectFox_simple_preset_desc').text('Custom settings active — click any preset above to apply recommended values.');
-        }
-
-        // Backend combo (Qdrant Cloud / Local Qdrant / Standard Basic Mode)
-        const simpleBackend = s.vector_backend === 'standard'
-            ? 'standard'
-            : (s.qdrant_use_cloud ? 'qdrant_cloud' : 'qdrant_local');
-        $('#VectFox_simple_backend').val(simpleBackend);
-
-        // Story language
-        $('#VectFox_simple_language').val(s.cjk_tokenizer_mode || CJK_TOKENIZER_MODES.intl);
-
-        // Embedding provider + active model
-        const src = s.source || 'transformers';
-        $('#VectFox_simple_embed_provider').val(src);
-        const showEmbedModel = src !== 'transformers';
-        $('#VectFox_simple_embed_model_wrap').toggle(showEmbedModel);
-        if (showEmbedModel) {
-            $('#VectFox_simple_embed_model').val(getActiveEmbeddingModel(s));
-        }
-
-        // Extraction / Reformat LLM
-        $('#VectFox_simple_llm_provider').val(s.summarize_provider || 'openrouter');
-        $('#VectFox_simple_llm_model').val(s.summarize_model || '');
-
-        // Memory Amount & Relevance Strictness pills
-        const memTier = detectMemoryAmount(s);
-        $('#VectFox_simple_memory_amount .vectfox-pill-btn').removeClass('active');
-        if (memTier !== 'custom') {
-            $(`#VectFox_simple_memory_amount .vectfox-pill-btn[data-amount="${memTier}"]`).addClass('active');
-        }
-
-        const strictTier = detectRelevanceStrictness(s);
-        $('#VectFox_simple_strictness .vectfox-pill-btn').removeClass('active');
-        $(`#VectFox_simple_strictness .vectfox-pill-btn[data-strictness="${strictTier}"]`).addClass('active');
-
-        // Injection placement
-        const pos = Number(s.position ?? 1);
-        const depth = Number(s.depth ?? 4);
-        $('#VectFox_simple_position').val(pos);
-        $('#VectFox_simple_depth').val(depth);
-        $('#VectFox_simple_depth_val').text(depth);
-        $('#VectFox_simple_depth_wrap').toggle(pos === 1);
-    };
-
-    // Quick action buttons delegate to canonical Action handlers
-    $('#VectFox_simple_vectorize').on('click', () => $('#VectFox_vectorize_content').trigger('click'));
-    $('#VectFox_simple_browser').on('click', () => $('#VectFox_database_browser').trigger('click'));
-    $('#VectFox_simple_diagnostics').on('click', () => $('#VectFox_run_diagnostics').trigger('click'));
-
-    // Quick toggles mirror canonical checkboxes
-    $('#VectFox_simple_autosync').on('change', function() {
-        const checked = $(this).prop('checked');
-        $('#VectFox_autosync_enabled').prop('checked', checked).trigger('input');
-    });
-    $('#VectFox_simple_wi').on('change', function() {
-        const checked = $(this).prop('checked');
-        $('#VectFox_enabled_world_info').prop('checked', checked).trigger('change');
-    });
-
-    // Preset pill clicks
-    $('#VectFox_simple_presets').on('click', '.vectfox-pill-btn', function() {
-        const presetId = String($(this).data('preset') || '');
-        const patch = applyPreset(presetId, getSettings());
-        if (!patch) return;
-        void flushSettings();
-        _syncAdvancedControlsFromSettings();
-        _refreshSimpleViewFromSettings();
-        toastr.success(`Applied "${PRESET_DEFINITIONS[presetId].label}" preset`, 'VectFox');
-    });
-
-    // Memory Amount & Relevance Strictness pills
-    $('#VectFox_simple_memory_amount').on('click', '.vectfox-pill-btn', function() {
-        const level = String($(this).data('amount') || 'balanced');
-        applyMemoryAmount(level, getSettings());
-        void flushSettings();
-        _syncAdvancedControlsFromSettings();
-        _refreshSimpleViewFromSettings();
-    });
-
-    $('#VectFox_simple_strictness').on('click', '.vectfox-pill-btn', function() {
-        const level = String($(this).data('strictness') || 'balanced');
-        applyRelevanceStrictness(level, getSettings());
-        void flushSettings();
-        _syncAdvancedControlsFromSettings();
-        _refreshSimpleViewFromSettings();
-    });
-
-    // Simple connection & model selectors -> forward to canonical Advanced controls
-    $('#VectFox_simple_backend').on('change', function() {
-        const mode = String($(this).val());
-        const live = getSettings();
-        if (mode === 'standard') {
-            $('#VectFox_vector_backend').val('standard').trigger('change');
-        } else {
-            const wantCloud = mode === 'qdrant_cloud';
-            if (live.vector_backend !== 'qdrant') {
-                $('#VectFox_vector_backend').val('qdrant').trigger('change');
-            }
-            if (Boolean(getSettings().qdrant_use_cloud) !== wantCloud) {
-                $('#VectFox_qdrant_use_cloud').prop('checked', wantCloud).trigger('change');
-            }
-        }
-        _refreshSimpleViewFromSettings();
-    });
-
-    $('#VectFox_simple_language').on('change', function() {
-        $('#VectFox_cjk_tokenizer_mode').val($(this).val()).trigger('change');
-    });
-
-    $('#VectFox_simple_embed_provider').on('change', function() {
-        $('#VectFox_source').val($(this).val()).trigger('change');
-        _refreshSimpleViewFromSettings();
-    });
-
-    $('#VectFox_simple_embed_model').on('input change', function(e) {
-        const val = String($(this).val());
-        const src = getSettings().source || 'transformers';
-        const immediate = e.type === 'change';
-        if (src === 'openrouter') {
-            setSetting('openrouter_model', val, { immediate });
-            $('#VectFox_openrouter_model').val(val);
-        } else if (src === 'ollama') {
-            setSetting('ollama_model', val, { immediate });
-            $('#VectFox_ollama_model').val(val);
-        } else if (src === 'vllm') {
-            setSetting('vllm_model', val, { immediate });
-            $('#VectFox_vllm_model').val(val);
-        }
-        _refreshSimpleViewFromSettings();
-    });
-
-    $('#VectFox_simple_llm_provider').on('change', function() {
-        $('#VectFox_summarize_provider').val($(this).val()).trigger('change');
-    });
-
-    $('#VectFox_simple_llm_model').on('input change', function(e) {
-        const val = String($(this).val());
-        setSetting('summarize_model', val, { immediate: e.type === 'change' });
-        $('#VectFox_summarize_model').val(val);
-    });
-
-    $('#VectFox_simple_position').on('change', function() {
-        const pos = parseInt($(this).val(), 10);
-        $('#VectFox_injection_position').val(pos).trigger('change');
-        $('#VectFox_simple_depth_wrap').toggle(pos === 1);
-    });
-
-    $('#VectFox_simple_depth').on('input change', function(e) {
-        const depth = parseInt($(this).val(), 10);
-        $('#VectFox_simple_depth_val').text(depth);
-        $('#VectFox_injection_depth').val(depth).trigger(e.type);
-    });
-
-    // Any edit inside Advanced tabs keeps Simple View pills & inputs synced
-    $('#VectFox_advanced_container').on('change input', 'input, select, textarea', () => {
-        _refreshSimpleViewFromSettings();
-    });
-
-    // Re-sync visible controls from live extension_settings.vectfox whenever
-    // the VectFox drawer is reopened, so external updates (diagnostics, console,
-    // modals) never leave stale inputs on screen.
-    $('#VectFox_settings .inline-drawer-toggle').first().on('click', function() {
-        const isOpening = $(this).closest('.inline-drawer').find('.inline-drawer-content').is(':hidden')
-            || $(this).find('.inline-drawer-icon').hasClass('down');
-        if (isOpening) {
-            _syncAdvancedControlsFromSettings();
-            _refreshSimpleViewFromSettings();
-        }
-    });
-
-    // Collapsible Advanced Settings disclosure (persisted in localStorage)
-    const _setAdvancedOpen = (open) => {
-        $('#VectFox_advanced_container').toggle(open);
-        $('#VectFox_advanced_toggle').attr('aria-expanded', open ? 'true' : 'false');
-        $('#VectFox_advanced_chevron')
-            .toggleClass('fa-chevron-up', open)
-            .toggleClass('fa-chevron-down', !open);
-        try { localStorage.setItem('vectfox_advanced_open', open ? '1' : '0'); } catch (_) { /* ignore */ }
-    };
-    let _initialAdvancedOpen = false;
-    try { _initialAdvancedOpen = localStorage.getItem('vectfox_advanced_open') === '1'; } catch (_) { /* ignore */ }
-    _setAdvancedOpen(_initialAdvancedOpen);
-
-    $('#VectFox_advanced_toggle').on('click', () => {
-        const isOpen = $('#VectFox_advanced_container').is(':visible');
-        _setAdvancedOpen(!isOpen);
-    });
-
-    // Initial render sync
-    _refreshSimpleViewFromSettings();
+    setControlSync(_syncAdvancedControlsFromSettings);
+    refreshSettings();
 }
 
 // Store current diagnostic results for copy/filter functionality
@@ -5000,8 +3020,7 @@ async function handleDiagnosticFix(action, silent = false) {
             break;
 
         case 'configure_provider':
-            // Scroll to provider settings
-            $('#VectFox_provider_settings')[0]?.scrollIntoView({ behavior: 'smooth' });
+            openSetting('VectFox_source');
             if (!silent) toastr.info('Please select an embedding provider');
             break;
 
@@ -5010,8 +3029,7 @@ async function handleDiagnosticFix(action, silent = false) {
             break;
 
         case 'configure_url':
-            // Scroll to provider settings
-            $('#VectFox_provider_settings')[0]?.scrollIntoView({ behavior: 'smooth' });
+            openSetting('VectFox_source');
             if (!silent) toastr.info('Please configure your API URL in the provider settings');
             break;
 
@@ -5035,7 +3053,7 @@ async function handleDiagnosticFix(action, silent = false) {
             break;
 
         case 'configure_qdrant':
-            $('#VectFox_qdrant_settings')[0]?.scrollIntoView({ behavior: 'smooth' });
+            openSetting('VectFox_qdrant_use_cloud');
             if (!silent) toastr.info('Check your Qdrant connection settings');
             break;
 

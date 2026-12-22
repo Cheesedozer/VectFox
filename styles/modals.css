@@ -235,49 +235,6 @@
  * COLLAPSIBLE SECTIONS WITH ANIMATION
  * ============================================================================ */
 
-.vectfox-collapsible-header {
-    padding: 16px 20px;
-    background: linear-gradient(135deg,
-        color-mix(in srgb, var(--vectfox-primary) 12%, transparent) 0%,
-        color-mix(in srgb, var(--vectfox-primary) 6%, transparent) 100%);
-    border: 1px solid color-mix(in srgb, var(--vectfox-primary) 20%, transparent);
-    border-radius: 12px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    margin-top: 24px;
-    box-shadow: 0 2px 8px color-mix(in srgb, var(--vectfox-primary) 10%, transparent);
-    position: relative;
-    overflow: hidden;
-}
-
-.vectfox-collapsible-header::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 4px;
-    height: 100%;
-    background: var(--vectfox-primary);
-    transform: scaleY(0);
-    transition: transform 0.3s ease;
-}
-
-.vectfox-collapsible-header:hover {
-    background: linear-gradient(135deg,
-        color-mix(in srgb, var(--vectfox-primary) 18%, transparent) 0%,
-        color-mix(in srgb, var(--vectfox-primary) 10%, transparent) 100%);
-    border-color: var(--vectfox-primary);
-    transform: translateY(-2px);
-    box-shadow: 0 4px 16px color-mix(in srgb, var(--vectfox-primary) 20%, transparent);
-}
-
-.vectfox-collapsible-header:hover::before {
-    transform: scaleY(1);
-}
-
 .vectfox-collapsible-title {
     display: flex;
     align-items: center;
@@ -290,29 +247,6 @@
 .vectfox-collapsible-title i {
     color: var(--vectfox-primary-bright);
     font-size: 1.2em;
-}
-
-.vectfox-collapsible-icon {
-    color: var(--SmartThemeBodyColor);
-    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    font-size: 1.2em;
-}
-
-.vectfox-collapsible-icon.rotated {
-    transform: rotate(180deg);
-}
-
-.vectfox-collapsible-content {
-    display: none;
-    padding: 20px;
-    border: 1px solid color-mix(in srgb, var(--vectfox-primary) 20%, transparent);
-    border-top: none;
-    border-radius: 0 0 12px 12px;
-    margin-top: -12px;
-    background: linear-gradient(135deg,
-        color-mix(in srgb, var(--vectfox-primary) 4%, var(--SmartThemeBlurTintColor)) 0%,
-        var(--SmartThemeBlurTintColor) 100%);
-    box-shadow: inset 0 2px 4px color-mix(in srgb, black 8%, transparent);
 }
 
 .vectfox-description {
@@ -332,26 +266,6 @@
  * ============================================================================ */
 
 @media (max-width: 480px) {
-    .vectfox-card-header {
-        padding: 16px 18px;
-    }
-
-    .vectfox-card-title {
-        font-size: 1.1em;
-    }
-
-    .vectfox-card-body {
-        padding: 18px;
-    }
-
-    .vectfox-actions-grid {
-        grid-template-columns: 1fr;
-    }
-
-    .vectfox-action-btn {
-        padding: 14px 20px;
-        font-size: 0.95em;
-    }
 
     /* Modal responsiveness */
     .vectfox-modal-content {
@@ -406,9 +320,6 @@
 }
 
 @media (min-width: 481px) and (max-width: 768px) {
-    .vectfox-actions-grid {
-        grid-template-columns: 1fr;
-    }
 
     /* Tablet modal adjustments */
     .vectfox-modal-content {
@@ -429,32 +340,7 @@
     }
 }
 
-@media (min-width: 769px) and (max-width: 1024px) {
-    .vectfox-actions-grid {
-        grid-template-columns: repeat(2, 1fr);
-    }
-}
-
-@media (min-width: 1025px) {
-    .vectfox-actions-grid {
-        grid-template-columns: repeat(3, 1fr);
-    }
-}
-
 /* Touch device optimizations */
-@media (hover: none) and (pointer: coarse) {
-    .vectfox-action-btn {
-        min-height: 52px;
-    }
-
-    .vectfox-collapsible-header {
-        min-height: 52px;
-    }
-
-    #VectFox_settings .checkbox_label {
-        min-height: 48px;
-    }
-}
 
 /* ============================================================================
  * MODEL SWITCHER MODAL
@@ -758,11 +644,6 @@
 
     .vectfox-browser-tabs {
         padding: 16px 16px 0 16px;
-    }
-
-    .vectfox-tab-btn {
-        padding: 12px 16px;
-        font-size: 0.88em;
     }
 
     .vectfox-scope-filters {

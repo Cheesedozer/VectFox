@@ -59,13 +59,36 @@
 .vf-list .vf-empty { padding: 22px 20px; }
 
 /* Settings */
-.vf-settings { position: relative; min-height: 0; padding: 20px 24px 40px; overflow-y: auto; overscroll-behavior: contain; }
-.vf-settings section { max-width: 820px; margin-bottom: 16px; padding: 22px 22px 8px; }
-.vf-settings h2 { margin-bottom: 14px; font-size: 2.3em; }
+.vf-settings { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / 270px minmax(0, 820px); gap: 0 20px; min-height: 0; padding: 0 24px; }
+.vf-toolbar { grid-column: 1 / -1; display: flex; gap: 12px; padding: 16px 0; }
+.vf-ui .vf-toolbar .vf-field { flex: 1; max-width: 500px; height: 48px; background: var(--vf-panel); }
+.vf-toolbar .vf-segment { background: var(--vf-panel); }
+.vf-groups { display: flex; flex-direction: column; align-self: start; gap: 4px; max-height: 100%; background: var(--vf-field); overflow-y: auto; }
+.vf-groups button { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 14px; border-radius: 6px; color: var(--vf-on); font-weight: 700; text-align: left; }
+.vf-groups button:hover, .vf-groups [aria-current] { background: var(--vf-panel); color: var(--vf-ink); }
+.vf-groups [aria-current] { color: var(--vf-hi); }
+.vf-groups button:disabled { background: none; color: var(--vf-on); opacity: .45; cursor: default; }
+.vf-ui .vf-groups small { color: inherit; font: 600 .86em var(--vf-mono); opacity: 1; }
+.vf-pages { min-height: 0; padding-bottom: 32px; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: var(--vf-on) transparent; }
+.vf-pages > .vf-panel { margin-bottom: 16px; padding: 22px 22px 8px; }
+.vf-ui .vf-pages > .vf-nothing { padding: 22px; }
+.vf-pages h2 { font-size: 2.3em; }
+.vf-pages h2 + p { margin: 8px 0 14px; color: var(--vf-dim); }
+/* The IDs outrank SillyBunny's boxes around headings. */
+#VectFox_console #VectFox_settings h3 { margin: 26px 0 8px; padding: 0; border: 0; border-radius: 0; background: none; line-height: 1.2; color: var(--vf-hi); font-size: 1.1em; }
+.vf-pages h3 + .vf-note { margin-bottom: 10px; }
+.vf-more { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 0; border-top: 1px solid var(--vf-soft); color: var(--vf-dim); }
+.vf-presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 4px 0 14px; }
+.vf-presets button { display: flex; flex-direction: column; gap: 6px; padding: 14px; border-radius: 6px; background: var(--vf-raise); text-align: left; }
+.vf-presets button:hover { background: var(--vf-soft); }
+.vf-presets b { font-size: 1.2em; font-weight: 800; }
+.vf-presets span { font-size: .86em; line-height: 1.4; }
+.vf-presets [aria-pressed='true'], .vf-presets [aria-pressed='true']:hover { background: var(--vf-hi); color: var(--vf-hi-ink); }
+.vf-pages [data-own-mix] { margin-bottom: 14px; }
 
 /* Card in the Extensions panel */
-.vf-card { margin: 0 0 10px; padding: 16px 18px; border-radius: 10px; background: var(--vf-field); color: var(--vf-on); }
-.vf-card[data-vf-theme='own'] {
+#VectFox_card { margin: 0 0 10px; padding: 16px 18px; border: 0; border-radius: 10px; background: var(--vf-field); color: var(--vf-on); }
+#VectFox_card[data-vf-theme='own'] {
     /* Hatching and two pixels, in the corner. */
     background:
         linear-gradient(var(--vf-hi) 0 0) right 0 top 16px / 24px 24px no-repeat,
@@ -75,12 +98,16 @@
     --vf-soft: #8a0050;
     --vf-dim: #ffd1ec;
 }
-.vf-card h2 { font-size: 1.9em; }
-.vf-card p { margin: 24px 0 0; font-weight: 600; }
+.vf-card .inline-drawer-header { margin: 0; padding: 0; border: 0; background: none; cursor: default; }
+.vf-card .inline-drawer-header b { color: inherit; font: 800 1.9em/1.05 var(--vf-text); font-stretch: 112%; letter-spacing: -.015em; }
 .vf-card .vf-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 600; }
-.vf-ui.vf-card .vf-btn { width: 100%; margin-top: 6px; background: var(--vf-hi-ink); color: var(--vf-hi); }
-.vf-ui.vf-card .vf-btn:hover { background: #000; }
-.vf-ui.vf-card[data-vf-theme='host'] .vf-btn { background: var(--vf-hi); color: var(--vf-hi-ink); }
+/* SillyBunny puts the rows in a box of its own. */
+.vf-card > .ds-pref-group { display: contents; }
+#VectFox_card :is(p, .vf-row, .vf-btn) { min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; }
+#VectFox_card p { margin: 24px 0 0; font-weight: 600; }
+#VectFox_card .vf-btn { min-height: 44px; border-radius: 6px; width: 100%; margin-top: 6px; background: var(--vf-hi-ink); color: var(--vf-hi); }
+#VectFox_card .vf-btn:hover { background: #000; }
+#VectFox_card[data-vf-theme='host'] .vf-btn { background: var(--vf-hi); color: var(--vf-hi-ink); }
 
 /* Motion: hard steps, like a film cut. Reduced keeps short fades; Off keeps nothing. */
 @keyframes vf-cut-down { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
@@ -95,7 +122,7 @@
 .vf-console[data-vf-motion='full'] .vf-list li { animation: vf-rise .2s calc(min(var(--i, 0), 12) * 28ms + .2s) steps(4) backwards; }
 .vf-console[data-vf-motion='full'] .vf-orbit { animation: vf-turn var(--t) linear infinite; }
 .vf-console[data-vf-motion='reduced'], .vf-console[data-vf-motion='reduced'] [role='tabpanel'] { animation: vf-fade .15s; }
-.vf-ui[data-vf-motion='reduced'] .vf-switch i::after { transition: none; }
+.vf-ui[data-vf-motion='reduced'] .vf-switch::before, .vf-ui[data-vf-motion='reduced'] .vf-switch i::after { transition: none; }
 .vf-console.vf-closing:not([data-vf-motion='off']) { opacity: 0; transition: opacity .15s; }
 .vf-ui[data-vf-motion='off'], .vf-ui[data-vf-motion='off'] :is(*, ::before, ::after) { animation: none !important; transition: none !important; }
 
@@ -109,6 +136,11 @@
     .vf-big { margin: 16px 16px 0; }
     .vf-list > header { padding: 14px 16px 12px; }
     .vf-list li, .vf-list .vf-empty { padding-inline: 16px; }
-    .vf-settings { padding: 14px 16px 32px; }
-    .vf-settings section { padding: 16px 16px 4px; }
+    .vf-settings { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); padding: 0; }
+    .vf-toolbar { flex-direction: column; gap: 8px; padding: 12px 16px 8px; }
+    .vf-ui .vf-toolbar .vf-field { flex: none; max-width: none; }
+    .vf-groups { flex-direction: row; padding: 0 16px 10px; overflow-x: auto; scrollbar-width: none; }
+    .vf-groups button { white-space: nowrap; }
+    .vf-pages > .vf-panel { border-radius: 0; margin-bottom: 8px; padding: 18px 16px 6px; }
+    .vf-presets { grid-template-columns: 1fr; }
 }

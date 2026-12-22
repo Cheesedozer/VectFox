@@ -267,26 +267,6 @@ export function closeHealthDashboard() {
 }
 
 /**
- * Get the health indicator HTML for the main UI
- * @returns {string} HTML for health indicator
- */
-export function getHealthIndicatorHtml() {
-    const metrics = getBackendMetrics();
-    const currentBackend = getCurrentBackend();
-    const currentMetrics = metrics.backends.find(b => b.name === currentBackend);
-
-    const healthy = currentMetrics?.healthy ?? false;
-    const errors = currentMetrics?.errors ?? 0;
-    const healthClass = getHealthClass(healthy, errors);
-
-    return `
-        <button id="VectFox_health_indicator" class="vectfox-health-indicator ${healthClass}" title="Backend Health">
-            <span class="vectfox-health-dot"></span>
-        </button>
-    `;
-}
-
-/**
  * Get the health modal HTML
  * @returns {string} HTML for health modal
  */
@@ -319,15 +299,13 @@ export function getHealthModalHtml() {
  * Run a health probe and refresh the indicator dot.
  */
 export async function refreshIndicator() {
-    const indicator = document.getElementById('VectFox_health_indicator');
-    if (!indicator) return;
     const currentBackend = getCurrentBackend();
     await probeBackendHealth(currentBackend, extension_settings.vectfox);
     const metrics = getBackendMetrics();
     const currentMetrics = metrics.backends.find(b => b.name === currentBackend);
     const healthy = currentMetrics?.healthy ?? false;
     const errors = currentMetrics?.errors ?? 0;
-    indicator.className = `vectfox-health-indicator ${getHealthClass(healthy, errors)}`;
+    document.getElementById('VectFox_health_status').textContent = !healthy ? 'It does not answer.' : errors ? 'It answers, but some calls failed.' : 'It works.';
 }
 
 /**
@@ -346,15 +324,6 @@ export function initializeHealthDashboard() {
     // Refresh button
     $(document).on('click', '#VectFox_health_refresh', updateDashboard);
 
-    // Probe when the VectFox panel drawer is expanded
-    $(document).on('click', '#VectFox_settings .inline-drawer-toggle', function() {
-        const isOpening = $(this).closest('.inline-drawer').find('.inline-drawer-content').is(':hidden')
-            || $(this).find('.inline-drawer-icon').hasClass('down');
-        if (isOpening) refreshIndicator();
-    });
-
-    // Probe immediately on init (Action tab is the default tab on load)
-    refreshIndicator();
 }
 
 /**

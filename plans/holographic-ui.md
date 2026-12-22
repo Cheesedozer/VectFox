@@ -20,7 +20,6 @@ collections, and settings grouped by purpose. Retrieval, storage and saved setti
 ## Assumed from the mockup, not confirmed
 
 - The fox head is the centrepiece, and motion stays at the mockup's level.
-- The eight settings groups are the ones in the mockup.
 - "Add content" (Vectorize Content) becomes a third tab beside Archive and Settings.
 
 ## Rules for every stage
@@ -71,10 +70,22 @@ Backend Health turned out to sit inside the drawer, so stage 2 must move it to `
 **Result:** the window, the card, both themes and all motion levels work in both hosts
 (`smoke/console.smoke.js`). The Archive tab lists collections and opens today's browser until stage 4.
 
-## Stage 3: Settings
+## Stage 3: Settings (done)
 
-- Split the markup in `renderSettings` into one file per group under `ui/console/settings/`. Move the
-  existing controls into them.
+Settings are grouped by content, as chosen on 2026-12-22:
+
+| Group | Holds |
+|---|---|
+| Basics | Presets, memory amount, relevance, story language, place in the prompt |
+| Connections | Storage, embedding model, main AI model, keys |
+| Chat memories | Auto-Sync, what gets saved, finding and ranking events, recent events |
+| Lorebooks and documents | Finding entries, storing, Auto-Reformat |
+| Search | Messages to search with, keywords, Agent Mode |
+| Look and alerts | Look, motion, pop-up messages |
+| Maintenance | Diagnostics, clean up, logs |
+
+- The markup of `renderSettings` became a list of rows, `ui/console/settings/groups.js`, that
+  `panel.js` builds. The handlers stay in `ui/ui-manager.js`.
 - Keep the control markup in the page from startup, hidden. The handlers bind once at load.
 - Add Essentials, Everything and Changed, plus Find any setting.
 - Remove the Simple View copies. Its presets, memory amount, relevance and Auto-Sync logic stays, but
@@ -93,6 +104,9 @@ Backend Health turned out to sit inside the drawer, so stage 2 must move it to `
 
 **Done when** the stage 1 field test passes on the new screen, and the only IDs missing from the list
 are the duplicates removed here.
+
+**Result:** all of the above, in both hosts. Changed settings have an Undo link. A preset now remembers
+that it was picked (`ui_preset`), and every control shows a preset's values at once; three didn't.
 
 ## Stage 4: Archive, without 3D
 

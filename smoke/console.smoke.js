@@ -79,11 +79,6 @@ test('older windows and questions open on top of the window', async ({ page }) =
     await expect(ok).toBeVisible();
     await expect.poll(() => isOnTop(ok)).toBe(true);
     await ok.click();
-
-    await page.locator('#VectFox_tab_settings').click();
-    await page.locator('#VectFox_console_old_settings').click();
-    await expect(page.locator('#VectFox_console')).toBeHidden();
-    await expect(page.locator('#VectFox_simple_view')).toBeVisible();
     expect(errors).toEqual([]);
 });
 
@@ -97,6 +92,7 @@ test('look and motion apply at once and survive a reload', async ({ page }) => {
     const own = await colour();
 
     await page.locator('#VectFox_tab_settings').click();
+    await page.locator('[data-group="look"]').click();
     await page.getByRole('radio', { name: 'Match SillyTavern' }).check();
     await page.getByRole('radio', { name: 'Reduced' }).check();
     expect(await look()).toEqual(['host', 'reduced']);
@@ -132,4 +128,48 @@ test('Auto-Sync on the card follows the real control', async ({ page }) => {
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
     await expect(real).not.toBeChecked();
     await expect(page.locator('#VectFox_card p')).not.toBeEmpty();
+});
+
+test('settings can be found, undone and opened from elsewhere', async ({ page }) => {
+    const errors = await prepare(page);
+    await openHostFresh(page);
+    await openFromCard(page);
+    await page.locator('#VectFox_tab_settings').click();
+    const row = id => page.locator(`[data-row="${id}"]`);
+
+    // Essentials leaves the rest out, and says so.
+    await page.locator('[data-group="search"]').click();
+    await expect(row('VectFox_query_depth')).toBeVisible();
+    await expect(row('VectFox_min_chat_length')).toBeHidden();
+    await page.getByRole('button', { name: 'Show them' }).click();
+    await expect(row('VectFox_min_chat_length')).toBeVisible();
+
+    // Only what applies to the choices made is there.
+    await expect(row('VectFox_agentic_max_queries')).toBeHidden();
+    await page.locator('#VectFox_agentic_retrieval_enabled').check();
+    await expect(row('VectFox_agentic_max_queries')).toBeVisible();
+
+    // Search looks in every group, at old names too.
+    const find = page.locator('#VectFox_find_setting');
+    await find.fill('main llm model');
+    await expect(row('VectFox_summarize_model')).toBeVisible();
+    await expect(row('VectFox_query_depth')).toBeHidden();
+    await find.fill('qdrant host');
+    await expect(page.getByText('1 matching setting doesn\'t apply')).toBeVisible();
+    await find.fill('nothing is called this');
+    await expect(page.getByText('No setting matches')).toBeVisible();
+    await find.press('Escape');
+    await expect(find).toHaveValue('');
+
+    // Changed lists what differs, and Undo puts it back.
+    await page.getByRole('radio', { name: 'Changed' }).check();
+    await expect(page.locator('[data-row]:visible')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Undo: Let an AI plan the search' }).click();
+    await expect(page.locator('#VectFox_agentic_retrieval_enabled')).not.toBeChecked();
+    await page.locator('#VectFox_console_close').click();
+
+    // Another part of VectFox can open one setting.
+    await page.evaluate(async () => (await import('/scripts/extensions/third-party/VectFox/core/open-setting.js')).openSetting('VectFox_cjk_tokenizer_mode'));
+    await expect(page.locator('#VectFox_cjk_tokenizer_mode')).toBeFocused();
+    expect(errors).toEqual([]);
 });

@@ -243,6 +243,7 @@ const defaultSettings = {
     eventbase_autosync_popup: false,              // Show popup toast when auto-sync extraction runs
     autosync_show_progress_modal: false,          // Show progress modal popup during auto-sync (default: silent)
     // ─── VectFox window (ui/console/appearance.js) ──────────────────────
+    ui_preset: null,                              // The preset picked last; "Changed" in Settings compares with it
     ui_theme: 'own',                              // 'own' | 'host' (the host's colours and font)
     ui_motion: null,                              // 'full' | 'reduced' | 'off' (null = off when the device asks for less motion, else full)
     // ─── Logging (core/log.js) ──────────────────────────────────────────
@@ -657,7 +658,8 @@ jQuery(async () => {
     }
 
     // Render UI
-    renderSettings('extensions_settings2', settings, {
+    renderSettings(settings, {
+        defaults: defaultSettings,
         onVectorizeAll: onVectorizeAllClick,
         onPurge: onPurgeClick,
         onCleanupCorrupted: onCleanupCorruptedClick,

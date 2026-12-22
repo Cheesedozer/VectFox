@@ -2,12 +2,14 @@
  * The VectFox window: one full-screen place for your collections and settings.
  * Older VectFox windows still open on top of it.
  */
-import { setSetting } from '../../core/settings-store.js';
+import { setSettingOpener } from '../../core/open-setting.js';
 import { openContentVectorizer } from '../content-vectorizer.js';
 import { openDatabaseBrowser } from '../database-browser.js';
-import { applyAppearance, getAppearance, MOTIONS, THEMES } from './appearance.js';
+import { refreshIndicator as refreshStorageStatus } from '../health-dashboard.js';
+import { applyAppearance, getAppearance } from './appearance.js';
 import { renderCollectionList } from './collections.js';
 import { coreDrawing, foxIcon } from './icons.js';
+import { initSettings, revealSetting, settingsMarkup, showSettings } from './settings/panel.js';
 
 const TABS = { archive: 'Archive', settings: 'Settings' };
 const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex="0"]';
@@ -17,11 +19,6 @@ let returnFocusTo = null;
 let closeTimer = null;
 
 const isVisible = el => el.getClientRects().length > 0;
-
-const choices = (name, label, options) => `
-    <div class="vf-segment" role="radiogroup" aria-label="${label}">
-        ${Object.entries(options).map(([value, text]) => `<label><input type="radio" name="${name}" value="${value}">${text}</label>`).join('')}
-    </div>`;
 
 const markup = () => `
     <header>
@@ -46,15 +43,7 @@ const markup = () => `
         </section>
     </div>
     <div class="vf-settings" role="tabpanel" id="VectFox_panel_settings" aria-labelledby="VectFox_tab_settings">
-        <section class="vf-panel">
-            <h2>Appearance</h2>
-            <div class="vf-option"><div><b>Look</b><span class="vf-note">Match SillyTavern uses the colours and font of your theme.</span></div>${choices('ui_theme', 'Look', THEMES)}</div>
-            <div class="vf-option"><div><b>Motion</b><span class="vf-note">Reduced keeps short fades. Off keeps everything still.</span></div>${choices('ui_motion', 'Motion', MOTIONS)}</div>
-        </section>
-        <section class="vf-panel">
-            <h2>Memory settings</h2>
-            <div class="vf-option"><div><b>Everything else</b><span class="vf-note">Models, search, injection and the rest are in the Extensions panel, below the VectFox card.</span></div><button type="button" class="vf-btn" id="VectFox_console_old_settings">Go to them</button></div>
-        </section>
+        ${settingsMarkup()}
     </div>`;
 
 function refresh() {
@@ -73,15 +62,11 @@ function selectTab(id) {
         tab.tabIndex = selected ? 0 : -1;
         document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
     }
+    if (id === 'settings') {
+        showSettings();
+        void refreshStorageStatus();
+    }
     refresh();
-}
-
-/** Shows VectFox's old settings in the Extensions panel. */
-function showOldSettings() {
-    closeConsole();
-    const settings = document.getElementById('VectFox_settings');
-    if (!isVisible(settings.querySelector('.inline-drawer-content'))) settings.querySelector('.inline-drawer-toggle').click();
-    settings.scrollIntoView({ block: 'start' });
 }
 
 function onKeydown(event) {
@@ -97,11 +82,12 @@ function onKeydown(event) {
     // The host's shortcuts (swipe, edit, stop generating) must not run behind the window.
     event.stopPropagation();
 
+    if (event.key === 'Escape' && event.target.type === 'search' && event.target.value) return; // The browser clears it.
     if (event.key === 'Escape') {
         event.preventDefault();
         closeConsole();
     } else if (event.key === 'Tab') {
-        const stops = [...root.querySelectorAll(FOCUSABLE)].filter(el => el.tabIndex >= 0 && isVisible(el));
+        const stops = [...root.querySelectorAll(FOCUSABLE)].filter(el => el.tabIndex >= 0 && !el.disabled && isVisible(el));
         const edge = event.shiftKey ? stops[0] : stops.at(-1);
         // A radio group is one stop: any of its inputs can be the one that has the focus.
         const atEdge = document.activeElement === edge || document.activeElement === root
@@ -118,7 +104,11 @@ function onKeydown(event) {
     }
 }
 
-function build() {
+/**
+ * Builds the window, hidden, so its controls are there for ui/ui-manager.js.
+ * @param {object} defaults VectFox's default settings
+ */
+export function mountConsole(defaults) {
     root = document.createElement('div');
     root.id = 'VectFox_console';
     root.className = 'vf-ui vf-console';
@@ -138,14 +128,11 @@ function build() {
         const tab = event.target.closest('[role="tab"]');
         if (tab) selectTab(tab.dataset.tab);
     });
-    root.addEventListener('change', event => {
-        if (!['ui_theme', 'ui_motion'].includes(event.target.name)) return;
-        setSetting(event.target.name, event.target.value, { immediate: true });
-        applyAppearance();
-    });
-    const press = { close: closeConsole, add: () => openContentVectorizer(), browse: () => openDatabaseBrowser(), old_settings: showOldSettings };
+    const press = { close: closeConsole, add: () => openContentVectorizer(), browse: () => openDatabaseBrowser() };
     for (const [id, action] of Object.entries(press)) root.querySelector(`#VectFox_console_${id}`).addEventListener('click', action);
 
+    initSettings(root.querySelector('#VectFox_panel_settings'), defaults);
+    setSettingOpener(openSetting);
     document.addEventListener('vectfox:collections-updated', refresh);
     document.addEventListener('vectfox:chat-status', refresh);
 }
@@ -153,19 +140,21 @@ function build() {
 export const isConsoleOpen = () => Boolean(root) && !root.hidden;
 
 export function openConsole() {
-    if (!root) build();
     clearTimeout(closeTimer);
     root.classList.remove('vf-closing');
     if (!isConsoleOpen()) returnFocusTo = document.activeElement;
 
     applyAppearance();
-    const { theme, motion } = getAppearance();
-    root.querySelector(`[name="ui_theme"][value="${theme}"]`).checked = true;
-    root.querySelector(`[name="ui_motion"][value="${motion}"]`).checked = true;
-
     root.hidden = false;
     selectTab('archive');
     root.focus();
+}
+
+/** Opens the window at one setting. @param {string} id Its element ID */
+export function openSetting(id) {
+    openConsole();
+    selectTab('settings');
+    revealSetting(id);
 }
 
 export function closeConsole() {

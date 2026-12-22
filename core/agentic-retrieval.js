@@ -179,7 +179,7 @@ export async function retrieveEventsWithAgent(params) {
             err?.name === 'AbortError' ||
             /aborted|timeout|timed out/i.test(err?.message || '');
         if (isTimeout) {
-            log.warn(`[VectFox-Agentic] Planner LLM call TIMED OUT after ${tLlmMs}ms (configured limit: ${timeoutMs}ms). Falling back to pre-search only. Bump "Planner LLM Timeout" in the AgentMode tab if your model needs longer.`);
+            log.warn(`[VectFox-Agentic] Planner LLM call TIMED OUT after ${tLlmMs}ms (configured limit: ${timeoutMs}ms). Falling back to pre-search only. Raise the time limit in VectFox → Settings → Search → Agent Mode if your model needs longer.`);
         } else {
             log.warn(`[VectFox-Agentic] Planner LLM call failed after ${tLlmMs}ms, using pre-search only: ${err?.message || err}`);
         }

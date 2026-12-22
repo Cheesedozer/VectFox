@@ -17,12 +17,12 @@
  */
 
 export const LANGUAGE_MODES = [
-    { value: 'intl',           label: 'Intl.Segmenter (English / Latin)', tokenizer: 'intl',           stopLocales: ['en'] },
-    { value: 'jieba',          label: 'Simplified Chinese (Jieba WASM)',  tokenizer: 'jieba',          stopLocales: ['en', 'zh-Hans'] },
-    { value: 'jieba_tw',       label: 'Traditional Chinese (Jieba WASM)', tokenizer: 'jieba_tw',       stopLocales: ['en', 'zh-Hant'] },
-    { value: 'tiny_segmenter', label: 'Japanese (TinySegmenter)',         tokenizer: 'tiny_segmenter', stopLocales: ['en', 'ja'] },
-    { value: 'korean',         label: 'Korean (Intl.Segmenter)',          tokenizer: 'intl',           stopLocales: ['en', 'ko'] },
-    { value: 'others',         label: 'Others (Intl.Segmenter)',          tokenizer: 'intl',           stopLocales: ['en'] },
+    { value: 'intl',           label: 'English and similar',   tokenizer: 'intl',           stopLocales: ['en'] },
+    { value: 'jieba',          label: 'Simplified Chinese',    tokenizer: 'jieba',          stopLocales: ['en', 'zh-Hans'] },
+    { value: 'jieba_tw',       label: 'Traditional Chinese',   tokenizer: 'jieba_tw',       stopLocales: ['en', 'zh-Hant'] },
+    { value: 'tiny_segmenter', label: 'Japanese',              tokenizer: 'tiny_segmenter', stopLocales: ['en', 'ja'] },
+    { value: 'korean',         label: 'Korean',                tokenizer: 'intl',           stopLocales: ['en', 'ko'] },
+    { value: 'others',         label: 'Another language',      tokenizer: 'intl',           stopLocales: ['en'] },
 ];
 
 /** Frozen enum of all valid mode values — identical shape to the old local definition. */

@@ -94,39 +94,12 @@ async function showLorebookRenameModal(mismatches) {
  * Must be called AFTER stopGeneration() so the browser opens into a clean state.
  */
 async function openDatabaseBrowserForRename() {
-    // Wait for the modal's CSS close animation to finish before opening the drawer.
-    // Same timing fix as openCjkTokenizerSetting() in tokenizer-lock.js.
+    // Wait for the popup's closing animation, or it covers the browser.
     await waitForPopupsClosed();
 
     try {
         openDatabaseBrowser();
     } catch (e) {
         log.warn('[LorebookRename] Could not open Database Browser:', e?.message);
-        // Fallback: scroll the Database Browser button into view so user can click it.
-        try {
-            if (typeof $ === 'undefined') return;
-            const $extToggle = $('#extensions-settings-button').children('.drawer-toggle').first();
-            const $extIcon = $extToggle.find('.drawer-icon').first();
-            if ($extToggle.length && $extIcon.hasClass('closedIcon')) {
-                $extToggle.trigger('click');
-            }
-            setTimeout(() => {
-                const $dbBtn = $('#VectFox_database_browser');
-                if ($dbBtn.length) {
-                    $dbBtn[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    $dbBtn.focus();
-                } else {
-                    try {
-                        toastr.info(
-                            'Open the Extensions drawer and click the VectFox Database Browser button.',
-                            'VectFox',
-                            { timeOut: 8000 },
-                        );
-                    } catch { /* toastr may not be available */ }
-                }
-            }, 150);
-        } catch (navErr) {
-            log.warn('[LorebookRename] Fallback navigation failed:', navErr?.message);
-        }
     }
 }

@@ -26,8 +26,8 @@ const chunks = [
 ];
 
 const WINDOWS = [
-    ['Vectorize Content', press('VectFox_vectorize_content'), '#vectfox_content_vectorizer_modal', '#vectfox_cv_close'],
-    ['Database Browser', press('VectFox_database_browser'), '#vectfox_database_browser_modal', '#vectfox_browser_close'],
+    ['Vectorize Content', press('VectFox_console_add'), '#vectfox_content_vectorizer_modal', '#vectfox_cv_close'],
+    ['Database Browser', press('VectFox_console_browse'), '#vectfox_database_browser_modal', '#vectfox_browser_close'],
     ['Diagnostics', press('VectFox_run_diagnostics'), '#VectFox_diagnostics_modal', '#VectFox_diagnostics_close'],
     ['Query Tester', press('VectFox_view_results'), '#VectFox_query_tester_modal', '#VectFox_qtester_close'],
     ['Text Cleaning', press('VectFox_text_cleaning'), '#VectFox_text_cleaning_modal', '#VectFox_tcm_close'],

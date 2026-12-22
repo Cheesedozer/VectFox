@@ -19,20 +19,20 @@ function refresh(card) {
 }
 
 /**
- * Puts the card above VectFox's settings in the Extensions panel. It goes inside their container:
- * SillyBunny gives every container a page of its own, and leaves out one without a drawer.
+ * Puts the card in the Extensions panel. It is an inline drawer that never closes, because SillyBunny
+ * takes the names in its list of extensions from their drawers.
  */
 export function mountCard() {
     const card = document.createElement('div');
     card.id = 'VectFox_card';
-    card.className = 'vf-ui vf-card';
+    card.className = 'inline-drawer vf-ui vf-card';
     card.dataset.vfPlace = 'card';
     card.innerHTML = `
-        <h2>VectFox</h2>
+        <div class="inline-drawer-header"><b role="heading" aria-level="2">VectFox</b></div>
         <p role="status"></p>
         <div class="vf-row"><span id="VectFox_card_autosync_label">Auto-Sync this chat</span><button type="button" class="vf-switch" role="switch" aria-checked="false" aria-labelledby="VectFox_card_autosync_label"><i></i></button></div>
         <button type="button" class="vf-btn" id="VectFox_open_console">Open VectFox</button>`;
-    document.getElementById('VectFox_settings').prepend(card);
+    document.getElementById('extensions_settings2').append(card);
 
     card.querySelector('[role="switch"]').addEventListener('click', () => {
         const real = document.getElementById('VectFox_autosync_enabled');

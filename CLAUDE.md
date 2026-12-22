@@ -93,11 +93,20 @@ Three rules still apply:
 - **The VectFox window is `ui/console/` with `styles/console/`**
   (`plans/holographic-ui.md`). Colours and fonts are variables on `.vf-ui`,
   chosen by `data-vf-place`; nothing there styles anything outside it. The look
-  is inspired by a game: draw our own art, never use its logos or images. Settings are still in the
-  Extensions panel until stage 3.
-- **The card sits inside `#VectFox_settings`** (`ui/console/card.js`), not beside
-  it: SillyBunny lists one page per child of `#extensions_settings2`, and skips a
-  child without an inline drawer.
+  is inspired by a game: draw our own art, never use its logos or images.
+- **The settings are a list of rows, `ui/console/settings/groups.js`**, which
+  `panel.js` builds and filters. `ui/ui-manager.js` saves the values, with
+  handlers that it binds once at startup, by element ID: hide a row (its
+  `when`), never rebuild it. A control changed by something else than the user
+  must be in `_syncAdvancedControlsFromSettings`.
+- **"Changed" compares with the last picked preset** (`ui_preset`), else with
+  `defaultSettings` (`ui/console/settings/baseline.js`).
+- **To send the user to a setting, call `openSetting(id)`**: in `core/` from
+  `core/open-setting.js`, where the window registers itself.
+- **The card (`ui/console/card.js`) is an inline drawer without a toggle:**
+  SillyBunny lists one page per child of `#extensions_settings2`, named by its
+  drawer header, and skips a child without one. It also boxes the card's
+  rows (`.ds-pref-group`), which our CSS undoes.
 - **Full-screen windows need `100vw`/`100dvh`, not `inset: 0`:** SillyTavern's
   `<html>` has a transform, so it frames fixed elements, and on phones it has no
   height.

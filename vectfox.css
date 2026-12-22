@@ -10,7 +10,6 @@
 @import url('./styles/base.css');
 
 /* Component styles */
-@import url('./styles/cards.css');
 @import url('./styles/forms.css');
 @import url('./styles/buttons.css');
 @import url('./styles/badges.css');
@@ -35,9 +34,6 @@
 @import url('./styles/console/tokens.css');
 @import url('./styles/console/components.css');
 @import url('./styles/console/window.css');
-
-/* Tab navigation styles */
-@import url('./styles/tabs.css');
 
 /* Mobile responsive styles - must be last to override */
 @import url('./styles/mobile.css');

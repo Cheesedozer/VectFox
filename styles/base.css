@@ -45,16 +45,6 @@ h4 .vectfox-icon {
     margin-right: 8px;
 }
 
-/* Icons in tabs */
-.vectfox-tab-btn .vectfox-icon {
-    margin-right: 6px;
-    opacity: 0.85;
-}
-
-.vectfox-tab-btn.active .vectfox-icon {
-    opacity: 1;
-}
-
 /* Icons in filter labels */
 .vectfox-type-filters label .vectfox-icon {
     margin-right: 4px;
@@ -64,8 +54,4 @@ h4 .vectfox-icon {
 /* ============================================================================
  * MAIN CONTAINER
  * ============================================================================ */
-
-#VectFox_settings {
-    line-height: 1.6;
-}
 
