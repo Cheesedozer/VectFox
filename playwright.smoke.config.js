@@ -8,6 +8,7 @@ export default defineConfig({
     testDir: './smoke',
     testMatch: '**/*.smoke.js',
     timeout: 90_000,
+    workers: 1, // The tests share one server and its settings file.
     reporter: 'list',
     use: {
         baseURL: `http://127.0.0.1:${port}`,

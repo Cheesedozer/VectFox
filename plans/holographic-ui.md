@@ -1,6 +1,6 @@
 # Plan: Holographic UI
 
-**Status:** proposed. **Mockup:** https://claude.ai/artifact/KU6trLA5Pb2j8CmL7gGrs9 (private to the owner; its `core.js`, `data.js` and `index.html` are the source to port).
+**Status:** stage 1 done. **Mockup:** https://claude.ai/artifact/KU6trLA5Pb2j8CmL7gGrs9 (private to the owner; its `core.js`, `data.js` and `index.html` are the source to port).
 
 VectFox moves out of the Extensions drawer into its own full window: a 3D archive of your
 collections, and settings grouped by purpose. Retrieval, storage and saved settings don't change.
@@ -42,6 +42,9 @@ Nothing visible changes. The unit tests barely cover the interface, so this come
   was saved. Leave out key fields and actions; test those by hand.
 - Smoke test: open and close every window, with no errors.
 - Save the field list as a fixture. Later stages must account for every ID on it.
+
+**Result:** `smoke/settings.smoke.js`, `smoke/windows.smoke.js` and `smoke/settings-fields.json`.
+Backend Health turned out to sit inside the drawer, so stage 2 must move it to `body`.
 
 **Done when** both pass on the current UI in both hosts.
 
@@ -94,6 +97,7 @@ are the duplicates removed here.
   import, delete, the size check, clearing source copies and the missing-plugin warning. The mockup
   leaves these out.
 - The entry editor and Settings & Locks still open as today's windows.
+- Closing during the first load must keep it closed. Today it opens again.
 
 **Done when** every action in today's browser works in the tab, with none only in the 3D view.
 
