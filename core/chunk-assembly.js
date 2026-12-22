@@ -6,7 +6,7 @@
  * injected: joining the stored parts of one Auto-Reformat entry back into the
  * whole entry, dropping chunks whose text is already in the list, and capping
  * the total. No ST dependencies, so they are unit-tested directly;
- * core/chat-vectorization.js does the backend lookups around them.
+ * core/chunk-selection.js does the backend lookups around them.
  * ============================================================================
  */
 

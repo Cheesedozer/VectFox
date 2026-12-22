@@ -45,6 +45,24 @@ Three rules still apply:
   the order of steps, `retrieveEvents`) and `eventbase-ranking.js` (filter,
   score, de-duplicate; no I/O). `tests/eventbase-retrieval.test.js` tests them
   together.
+- **Retrieval before a generation starts in `rearrangeChat`**
+  (`chat-vectorization.js`). Its ChunkBase part is `chunk-retrieval.js` (which
+  collections, what they return), `chunk-selection.js` (`selectChunks`: which
+  chunks survive) and `chunk-injection.js` (write into the prompt).
+  `tests/chunk-injection.test.js` tests them together.
+- **A chunk score of 0 or none counts as 1.0** (`queryAndMergeCollections`) on
+  purpose: Standard without the plugin reports no scores.
+- **Open chat injection defects**, pinned by the "known defects" block in
+  `tests/chunk-injection.test.js`:
+  - `limitInjectedChunks` spends the size budget in list order, and force-linked
+    chunks are appended last, so they are dropped first. Soft-linked and expanded
+    chunks aren't re-sorted by score either.
+  - Two retrieved summaries of one chunk: the last (lowest) score wins
+    (`expandSummaryChunks`).
+  - `activeLorebookEntries` is always empty, so a "Lorebook Active" rule never
+    matches.
+  - Only EventBase checks the turn token. A slow ChunkBase search can write its
+    result after a newer turn has cleared the prompt.
 - **Content vectorizing (everything but chat) is three files:**
   `content-vectorization.js` (the run, `vectorizeContent`), `content-sources.js`
   (load and clean) and `content-chunks.js` (split, keywords, metadata, hash).
@@ -225,7 +243,6 @@ the exports `collection-ids.js` imports.
 
 | Lines | Function |
 |---|---|
-| 311 | `chat-vectorization.js` `rearrangeChat` |
 | 259 | `api-keys.js` `migrateLegacyApiKeys` (transient; deletion candidate) |
 | 252 | `collection-export.js` `importCollection` |
 | 239 | `wiki-search-index.js` `createWikiIndex` |

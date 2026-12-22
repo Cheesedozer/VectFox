@@ -3,7 +3,7 @@
  * VectFox CHUNK CONDITIONS
  * ============================================================================
  * Applies the activation rules authored in the Entry Editor to retrieved
- * chunks. Shared by the ChunkBase pipeline (chat-vectorization.js) and the
+ * chunks. Shared by the ChunkBase pipeline (chunk-selection.js) and the
  * Lorebook WI pipeline (world-info-integration.js) so both honor the same rules.
  * ============================================================================
  */

@@ -165,14 +165,14 @@ describe('Live code remains intact (regression guard)', () => {
         });
 
         it('Stage 8 conditions stage is still wired into the pipeline', () => {
-            const src = readRel('core/chat-vectorization.js');
-            // applyConditionsStage is the wrapper called from rearrangeChat
+            const src = readRel('core/chunk-selection.js');
+            // applyConditionsStage is the wrapper called from selectChunks
             expect(src).toMatch(/applyConditionsStage\s*\(/);
             expect(src).toMatch(/applyChunkConditions/);
         });
 
         it('Stage 8.5 chunk groups and links stage is still wired', () => {
-            expect(readRel('core/chat-vectorization.js'))
+            expect(readRel('core/chunk-selection.js'))
                 .toMatch(/applyGroupsAndLinksStage\s*\(/);
         });
 

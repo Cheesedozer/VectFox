@@ -103,7 +103,8 @@ vi.mock('../ui/search-debug.js', () => ({
     recordChunkFate: vi.fn(),
 }));
 
-import { applyThresholdFilter, rearrangeChat } from '../core/chat-vectorization.js';
+import { rearrangeChat } from '../core/chat-vectorization.js';
+import { applyThresholdFilter } from '../core/chunk-selection.js';
 import { setCollectionMeta } from '../core/collection-metadata.js';
 
 describe('applyThresholdFilter', () => {
