@@ -27,6 +27,7 @@
 - **An entry found through several summaries keeps its best score.** It used to get the lowest and could be dropped.
 - **New "Last Search" button**, next to Debug Query. It shows what the last searches of lorebooks and documents found, and why each result was or wasn't injected. Chat memories (EventBase) are not included.
 - **Stopping and sending again no longer mixes in the old search's results.**
+- **Similharity 3.4.1 is ready for future Qdrant versions.** It no longer uses a search call that Qdrant is retiring. Updating is optional for now.
 
 ## 4.5.0
 
