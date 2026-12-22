@@ -9,13 +9,6 @@ vi.mock('../../../../../script.js', () => ({ getRequestHeaders: () => ({}) }));
 vi.mock('../core/core-vector-api.js', () => ({
     queryCollection: vi.fn(),
     embedQueryOnce: vi.fn(),
-    deleteVectorItems: vi.fn(),
-}));
-vi.mock('../core/collection-loader.js', () => ({
-    getCollectionListing: vi.fn(() => []),
-}));
-vi.mock('../ui/popup-dialogs.js', () => ({
-    confirmDialog: vi.fn(async () => true),
 }));
 
 import {
@@ -25,7 +18,12 @@ import {
     buildHighlightedSnippet,
     extractResultTags,
     formatMatchScore,
+    collectionsInScope,
+    resolveSearchFloor,
+    searchEntries,
+    wordsToHighlight,
 } from '../ui/db-search.js';
+import { embedQueryOnce, queryCollection } from '../core/core-vector-api.js';
 
 describe('scoreExactMatch & filterAndRankExactItems', () => {
     it('ranks exact title match above casual body mentions even when stored later (DB-05)', () => {
@@ -80,7 +78,7 @@ describe('buildHighlightedSnippet', () => {
         const longText = 'A'.repeat(320) + ' Cooper arrived at the northern gate. ' + 'B'.repeat(200);
         const { snippetHtml, needsExpand } = buildHighlightedSnippet(longText, ['cooper'], 260);
         expect(needsExpand).toBe(true);
-        expect(snippetHtml).toContain('<mark class="vectfox-db-mark">Cooper</mark>');
+        expect(snippetHtml).toContain('<mark>Cooper</mark>');
         expect(snippetHtml.startsWith('…')).toBe(true);
     });
 
@@ -90,7 +88,7 @@ describe('buildHighlightedSnippet', () => {
         expect(snippetHtml).not.toContain('<img');
         expect(snippetHtml).not.toContain('<script>');
         expect(snippetHtml).toContain('&lt;img');
-        expect(snippetHtml).toContain('<mark class="vectfox-db-mark">Cooper</mark>');
+        expect(snippetHtml).toContain('<mark>Cooper</mark>');
     });
 });
 
@@ -120,6 +118,56 @@ describe('formatMatchScore', () => {
         const exactTitle = formatMatchScore({ exactMatch: true, matchField: 'title' }, 0, 'exact');
         expect(exactTitle.label).toBe('Title match');
     });
+
+    it('shows a percentage only for a real similarity', () => {
+        const match = metadata => formatMatchScore(metadata, 6, 'semantic');
+        // score is a rank or a mix with keywords as soon as there is a vectorScore.
+        expect(match({ score: 0.03, vectorScore: 0.8, textScore: 0.5 })).toMatchObject({ label: 'Strong (80%)', strength: 80 });
+        // Standard without the plugin reports 0.
+        expect(match({ score: 0, vectorScore: 0 })).toMatchObject({ label: 'Match #7', strength: null });
+    });
+});
+
+describe('searchEntries', () => {
+    const one = { id: 'one', registryKey: 'vectra:one', enabled: true, type: 'lorebook' };
+    const two = { id: 'two', registryKey: 'vectra:two', enabled: false, type: 'wiki' };
+    const base = { query: 'key', collections: [one, two], topK: 5, floor: 0.5, settings: {} };
+
+    it('returns what queryCollection finds by meaning, and leaves out what is too far off', async () => {
+        embedQueryOnce.mockResolvedValue([1, 2]);
+        queryCollection.mockImplementation(async key => {
+            if (key === 'vectra:two') throw new Error('offline');
+            return {
+                hashes: [1, 2, 3, 4],
+                metadata: [{ text: 'near', vectorScore: 0.9 }, { text: 'far', vectorScore: 0.2 }, { text: 'no score', score: 0, vectorScore: 0 }, { text: 'rank', vectorScore: 0.03 }],
+            };
+        });
+        const { results, failed } = await searchEntries({ ...base, mode: 'semantic' });
+        expect(results['vectra:one']).toMatchObject({ hashes: [1, 3, 4], mode: 'semantic', collection: one });
+        expect(failed).toEqual([two]);
+        expect(queryCollection).toHaveBeenCalledWith('vectra:one', 'key', 5, {}, { queryVector: [1, 2], minSimilarity: 0.5 });
+    });
+
+    it('reads every entry for exact words', async () => {
+        const listEntries = async ({ id }) => (id === 'one' ? [{ hash: 7, text: 'A key.', metadata: { name: 'Gate' } }, { hash: 8, text: 'No.' }] : []);
+        const { results, failed } = await searchEntries({ ...base, mode: 'exact', listEntries });
+        expect(Object.keys(results)).toEqual(['vectra:one']);
+        expect(results['vectra:one']).toMatchObject({ hashes: [7], metadata: [{ name: 'Gate', text: 'A key.', exactMatch: true }] });
+        expect(failed).toEqual([]);
+    });
+
+    it('looks where the user chose', () => {
+        const inScope = (scope, isActive = () => false) => collectionsInScope([one, two], scope, isActive).map(({ id }) => id);
+        expect(inScope('enabled')).toEqual(['one']);
+        expect(inScope('all')).toEqual(['one', 'two']);
+        expect(inScope('wikis_docs')).toEqual(['two']);
+        expect(inScope('active_chat', ({ id }) => id === 'two')).toEqual(['two']);
+        expect(inScope('collection:vectra:two')).toEqual(['two']);
+    });
+
+    it('keeps strictness between 0 and 1, and none for an unknown model', () => {
+        expect(['', 'auto', '0.7', '5', 'x'].map(value => resolveSearchFloor(value, {}))).toEqual([0, 0, 0.7, 1, 0]);
+    });
 });
 
 describe('runWithConcurrency', () => {
@@ -136,5 +184,16 @@ describe('runWithConcurrency', () => {
         });
         expect(maxInFlight).toBeLessThanOrEqual(3);
         expect(out).toEqual(inputs.map((n) => n * 2));
+    });
+});
+
+describe('wordsToHighlight', () => {
+    it('leaves out punctuation and stop words when searching by meaning', () => {
+        expect(wordsToHighlight('Who has the "Keys"?', 'semantic')).toEqual(['keys']);
+        expect(wordsToHighlight('港の鍵？', 'semantic')).toEqual(['港の鍵']);
+        expect(wordsToHighlight('the?', 'semantic')).toEqual([]);
+    });
+    it('keeps every word as typed when searching for exact words', () => {
+        expect(wordsToHighlight('The keys?', 'exact')).toEqual(['the', 'keys?']);
     });
 });

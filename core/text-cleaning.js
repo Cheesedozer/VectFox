@@ -327,8 +327,7 @@ export function saveCleaningSettings(settings) {
         extension_settings.vectfox = {};
     }
     extension_settings.vectfox.cleaning = settings;
-    // Every settings mutator (addCustomPattern, updateCustomPattern,
-    // removeCustomPattern, importPatterns, and both UI
+    // Every settings mutator (addCustomPattern, importPatterns, and both UI
     // call sites) ends here — but several of them fetch the settings object,
     // mutate an array ON it in place (e.g. addCustomPattern's
     // `settings.customPatterns.push(...)`), then call this with that SAME
@@ -554,52 +553,9 @@ export function addCustomPattern(pattern) {
     return id;
 }
 
-/**
- * Updates a custom pattern
- * @param {string} id - Pattern ID
- * @param {object} updates - Fields to update
- */
-export function updateCustomPattern(id, updates) {
-    const settings = getCleaningSettings();
-    if (!settings.customPatterns || !Array.isArray(settings.customPatterns)) {
-        return false;
-    }
-
-    const index = settings.customPatterns.findIndex(p => p.id === id);
-
-    if (index !== -1 && index !== undefined) {
-        settings.customPatterns[index] = {
-            ...settings.customPatterns[index],
-            ...updates,
-        };
-        saveCleaningSettings(settings);
-        return true;
-    }
-    return false;
-}
-
-/**
- * Removes a custom pattern
- * @param {string} id - Pattern ID to remove
- */
-export function removeCustomPattern(id) {
-    const settings = getCleaningSettings();
-    settings.customPatterns = (settings.customPatterns || []).filter(p => p.id !== id);
-    saveCleaningSettings(settings);
-}
-
 // ============================================================================
 // IMPORT/EXPORT
 // ============================================================================
-
-/**
- * Exports custom patterns as JSON
- * @returns {string} JSON string of custom patterns
- */
-export function exportPatterns() {
-    const settings = getCleaningSettings();
-    return JSON.stringify(settings.customPatterns || [], null, 2);
-}
 
 /** Length cap on imported regex patterns. Legitimate patterns are well
  * under 200 chars; 300 leaves headroom without restricting normal use. */

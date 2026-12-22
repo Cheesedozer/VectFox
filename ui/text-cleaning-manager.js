@@ -1,538 +1,199 @@
-/**
- * ============================================================================
- * VectFox TEXT CLEANING MANAGER
- * ============================================================================
- * Standalone UI for managing text cleaning regex patterns.
- * Accessible from the Actions panel.
- *
- * @author Kritblade
- * ============================================================================
- */
-
-import { saveSettingsDebounced } from '../../../../../script.js';
-import { promptDialog } from './popup-dialogs.js';
+/** "Text cleaning": the rules that remove formatting and other clutter before text is saved. Nothing changes until Save. */
 import {
-    BUILTIN_PATTERNS,
-    CLEANING_PRESETS,
-    getCleaningSettings,
-    saveCleaningSettings,
-    addCustomPattern,
-    updateCustomPattern,
-    removeCustomPattern,
-    exportPatterns,
-    importPatterns,
-    testPattern,
+    BUILTIN_PATTERNS, CLEANING_PRESETS, getCleaningSettings, importPatterns, saveCleaningSettings, testPattern,
 } from '../core/text-cleaning.js';
-import StringUtils from '../utils/string-utils.js';
+import { flushSettings } from '../core/settings-store.js';
+import { button, esc, options, row } from './console/form.js';
+import { closeWindow, openWindow } from './console/shell.js';
+import { confirmDialog, promptDialog } from './popup-dialogs.js';
 
-/**
- * Opens the Text Cleaning Manager modal
- */
-export function openTextCleaningManager() {
-    // Remove existing modal if present
-    $('#VectFox_text_cleaning_modal').remove();
+const ID = 'VectFox_text_cleaning_modal';
+const PRESETS = { ...CLEANING_PRESETS, custom: { name: 'My own choice', description: 'The rules you tick below, and your own rules.' } };
 
-    const settings = getCleaningSettings();
-
-    const html = `
-        <div id="VectFox_text_cleaning_modal" class="vectfox-modal">
-            <div class="vectfox-modal-overlay"></div>
-            <div class="vectfox-modal-content vectfox-text-cleaning-content">
-                <div class="vectfox-modal-header">
-                    <h3>
-                        <i class="fa-solid fa-broom"></i>
-                        Text Cleaning Manager
-                    </h3>
-                    <button class="vectfox-modal-close" id="VectFox_tcm_close">
-                        <i class="fa-solid fa-times"></i>
-                    </button>
-                </div>
-
-                <div class="vectfox-tcm-body">
-                    <p class="vectfox-tcm-intro">
-                        Configure regex patterns to clean text before vectorization.
-                        Patterns are applied in order to remove HTML tags, metadata, and unwanted content.
-                    </p>
-
-                    <!-- Current Preset Display -->
-                    <div class="vectfox-tcm-section">
-                        <div class="vectfox-tcm-section-header">
-                            <h4>Active Preset</h4>
-                        </div>
-                        <div class="vectfox-tcm-preset-info">
-                            <select id="VectFox_tcm_preset" class="vectfox-select">
-                                ${Object.entries(CLEANING_PRESETS).map(([id, preset]) => `
-                                    <option value="${id}" ${settings.selectedPreset === id ? 'selected' : ''}>
-                                        ${preset.name}
-                                    </option>
-                                `).join('')}
-                                <option value="custom" ${settings.selectedPreset === 'custom' ? 'selected' : ''}>
-                                    Custom
-                                </option>
-                            </select>
-                            <span class="vectfox-tcm-preset-desc" id="VectFox_tcm_preset_desc">
-                                ${getPresetDescription(settings.selectedPreset)}
-                            </span>
-                        </div>
-                    </div>
-
-                    <!-- Built-in Patterns -->
-                    <div class="vectfox-tcm-section">
-                        <div class="vectfox-tcm-section-header">
-                            <h4>Built-in Patterns</h4>
-                        </div>
-                        <div class="vectfox-tcm-patterns-grid" id="VectFox_tcm_builtin_patterns">
-                            ${renderBuiltinPatterns(settings)}
-                        </div>
-                    </div>
-
-                    <!-- Custom Patterns -->
-                    <div class="vectfox-tcm-section">
-                        <div class="vectfox-tcm-section-header">
-                            <h4>Custom Patterns</h4>
-                            <div class="vectfox-tcm-actions">
-                                <button class="vectfox-btn-sm vectfox-btn-secondary" id="VectFox_tcm_add_pattern">
-                                    <i class="fa-solid fa-plus"></i> Add
-                                </button>
-                                <button class="vectfox-btn-sm vectfox-btn-secondary" id="VectFox_tcm_save_template">
-                                    <i class="fa-solid fa-bookmark"></i> Save Template
-                                </button>
-                                <button class="vectfox-btn-sm vectfox-btn-secondary" id="VectFox_tcm_import">
-                                    <i class="fa-solid fa-upload"></i> Import
-                                </button>
-                                <button class="vectfox-btn-sm vectfox-btn-secondary" id="VectFox_tcm_export">
-                                    <i class="fa-solid fa-download"></i> Export
-                                </button>
-                                <input type="file" id="VectFox_tcm_import_file" accept=".json" hidden>
-                            </div>
-                        </div>
-                        <div class="vectfox-tcm-custom-list" id="VectFox_tcm_custom_patterns">
-                            ${renderCustomPatterns(settings.customPatterns || [])}
-                        </div>
-                    </div>
-
-                    <!-- Pattern Tester -->
-                    <div class="vectfox-tcm-section">
-                        <div class="vectfox-tcm-section-header">
-                            <h4>Pattern Tester</h4>
-                        </div>
-                        <div class="vectfox-tcm-tester">
-                            <div class="vectfox-tcm-tester-row">
-                                <input type="text" id="VectFox_tcm_test_pattern" placeholder="Find regex (e.g. /pattern/gi)" class="vectfox-input">
-                                <input type="text" id="VectFox_tcm_test_replacement" placeholder="Replace with" class="vectfox-input">
-                                <button class="vectfox-btn-primary" id="VectFox_tcm_test_run">
-                                    <i class="fa-solid fa-play"></i> Test
-                                </button>
-                            </div>
-                            <textarea id="VectFox_tcm_test_input" rows="3" placeholder="Sample text to test against..." class="vectfox-textarea"></textarea>
-                            <div class="vectfox-tcm-test-result" id="VectFox_tcm_test_result"></div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="vectfox-modal-footer">
-                    <button class="vectfox-btn-secondary" id="VectFox_tcm_cancel">Close</button>
-                    <button class="vectfox-btn-primary" id="VectFox_tcm_save">
-                        <i class="fa-solid fa-save"></i> Save Changes
-                    </button>
-                </div>
-            </div>
-        </div>
-    `;
-
-    $('body').append(html);
-    $('#VectFox_text_cleaning_modal').fadeIn(200);
-
-    bindEvents();
+/** Reads /pattern/flags, or a pattern alone. @returns {{ pattern: string, flags: string }} */
+function parseRegex(text) {
+    const [, pattern = text, flags] = /^\/(.+)\/([a-z]*)$/s.exec(text) ?? [];
+    return { pattern, flags: flags === undefined ? 'gi' : flags || 'g' };
 }
 
-/**
- * Gets preset description
- */
-function getPresetDescription(presetId) {
-    const descriptions = {
-        none: 'No cleaning applied - text vectorized as-is',
-        html_formatting: 'Removes font, color, bold/italic tags but keeps text content',
-        metadata_blocks: 'Removes hidden divs and details/summary sections',
-        ai_reasoning: 'Removes <thinking> and <tucao> AI reasoning tags',
-        comprehensive: 'All formatting, metadata, and reasoning tags removed',
-        nuclear: 'Strips ALL HTML tags - plain text only',
-        custom: 'Uses your selected built-in and custom patterns',
-    };
-    return descriptions[presetId] || '';
-}
-
-/**
- * Renders the built-in patterns grid.
- *
- * The checked set depends on the active preset:
- *   - 'custom' (or none): reflects the user's saved enabledBuiltins, editable.
- *   - a real preset: reflects that preset's patterns and is locked (disabled),
- *     because getActivePatterns() ignores enabledBuiltins unless preset is
- *     'custom'. Showing editable boxes that don't drive cleaning was the
- *     "checkboxes never change" bug.
- *
- * @param {object} settings - cleaning settings (uses selectedPreset + enabledBuiltins)
- * @returns {string} HTML for the grid's inner labels
- */
-function renderBuiltinPatterns(settings) {
-    const preset = settings.selectedPreset;
-    const isCustom = !preset || preset === 'custom';
-    const activeIds = isCustom
-        ? (settings.enabledBuiltins || [])
-        : (CLEANING_PRESETS[preset]?.patterns || []);
-
-    return Object.values(BUILTIN_PATTERNS).map(p => `
-        <label class="vectfox-tcm-pattern-item${isCustom ? '' : ' vectfox-tcm-pattern-locked'}" title="${StringUtils.escapeHtml(p.pattern)}">
-            <input type="checkbox" data-id="${p.id}"
-                   ${activeIds.includes(p.id) ? 'checked' : ''}
-                   ${isCustom ? '' : 'disabled'}>
-            <div class="vectfox-tcm-pattern-info">
-                <span class="vectfox-tcm-pattern-name">${p.name}</span>
-                <code class="vectfox-tcm-pattern-regex">${StringUtils.escapeHtml(p.pattern.substring(0, 40))}${p.pattern.length > 40 ? '...' : ''}</code>
-            </div>
-        </label>
-    `).join('');
-}
-
-/**
- * Renders custom patterns list
- */
-function renderCustomPatterns(patterns) {
-    if (!patterns || patterns.length === 0) {
-        return `<div class="vectfox-tcm-empty">No custom patterns. Click "Add" or "Import" to create patterns.</div>`;
-    }
-
-    return patterns.map(p => {
-        // Convert old format (pattern + flags) to /pattern/flags format if needed
-        let displayPattern = p.pattern || '';
-        if (displayPattern && !displayPattern.startsWith('/') && p.flags) {
-            displayPattern = `/${displayPattern}/${p.flags}`;
-        }
-
-        return `
-            <div class="vectfox-tcm-custom-item" data-id="${p.id}">
-                <input type="checkbox" class="vectfox-tcm-custom-enabled" ${p.enabled !== false ? 'checked' : ''} title="Enable/disable">
-                <input type="text" class="vectfox-tcm-custom-name" value="${StringUtils.escapeHtml(p.name)}" placeholder="Name">
-                <input type="text" class="vectfox-tcm-custom-pattern" value="${StringUtils.escapeHtml(displayPattern)}" placeholder="/pattern/gi">
-                <input type="text" class="vectfox-tcm-custom-replacement" value="${StringUtils.escapeHtml(p.replacement || '')}" placeholder="Replace with (empty = remove)">
-                <button class="vectfox-btn-icon vectfox-btn-danger" data-action="delete" title="Delete">
-                    <i class="fa-solid fa-trash"></i>
-                </button>
-            </div>
-        `;
-    }).join('');
-}
-
-/**
- * Parses a regex string in /pattern/flags format (like ST's native regex)
- * Also accepts plain patterns (assumes 'gi' flags)
- * @param {string} input - Regex string
- * @returns {{pattern: string, flags: string}|null}
- */
-function parseRegexString(input) {
-    if (!input) return null;
-
-    // Try to parse /pattern/flags format
-    const match = input.match(/^\/(.+)\/([gimsuy]*)$/);
-    if (match) {
-        return { pattern: match[1], flags: match[2] || 'g' };
-    }
-
-    // Plain pattern - use default flags
-    return { pattern: input, flags: 'gi' };
-}
-
-/**
- * Validates a regex pattern
- * @param {string} pattern
- * @param {string} flags
- * @returns {{valid: boolean, error?: string}}
- */
-function validateRegex(pattern, flags) {
+/** What is wrong with a pattern, or ''. */
+function regexError({ pattern, flags }) {
     try {
         new RegExp(pattern, flags);
-        return { valid: true };
-    } catch (e) {
-        return { valid: false, error: e.message };
+        return '';
+    } catch (error) {
+        return error.message;
     }
 }
 
-/**
- * Rebinds delete handlers for custom patterns (scoped to modal, not document)
- */
-function rebindDeleteHandlers() {
-    // Remove old handlers and bind new ones scoped to the modal
-    $('#VectFox_tcm_custom_patterns [data-action="delete"]').off('click').on('click', function() {
-        const id = $(this).closest('.vectfox-tcm-custom-item').data('id');
-        removeCustomPattern(id);
+const showRegex = ({ pattern, flags }) => (pattern && !pattern.startsWith('/') && flags ? `/${pattern}/${flags}` : pattern || '');
 
-        // Refresh the list
-        const settings = getCleaningSettings();
-        $('#VectFox_tcm_custom_patterns').html(renderCustomPatterns(settings.customPatterns));
-        rebindDeleteHandlers();
-        saveSettingsDebounced();
-    });
+function builtinsMarkup({ selectedPreset, enabledBuiltins }) {
+    // A preset decides for itself; then the boxes only show what it does.
+    const isOwn = selectedPreset === 'custom';
+    const on = isOwn ? enabledBuiltins : PRESETS[selectedPreset]?.patterns ?? [];
+    return Object.values(BUILTIN_PATTERNS).map(({ id, name, pattern }) => `
+        <label title="${esc(pattern)}"><input type="checkbox" data-builtin="${id}"${on.includes(id) ? ' checked' : ''}${isOwn ? '' : ' disabled'}><span>${esc(name)}</span></label>`).join('');
 }
 
-/**
- * Binds event handlers
- */
-function bindEvents() {
-    // Stop mousedown propagation (ST closes drawers on mousedown/touchstart)
-    $('#VectFox_text_cleaning_modal').on('mousedown touchstart', function(e) {
-        e.stopPropagation();
+const rulesMarkup = rules => rules.map((rule, i) => `
+    <li data-rule="${i}">
+        <div class="vf-rule">
+            <input type="text" class="vf-field" data-field="name" value="${esc(rule.name)}" placeholder="Name" aria-label="Name of rule ${i + 1}">
+            <input type="checkbox" role="switch" class="vf-switch" data-field="enabled"${rule.enabled !== false ? ' checked' : ''} aria-label="Use rule ${i + 1}">
+            <button type="button" class="vf-btn" data-delete="${i}">Delete</button>
+        </div>
+        <div class="vf-rule">
+            <input type="text" class="vf-field" data-field="pattern" value="${esc(showRegex(rule))}" placeholder="/what to find/gi" aria-label="What rule ${i + 1} finds">
+            <input type="text" class="vf-field" data-field="replacement" value="${esc(rule.replacement)}" placeholder="Replace with (empty: remove)" aria-label="What rule ${i + 1} puts there">
+        </div>
+        <p class="vf-warning" role="alert" hidden></p>
+    </li>`).join('');
+
+function download(filename, content) {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }));
+    Object.assign(document.createElement('a'), { href: url, download: filename }).click();
+    URL.revokeObjectURL(url);
+}
+
+export function openTextCleaningManager() {
+    const read = () => {
+        const saved = structuredClone(getCleaningSettings());
+        return { ...saved, selectedPreset: PRESETS[saved.selectedPreset] ? saved.selectedPreset : 'custom', enabledBuiltins: saved.enabledBuiltins ?? [], customPatterns: saved.customPatterns ?? [] };
+    };
+    let draft = read();
+    let before = JSON.stringify(draft);
+
+    const root = openWindow({
+        id: ID,
+        title: 'Text cleaning',
+        subtitle: 'Removes formatting and clutter before text is saved.',
+        closeId: 'VectFox_tcm_close',
+        body: `
+            ${row({ name: 'What to remove', forId: 'VectFox_tcm_preset', noteId: 'VectFox_tcm_preset_desc', control: '<select class="vf-field" id="VectFox_tcm_preset"></select>' })}
+            <div class="vf-checks" id="VectFox_tcm_builtin_patterns"></div>
+            <h3>Your own rules</h3>
+            <p class="vf-note">They use regular expressions. They run after the ones above, and only with "${PRESETS.custom.name}".</p>
+            <ul class="vf-rules" id="VectFox_tcm_custom_patterns"></ul>
+            <div class="vf-buttons">
+                ${button('VectFox_tcm_add_pattern', 'Add a rule')}
+                ${button('VectFox_tcm_import', 'Import')}
+                ${button('VectFox_tcm_export', 'Export my rules')}
+                ${button('VectFox_tcm_save_template', 'Export everything')}
+                <input type="file" id="VectFox_tcm_import_file" accept=".json" hidden>
+            </div>
+            <h3>Try a rule</h3>
+            <div class="vf-fetch">
+                <input type="text" class="vf-field" id="VectFox_tcm_test_pattern" placeholder="/what to find/gi" aria-label="What to find">
+                <input type="text" class="vf-field" id="VectFox_tcm_test_replacement" placeholder="Replace with" aria-label="Replace with">
+            </div>
+            <textarea class="vf-field" id="VectFox_tcm_test_input" rows="3" placeholder="Some text to try it on" aria-label="Text to try it on"></textarea>
+            <pre id="VectFox_tcm_test_result" role="status" hidden></pre>`,
+        footer: '<button type="button" class="vf-btn vf-btn-main" id="VectFox_tcm_save">Save</button>',
+        beforeClose: () => JSON.stringify(draft) === before
+            || confirmDialog('Close without saving your changes?', { okButton: 'Don\'t save', cancelButton: 'Keep editing' }),
+    });
+    const el = id => root.querySelector(`#VectFox_tcm_${id}`);
+
+    const drawPreset = () => {
+        el('preset').innerHTML = options(Object.entries(PRESETS).map(([id, { name }]) => [id, name]), draft.selectedPreset);
+        el('preset_desc').textContent = PRESETS[draft.selectedPreset].description;
+        el('builtin_patterns').innerHTML = builtinsMarkup(draft);
+    };
+    const drawRules = () => { el('custom_patterns').innerHTML = rulesMarkup(draft.customPatterns); };
+
+    const tryRule = () => {
+        const [pattern, replacement, text] = ['test_pattern', 'test_replacement', 'test_input'].map(id => el(id).value);
+        const result = el('test_result');
+        result.hidden = !pattern || !text;
+        if (result.hidden) return;
+        const parsed = parseRegex(pattern);
+        const outcome = testPattern(parsed.pattern, parsed.flags, replacement, text);
+        result.textContent = outcome.success ? outcome.result : `This pattern doesn't work: ${outcome.error}`;
+        result.classList.toggle('vf-warning', !outcome.success);
+    };
+
+    root.addEventListener('input', ({ target }) => {
+        const { field, builtin } = target.dataset;
+        if (field) {
+            const rule = draft.customPatterns[target.closest('[data-rule]').dataset.rule];
+            if (field === 'enabled') rule.enabled = target.checked;
+            else if (field === 'pattern') Object.assign(rule, target.value ? parseRegex(target.value) : { pattern: '' });
+            else rule[field] = target.value;
+        } else if (builtin) {
+            draft.enabledBuiltins = [...root.querySelectorAll('[data-builtin]:checked')].map(box => box.dataset.builtin);
+        } else if (target.id === 'VectFox_tcm_preset') {
+            draft.selectedPreset = target.value;
+            drawPreset();
+        } else if (target.id.startsWith('VectFox_tcm_test_')) tryRule();
     });
 
-    // Close handlers
-    $('#VectFox_tcm_close, #VectFox_tcm_cancel').on('click', closeModal);
-    $('#VectFox_text_cleaning_modal .vectfox-modal-overlay').on('click', closeModal);
-
-    // Preset change
-    $('#VectFox_tcm_preset').on('change', function() {
-        const presetId = $(this).val();
-        $('#VectFox_tcm_preset_desc').text(getPresetDescription(presetId));
-        // Re-render the built-in grid so it reflects the selected preset (locked)
-        // or the user's saved Custom selection (editable). Use the dropdown's
-        // current value, not the saved one — the user hasn't saved yet.
-        const settings = getCleaningSettings();
-        $('#VectFox_tcm_builtin_patterns').html(
-            renderBuiltinPatterns({ ...settings, selectedPreset: presetId }),
-        );
+    el('add_pattern').addEventListener('click', () => {
+        draft.customPatterns.push({ id: crypto.randomUUID?.() ?? `rule_${Date.now()}`, name: '', pattern: '', replacement: '', flags: 'gi', enabled: true, builtin: false });
+        drawRules();
+        root.querySelector('[data-rule]:last-child input').focus();
+    });
+    el('custom_patterns').addEventListener('click', ({ target }) => {
+        if (!target.dataset.delete) return;
+        draft.customPatterns.splice(Number(target.dataset.delete), 1);
+        drawRules();
+        el('add_pattern').focus();
     });
 
-    // Add custom pattern
-    $('#VectFox_tcm_add_pattern').on('click', () => {
-        addCustomPattern({
-            name: 'New Pattern',
-            pattern: '',
-            replacement: '',
-            flags: 'gi',
-        });
-
-        // Refresh the list
-        const settings = getCleaningSettings();
-        $('#VectFox_tcm_custom_patterns').html(renderCustomPatterns(settings.customPatterns));
-        rebindDeleteHandlers();
-        saveSettingsDebounced();
-    });
-
-    // Initial bind for delete handlers
-    rebindDeleteHandlers();
-
-    // Import patterns
-    $('#VectFox_tcm_import').on('click', () => {
-        $('#VectFox_tcm_import_file').click();
-    });
-
-    $('#VectFox_tcm_import_file').on('change', function(e) {
-        const file = e.target.files[0];
+    el('import').addEventListener('click', () => el('import_file').click());
+    el('import_file').addEventListener('change', async ({ target }) => {
+        const [file] = target.files;
         if (!file) return;
-
-        const reader = new FileReader();
-        reader.onload = (event) => {
-            const result = importPatterns(event.target.result);
-            if (result.success) {
-                // Check if modal still exists before updating DOM
-                if ($('#VectFox_text_cleaning_modal').length) {
-                    const settings = getCleaningSettings();
-
-                    // If template was imported, also update preset and built-in checkboxes
-                    if (result.isTemplate) {
-                        toastr.success(`Template "${result.templateName}" loaded (${result.count} new patterns)`, 'VectFox');
-
-                        // Update preset dropdown
-                        $('#VectFox_tcm_preset').val(settings.selectedPreset);
-                        $('#VectFox_tcm_preset_desc').text(getPresetDescription(settings.selectedPreset));
-
-                        // Re-render built-in grid to match the imported preset
-                        // (locked) or Custom selection (editable).
-                        $('#VectFox_tcm_builtin_patterns').html(renderBuiltinPatterns(settings));
-                    } else {
-                        toastr.success(`Imported ${result.count} patterns`, 'VectFox');
-                    }
-
-                    // Surface ReDoS-guard / length-cap skips so the user knows
-                    // not every pattern in the file landed (see importPatterns
-                    // in core/text-cleaning.js for the skip rules).
-                    if (Array.isArray(result.warnings) && result.warnings.length > 0) {
-                        for (const w of result.warnings) {
-                            toastr.warning(w, 'VectFox: Pattern skipped', { timeOut: 8000 });
-                        }
-                    }
-
-                    // Update custom patterns list
-                    $('#VectFox_tcm_custom_patterns').html(renderCustomPatterns(settings.customPatterns));
-                    rebindDeleteHandlers();
-                }
-                saveSettingsDebounced();
-            } else {
-                toastr.error(`Import failed: ${result.error}`, 'VectFox');
-            }
-        };
-        reader.readAsText(file);
-        $(this).val('');
-    });
-
-    // Save as template (prompts for name, saves full config)
-    $('#VectFox_tcm_save_template').on('click', async () => {
-        const templateName = await promptDialog('Enter a name for this template:', 'My Cleaning Template');
-        if (!templateName) return;
-
-        const settings = getCleaningSettings();
-
-        // Gather current UI state. In Custom mode the grid is the source of
-        // truth; when a preset is active the grid is locked and mirrors the
-        // preset, so preserve the user's saved Custom selection instead.
-        const currentPreset = $('#VectFox_tcm_preset').val();
-        let enabledBuiltins;
-        if (currentPreset === 'custom') {
-            enabledBuiltins = [];
-            $('#VectFox_tcm_builtin_patterns input:checked').each(function() {
-                enabledBuiltins.push($(this).data('id'));
-            });
-        } else {
-            enabledBuiltins = settings.enabledBuiltins || [];
-        }
-
-        const template = {
-            name: templateName,
-            version: '1.0',
-            createdAt: new Date().toISOString(),
-            preset: currentPreset,
-            enabledBuiltins: enabledBuiltins,
-            customPatterns: settings.customPatterns || [],
-        };
-
-        const json = JSON.stringify(template, null, 2);
-        const blob = new Blob([json], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `vectfox-template-${templateName.toLowerCase().replace(/\s+/g, '-')}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-        toastr.success(`Template "${templateName}" saved`, 'VectFox');
-    });
-
-    // Export patterns (custom patterns only)
-    $('#VectFox_tcm_export').on('click', () => {
-        const json = exportPatterns();
-        const blob = new Blob([json], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'vectfox-cleaning-patterns.json';
-        a.click();
-        URL.revokeObjectURL(url);
-        toastr.success('Patterns exported', 'VectFox');
-    });
-
-    // Test pattern
-    $('#VectFox_tcm_test_run').on('click', () => {
-        const rawPattern = $('#VectFox_tcm_test_pattern').val();
-        const replacement = $('#VectFox_tcm_test_replacement').val();
-        const sampleText = $('#VectFox_tcm_test_input').val();
-
-        if (!rawPattern || !sampleText) {
-            toastr.warning('Enter a pattern and sample text');
+        const text = await file.text();
+        target.value = '';
+        // It is saved at once, and added to the changes that are not saved yet.
+        const known = new Set(read().customPatterns.map(({ id }) => id));
+        const result = importPatterns(text);
+        if (!result.success) {
+            toastr.error(`The file could not be imported: ${esc(result.error)}`, 'VectFox');
             return;
         }
+        void flushSettings();
+        const saved = read();
+        const hadChanges = JSON.stringify(draft) !== before;
+        draft.customPatterns.push(...saved.customPatterns.filter(({ id }) => !known.has(id)));
+        if (result.isTemplate) Object.assign(draft, { selectedPreset: saved.selectedPreset, enabledBuiltins: saved.enabledBuiltins });
+        before = JSON.stringify(saved);
+        if (!hadChanges) draft = saved;
+        drawPreset();
+        drawRules();
+        toastr.success(`Imported ${result.count} ${result.count === 1 ? 'rule' : 'rules'}`, 'VectFox');
+        for (const warning of result.warnings ?? []) toastr.warning(esc(warning), 'VectFox: a rule was left out', { timeOut: 8000 });
+    });
+    el('export').addEventListener('click', () => download('vectfox-cleaning-patterns.json', draft.customPatterns));
+    el('save_template').addEventListener('click', async () => {
+        const name = await promptDialog('Name of the file:', 'My cleaning');
+        if (!name) return;
+        const { selectedPreset: preset, enabledBuiltins, customPatterns } = draft;
+        download(`vectfox-template-${name.toLowerCase().replace(/\s+/g, '-')}.json`, { name, version: '1.0', createdAt: new Date().toISOString(), preset, enabledBuiltins, customPatterns });
+    });
 
-        const parsed = parseRegexString(rawPattern);
-        if (!parsed) {
-            toastr.error('Invalid pattern format');
+    el('save').addEventListener('click', async () => {
+        let firstWrong = null;
+        for (const item of root.querySelectorAll('[data-rule]')) {
+            const rule = draft.customPatterns[item.dataset.rule];
+            const error = rule.enabled !== false && rule.pattern ? regexError(rule) : '';
+            const line = item.querySelector('[role="alert"]');
+            line.hidden = !error;
+            line.textContent = error && `This pattern doesn't work: ${error}`;
+            if (error) firstWrong ??= item.querySelector('[data-field="pattern"]');
+        }
+        if (firstWrong) {
+            firstWrong.focus();
             return;
         }
-
-        const result = testPattern(parsed.pattern, parsed.flags, replacement, sampleText);
-        const resultEl = $('#VectFox_tcm_test_result');
-
-        if (result.success) {
-            resultEl.html(`
-                <div class="vectfox-tcm-test-success">
-                    <strong>Result:</strong>
-                    <pre>${StringUtils.escapeHtml(result.result)}</pre>
-                </div>
-            `);
-        } else {
-            resultEl.html(`
-                <div class="vectfox-tcm-test-error">
-                    <i class="fa-solid fa-times-circle"></i> ${StringUtils.escapeHtml(result.error)}
-                </div>
-            `);
-        }
+        draft.customPatterns = draft.customPatterns.filter(({ pattern }) => pattern); // An empty one would match everywhere.
+        saveCleaningSettings(draft);
+        await flushSettings();
+        toastr.success('Text cleaning saved', 'VectFox');
+        await closeWindow(ID, true);
     });
 
-    // Save changes
-    $('#VectFox_tcm_save').on('click', () => {
-        const settings = getCleaningSettings();
-
-        // Get selected preset
-        settings.selectedPreset = $('#VectFox_tcm_preset').val();
-
-        // Only sync enabledBuiltins from the grid in Custom mode. When a preset
-        // is active the grid is locked and merely mirrors the preset, so writing
-        // it back would clobber the user's saved Custom selection (disabled
-        // checkboxes still report :checked).
-        if (settings.selectedPreset === 'custom') {
-            settings.enabledBuiltins = [];
-            $('#VectFox_tcm_builtin_patterns input:checked').each(function() {
-                settings.enabledBuiltins.push($(this).data('id'));
-            });
-        }
-
-        // Validate and get custom pattern updates
-        let hasInvalidPattern = false;
-        $('#VectFox_tcm_custom_patterns .vectfox-tcm-custom-item').each(function() {
-            const id = $(this).data('id');
-            const rawPattern = $(this).find('.vectfox-tcm-custom-pattern').val();
-            const enabled = $(this).find('.vectfox-tcm-custom-enabled').is(':checked');
-
-            // Parse /pattern/flags format
-            const parsed = parseRegexString(rawPattern);
-
-            // Validate regex if pattern is enabled and has content
-            if (enabled && parsed) {
-                const validation = validateRegex(parsed.pattern, parsed.flags);
-                if (!validation.valid) {
-                    hasInvalidPattern = true;
-                    $(this).find('.vectfox-tcm-custom-pattern').css('border-color', 'var(--vectfox-danger)');
-                    toastr.error(`Invalid regex: ${validation.error}`, 'VectFox');
-                    return false; // break out of .each()
-                }
-            }
-
-            // Reset border
-            $(this).find('.vectfox-tcm-custom-pattern').css('border-color', '');
-
-            const update = {
-                enabled: enabled,
-                name: $(this).find('.vectfox-tcm-custom-name').val(),
-                pattern: parsed?.pattern || '',
-                replacement: $(this).find('.vectfox-tcm-custom-replacement').val(),
-                flags: parsed?.flags || 'gi',
-            };
-            updateCustomPattern(id, update);
-        });
-
-        if (hasInvalidPattern) {
-            return; // Don't save if there's an invalid pattern
-        }
-
-        saveCleaningSettings(settings);
-        saveSettingsDebounced();
-
-        toastr.success('Text cleaning settings saved', 'VectFox');
-        closeModal();
-    });
-}
-
-/**
- * Closes the modal
- */
-function closeModal() {
-    $('#VectFox_text_cleaning_modal').fadeOut(200, function() {
-        $(this).remove();
-    });
+    drawPreset();
+    drawRules();
 }

@@ -9,7 +9,7 @@ been removed or updated below; `git log` holds the full history (including Phase
 1 bug fixes, Auto-Reformat v2 IndexedDB checkpoints + 28k bounded ledger + Option
 D vector-gated dedup, clean Qdrant dense/sparse split, parallel retrieval +
 `embedQueryOnce`, independent Auto-Sync/Last-N, Simple View + 3 calibrated
-presets, unified Database Browser search, and gated cross-pipeline Agent Mode).
+presets, unified search, and gated cross-pipeline Agent Mode).
 
 Three rules still apply:
 
@@ -80,10 +80,68 @@ Three rules still apply:
 - **The "Last Search" window (`ui/search-debug.js`) shows recorded reasons
   only** (`explainOutcome`): a step that drops a chunk or lorebook entry must
   call `recordChunkFate`. EventBase records nothing there.
+- **Every window on top of the main one is made by `openWindow`**
+  (`ui/console/shell.js`), which handles focus, keys, clicks outside and
+  closing (`beforeClose` asks about unsaved changes). A closing window loses its
+  IDs at once and fades out, so it can be opened again. What windows look like
+  is in `ui/console/` (`form.js` has the shared rows and buttons), what they do
+  in `ui/`. Questions (`confirmDialog`) are still the host's own popups.
+- **Add content is a tab** (`ui/console/add/markup.js`,
+  `ui/content-vectorizer.js`). Diagnostics is `ui/diagnostics.js`, the search
+  test `ui/query-tester.js`.
+- **Entry rules and collection rules share one editor** (`ui/console/rules.js`);
+  `readRule` also reads the older shapes that are stored.
+- **SillyBunny styles every `h3` with an ID in the selector**: ours need two IDs,
+  or `!important` as in `styles/console/windows.css`.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
   (`.github/workflows/tests.yml`) runs both; SillyBunny staging only warns.
+- **Every settings control is listed in `smoke/settings-fields.json`**, and
+  `smoke/settings.smoke.js` checks that each one saves and comes back after a
+  reload. Moving a control keeps its ID; adding or removing one means editing
+  that list. Keys, buttons and controls that need a collection are listed but
+  only checked for presence. `smoke/windows.smoke.js` opens and closes every
+  window. The smoke tests run one at a time because they share a settings file.
+- **The VectFox window is `ui/console/` with `styles/console/`**
+  (`plans/holographic-ui.md`). Colours and fonts are variables on `.vf-ui`,
+  chosen by `data-vf-place`; nothing there styles anything outside it. The look
+  is inspired by a game: draw our own art, never use its logos or images.
+- **The settings are a list of rows, `ui/console/settings/groups.js`**, which
+  `panel.js` builds and filters. `ui/ui-manager.js` saves the values, with
+  handlers that it binds once at startup, by element ID: hide a row (its
+  `when`), never rebuild it. A control changed by something else than the user
+  must be in `_syncAdvancedControlsFromSettings`.
+- **"Changed" compares with the last picked preset** (`ui_preset`), else with
+  `defaultSettings` (`ui/console/settings/baseline.js`).
+- **The Archive tab is `ui/console/archive/`:** `archive.js` (draws, listens),
+  `state.js` (the list, filters), `list.js` (markup), `actions.js`, `search.js`,
+  `entries.js` (entry cache), `map.js` and `scene.js` (the 3D map). `ui/db-search.js` does the searching and has
+  no interface. `draw()` replaces the markup, so find elements again after it.
+  Class names are shared by the whole window: `.vf-row` is a setting.
+- **The 3D map is two files:** `map.js` decides what it shows, `scene.js` draws
+  it (WebGL2, no library) and is loaded when the Archive first opens. It stops
+  drawing when its canvas has no size, the page is hidden, or (Reduced, Off)
+  nothing moves; `smoke/map.smoke.js` checks that. It lowers its resolution for
+  good after many slow frames. Without WebGL2 or a real graphics card the SVG
+  drawing stays, so tests must override `failIfMajorPerformanceCaveat`. Long
+  runs reach it as `vectfox:progress`, sent by `ui/progress-tracker.js`. Speed
+  on real phones and computers is not measured yet.
+- **Whoever adds, removes or changes collections dispatches
+  `vectfox:collections-updated`**, with `contentsChanged: true` when entry
+  counts or contents changed.
+- **Metadata of missing collections is deleted only on "Refresh"**
+  (`loadCollections`, `tidy`): a scan also misses collections while Qdrant is
+  off, and deleting then would lose names, locks and rules.
+- **To send the user to a setting, call `openSetting(id)`**: in `core/` from
+  `core/open-setting.js`, where the window registers itself.
+- **The card (`ui/console/card.js`) is an inline drawer without a toggle:**
+  SillyBunny lists one page per child of `#extensions_settings2`, named by its
+  drawer header, and skips a child without one. It also boxes the card's
+  rows (`.ds-pref-group`), which our CSS undoes.
+- **Full-screen windows need `100vw`/`100dvh`, not `inset: 0`:** SillyTavern's
+  `<html>` has a transform, so it frames fixed elements, and on phones it has no
+  height.
 - **Two different "is this CJK?" tests.** `core/eventbase-extractor.js` `_detectScript`
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
   from `core/script-segmentation.js` too (§3.2). Low impact for
@@ -113,6 +171,13 @@ Three rules still apply:
   'names' kept 100% but restated 27% of sentences. The default is 'full'
   (optimized for Claude Haiku 5.5 and stronger models); nothing auto-detects
   small models yet.
+- **Auto-Reformat's check against existing collections compares similarity,
+  never the search score** (`_findSimilarStored`): searches with keywords return
+  ranks, and 0.96 or more is skipped as an exact duplicate. It had found nothing
+  until 5.0. An update goes to the collection's own backend, and a changed text
+  gives the entry a new hash (`applyExistingUpdates`). New facts whose update is
+  declined, fails or would overwrite another one become an entry of their own.
+  The thresholds are unmeasured on real existing collections.
 - **The coverage check is report-only.** The per-batch repair call was
   removed: with it off, recall was unchanged, and its "missing facts" were
   mostly "See also" lines and paraphrased words, which produced junk and
@@ -197,7 +262,7 @@ rename them without a settings migration.
 
 `deleteContentCollection` and `_purgeCollectionFolderForTestCleanup` are used
 only by the manual Playwright file `tests/Eventbase-test.spec.js`. `putPages`,
-`getPageBodies`, `addToBasket`, `buildReformatPrompt` and
+`getPageBodies`, `addToBasket`, `addCustomPattern`, `buildReformatPrompt` and
 `getReformatCheckpoint` are used only by unit tests.
 
 `backends/qdrant.js` `knownSources`, `core/providers.js`

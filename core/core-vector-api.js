@@ -475,8 +475,7 @@ export async function insertVectorItems(collectionId, items, settings, onProgres
         // (SiliconFlow, vLLM-the-software) or ONE routing decision is bad (OpenRouter) —
         // the stuck item retries in isolation while the rest finish normally.
         //
-        // The `vector_group_embedding_call` setting (UI checkbox in the Core tab →
-        // Embedding section — path-agnostic, applies to every caller of insertVectorItems
+        // The `vector_group_embedding_call` setting ("Group embedding calls"; path-agnostic, applies to every caller of insertVectorItems
         // including EventBase ingestion AND content/document vectorization in
         // content-vectorization.js). Default unchecked. Checking it
         // opts INTO the legacy production behavior: a single batched POST containing all

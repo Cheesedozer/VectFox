@@ -19,6 +19,7 @@
  */
 
 import StringUtils from '../utils/string-utils.js';
+import { openSetting } from './open-setting.js';
 import { log } from './log.js';
 
 const metadataCache = new Map();
@@ -180,16 +181,6 @@ export async function applyTokenizerRevert(savedMode, settings) {
 }
 
 /**
- * Handle the "Open Settings" choice from the tokenizer mismatch modal.
- *
- * Expands the VectFox inline drawer if collapsed, switches to the Core tab
- * (which contains the CJK Tokenizer Mode dropdown), scrolls the dropdown
- * into view, and briefly focuses it so the user can find what they came for.
- *
- * Previously this branch only aborted the query, leaving the user nowhere —
- * the modal said "Open Settings" but nothing actually opened.
- */
-/**
  * Wait until ST's <dialog.popup> elements have finished their close animation
  * and been removed from the DOM. callGenericPopup resolves as soon as a button
  * is clicked, but #hide() sets a `closing` attribute and only removes the
@@ -225,61 +216,9 @@ async function waitForPopupsClosed(maxWaitMs = 1500) {
     }
 }
 
+/** The "Open Settings" choice of the tokenizer question. */
 export async function openCjkTokenizerSetting() {
-    try {
-        if (typeof $ === 'undefined') {
-            log.warn('[TokenizerLock] jQuery ($) is undefined — cannot navigate');
-            return;
-        }
-
-        // The triggering popup is still mid-fade when callGenericPopup resolves.
-        // Wait until it's actually gone before opening drawers behind it.
-        await waitForPopupsClosed();
-
-        // Step 1: open ST's top-bar Extensions drawer if it's collapsed.
-        // ST wraps #extensions_settings2 (where VectFox mounts) inside
-        // #extensions-settings-button, which is a .drawer with a .drawer-toggle.
-        // The drawer-icon carries .closedIcon while collapsed and .openIcon when open.
-        // Source: SillyTavern/public/index.html (release branch) — searched 2026-05-20.
-        const $extToggle = $('#extensions-settings-button').children('.drawer-toggle').first();
-        const $extIcon = $extToggle.find('.drawer-icon').first();
-        if ($extToggle.length && $extIcon.hasClass('closedIcon')) {
-            $extToggle.trigger('click');
-        }
-
-        // Step 2: expand VectFox's own inline drawer if collapsed.
-        const $drawerToggle = $('#VectFox_settings .inline-drawer-toggle').first();
-        if ($drawerToggle.length) {
-            const $icon = $drawerToggle.find('.inline-drawer-icon');
-            const $content = $drawerToggle.closest('.inline-drawer').find('.inline-drawer-content');
-            if ($icon.hasClass('down') || $content.is(':hidden')) {
-                $drawerToggle.trigger('click');
-            }
-        }
-
-        // Step 3: switch to the Core tab.
-        const $coreTab = $('#VectFox_settings .vectfox-tab-btn[data-tab="core"]');
-        if ($coreTab.length) $coreTab.trigger('click');
-
-        // Step 4: scroll the dropdown into view (deferred so panels finish opening first).
-        // 150ms gives ST's slide animations time to settle before we measure positions.
-        setTimeout(() => {
-            const $select = $('#VectFox_cjk_tokenizer_mode');
-            if ($select.length && $select.is(':visible')) {
-                $select[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
-                $select.focus();
-            } else {
-                // Couldn't surface the panel automatically — tell the user where to look.
-                try {
-                    toastr.info(
-                        'Open the Extensions drawer and look in VectFox → Core → CJK Tokenizer Mode.',
-                        'VectFox',
-                        { timeOut: 8000 },
-                    );
-                } catch { /* toastr may not be available */ }
-            }
-        }, 150);
-    } catch (error) {
-        log.warn('[TokenizerLock] Failed to navigate to settings:', error?.message);
-    }
+    // The popup that asked is still fading out; wait, or it covers the window.
+    await waitForPopupsClosed();
+    openSetting('VectFox_cjk_tokenizer_mode');
 }

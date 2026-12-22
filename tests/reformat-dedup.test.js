@@ -23,15 +23,25 @@ vi.mock('../core/providers.js', () => ({
 }));
 
 vi.mock('../core/core-vector-api.js', () => ({
-    queryCollection: vi.fn(async () => []),
+    queryCollection: vi.fn(),
+    updateChunkText: vi.fn(),
+    updateChunkMetadata: vi.fn(),
 }));
 
 import {
+    applyExistingUpdates,
     cosineSimilarity,
     findCandidateMatches,
     parseReconcileDecision,
     deduplicateReformatEntries,
 } from '../core/reformat-dedup.js';
+import { updateChunkMetadata, updateChunkText } from '../core/core-vector-api.js';
+
+/** What queryCollection() returns. The score is a rank or a mix with keywords; vectorScore is the similarity. */
+const found = (...items) => ({
+    hashes: items.map(({ hash }) => hash),
+    metadata: items.map(({ hash, text, similarity, metadata }) => ({ ...metadata, hash, text, score: 1, vectorScore: similarity })),
+});
 
 function mkEntry(name, body, overrides = {}) {
     return {
@@ -187,27 +197,27 @@ describe('deduplicateReformatEntries', () => {
 
         const queryCollectionFn = vi.fn(async (collId, text) => {
             if (text.includes('Ironclad Law')) {
-                return [{
+                return found({
                     hash: 'h-law-1',
-                    score: 0.84,
+                    similarity: 0.84,
                     text: 'Ironclad Law (concept)\nOld penalty was 5 years.',
                     metadata: { name: 'Ironclad Law', entry_type: 'concept', keywords: ['law'] },
-                }];
+                });
             }
             if (text.includes('Old Fact')) {
-                return [{
+                return found({
                     hash: 'h-old-1',
-                    score: 0.88,
+                    similarity: 0.88,
                     text: 'Old Fact (concept)\nAlready stored with same details.',
                     metadata: { name: 'Old Fact', entry_type: 'concept' },
-                }];
+                });
             }
-            return [{
+            return found({
                 hash: 'h-other-1',
-                score: 0.76,
+                similarity: 0.76,
                 text: 'Unrelated Topic (concept)\nDifferent subject.',
                 metadata: { name: 'Unrelated Topic', entry_type: 'concept' },
-            }];
+            });
         });
 
         const callLlmFn = vi.fn(async (prompt) => {
@@ -282,5 +292,86 @@ describe('deduplicateReformatEntries', () => {
         expect(res.toInsert).toHaveLength(2);
         expect(res.skippedDuplicates).toHaveLength(1);
         expect(res.stats.vectorsReused).toBe(0);
+    });
+});
+
+describe('existing collections', () => {
+    const ID = 'qdrant:vf_document_world_1';
+    const law = (similarity, overrides = {}) => ({
+        hash: 11, similarity, text: 'Ironclad Law (concept)\nThe penalty is exile.',
+        metadata: { name: 'Ironclad Law', entry_type: 'concept', keywords: [{ text: 'law', weight: 1.5 }], ...overrides },
+    });
+    const merge = vi.fn();
+    const run = (entries, queryCollectionFn) => deduplicateReformatEntries(entries, { keyword_scoring_method: 'hybrid' }, {
+        existingCollectionIds: [ID],
+        embedFn: async () => entries.map((_, i) => entries.map((__, j) => Number(i === j))),
+        queryCollectionFn,
+        callLlmFn: merge,
+    });
+    const merged = body => JSON.stringify({ action: 'merge_into_existing', target_index: 0, merged_body: body, keywords: ['Exile', 'LAW'] });
+
+    beforeEach(() => {
+        merge.mockReset().mockResolvedValue(merged('Exile, for ten years.'));
+        updateChunkText.mockReset().mockResolvedValue({ newHash: 99 });
+        updateChunkMetadata.mockReset().mockResolvedValue({});
+    });
+
+    it('judges by similarity, not by the search score', async () => {
+        const entries = [mkEntry('Ironclad Law', 'Ten years.')];
+        const far = await run(entries, async () => found(law(0.4)));
+        expect(far.toInsert).toHaveLength(1);
+        expect(merge).not.toHaveBeenCalled();
+
+        const query = vi.fn(async () => found(law(0.98)));
+        expect((await run(entries, query)).skippedDuplicates).toHaveLength(1);
+        // Every search with keywords returns ranks in place of similarities.
+        expect(query.mock.calls[0][3]).toMatchObject({ hybrid_native_prefer: false, keyword_scoring_method: 'bm25' });
+    });
+
+    it('recognizes the same body under its stored header', async () => {
+        const res = await run([mkEntry('Law', 'The penalty is exile.')], async () => found(law(0)));
+        expect(res.skippedDuplicates).toHaveLength(1);
+    });
+
+    it('shows the model a stored body without the lines around it', async () => {
+        const text = 'Maren (character)\nShe sails.\nMaren belongs to the guild.';
+        await run([mkEntry('Maren', 'She sails far.')], async () => found({ hash: 1, similarity: 0.8, text, metadata: { name: 'Maren', entry_type: 'character', affiliation: 'the guild' } }));
+        expect(merge.mock.calls[0][0]).toContain('"body": "She sails."');
+    });
+
+    it('never lets a second update overwrite the first', async () => {
+        const res = await run([mkEntry('Law A', 'Ten years.'), mkEntry('Law B', 'No appeal.')], async () => found(law(0.8)));
+        expect(res.toUpdateExisting.map(u => u.sourceEntryName)).toEqual(['Law A']);
+        expect(res.toInsert.map(e => e.name)).toEqual(['Law B']);
+    });
+
+    it('says which collection could not be searched', async () => {
+        const res = await run([mkEntry('Law', 'Ten years.')], async () => { throw new Error('offline'); });
+        expect(res.toInsert).toHaveLength(1);
+        expect(res.warnings).toEqual([`1 of 1 entries could not be compared with "${ID}" (offline).`]);
+    });
+
+    it('writes an update where the collection is, and its keywords under the new hash', async () => {
+        const { toUpdateExisting } = await run([mkEntry('Law', 'Ten years.')], async () => found(law(0.8, { subChunkIndex: 1, subChunkTotal: 2 })));
+        expect(await applyExistingUpdates(toUpdateExisting, { vector_backend: 'standard' })).toEqual({ updated: 1, failed: [] });
+        expect(updateChunkText.mock.calls[0].slice(0, 3)).toEqual(['vf_document_world_1', 11, 'Ironclad Law (concept), part 2 of 2\nExile, for ten years.']);
+        expect(updateChunkText.mock.calls[0][3].vector_backend).toBe('qdrant');
+        const [, hash, metadata] = updateChunkMetadata.mock.calls[0];
+        expect(hash).toBe(99);
+        expect(metadata.keywords).toEqual([{ text: 'law', weight: 1.5 }, 'Exile']);
+        // Search scores and the old text must not end up in storage.
+        expect(Object.keys(metadata).sort()).toEqual(['aliases', 'keywords', 'relationships']);
+    });
+
+    it('leaves other content without a header, and hands back what it could not write', async () => {
+        const plain = { hash: 5, similarity: 0.8, text: 'A page about law.', metadata: {} };
+        const { toUpdateExisting } = await run([mkEntry('Law', 'Ten years.')], async () => found(plain));
+        await applyExistingUpdates(toUpdateExisting, {});
+        expect(updateChunkText.mock.calls[0][2]).toBe('Exile, for ten years.');
+
+        updateChunkText.mockRejectedValue(new Error('gone'));
+        const { updated, failed } = await applyExistingUpdates(toUpdateExisting, {});
+        expect(updated).toBe(0);
+        expect(failed[0].sourceEntry).toMatchObject({ name: 'Law', body: 'Ten years.' });
     });
 });

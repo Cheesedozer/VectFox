@@ -150,8 +150,8 @@ async function _callLLM(prompt, settings, batchIndex, callOptions = {}) {
     if (!apiKey) {
         throw new ReformatFatalError(
             isVllm
-                ? 'Auto-Reformat: vLLM / Custom OpenAI-compatible API key not configured. Enter it in Core → Main LLM settings.'
-                : 'Auto-Reformat: OpenRouter API key not found. Add it in Core → Main LLM settings (Auto-Reformat inherits it unless overridden in ChunkBase settings).',
+                ? 'Auto-Reformat: vLLM / Custom OpenAI-compatible API key not configured. Enter it in VectFox → Settings → Connections.'
+                : 'Auto-Reformat: OpenRouter API key not found. Add it in VectFox → Settings → Connections (Auto-Reformat inherits it unless you pick another model for it).',
             'missing_api_key',
         );
     }

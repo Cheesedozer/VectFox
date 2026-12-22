@@ -29,7 +29,8 @@ import { getRequestHeaders } from '../../../../../script.js';
 import { getOpenRouterApiKey, getCustomApiKey } from './api-keys.js';
 import { getEmbeddingRequestParams } from './providers.js';
 import { callChatCompletion, extractReply, errorBodyText } from './llm-transport.js';
-import { queryCollection } from './core-vector-api.js';
+import { queryCollection, updateChunkMetadata, updateChunkText } from './core-vector-api.js';
+import { resolveBackendForCollection } from './collection-ids.js';
 import { buildStoredText, normalizeForMatch } from './reformat-schema.js';
 import AsyncUtils from '../utils/async-utils.js';
 import { log } from './log.js';
@@ -39,6 +40,8 @@ export const DEFAULT_DEDUP_HIGH_THRESHOLD = 0.96;
 const DEFAULT_EMBED_BATCH_SIZE = 32;
 const DEFAULT_RECONCILE_CONCURRENCY = 4;
 const MAX_CANDIDATES_PER_ENTRY = 3;
+/** More than we need: the search re-ranks by keywords before it cuts the list. */
+const EXISTING_SEARCH_LIMIT = 10;
 
 const RECONCILE_SYSTEM_PROMPT = `You are a precision memory deduplicator for an AI roleplay knowledge base.
 You will be given ONE new candidate entry and 1 to 3 existing entries that look semantically similar.
@@ -185,6 +188,36 @@ export async function embedEntriesBatch(entries, settings, {
     return vectors;
 }
 
+/** Where one stored piece belongs in its entry, as buildStoredText() wants it. */
+const _positionOf = meta => ({ part: meta?.subChunkIndex ?? 0, total: meta?.subChunkTotal ?? 1 });
+
+/** The body in a stored text, without the lines that buildStoredText() puts around it. */
+function _bodyOf(text, record, position) {
+    const lines = text.split('\n');
+    const [header, ...around] = buildStoredText({ ...record, body: '' }, position).split('\n');
+    if (lines[0].trim() !== header) return text;
+    lines.shift();
+    if (record.hidden && lines[0] === around[0]) lines.shift();
+    if (lines.length > 1 && around.length > 0 && lines.at(-1) === around.at(-1)) lines.pop();
+    return lines.join('\n').trim();
+}
+
+/**
+ * Finds stored entries by similarity alone. The usual search also ranks by
+ * keywords, and then its score is a rank and says nothing about similarity.
+ */
+async function _findSimilarStored(collectionId, text, vector, settings, minSimilarity, queryCollectionFn) {
+    const { hashes, metadata } = await queryCollectionFn(collectionId, text, EXISTING_SEARCH_LIMIT,
+        { ...settings, hybrid_native_prefer: false, keyword_scoring_method: 'bm25' },
+        { minSimilarity, ...(vector ? { queryVector: vector } : {}) });
+    return hashes.map((hash, i) => ({
+        hash,
+        text: metadata[i]?.text,
+        similarity: Number(metadata[i]?.vectorScore ?? metadata[i]?.score) || 0,
+        metadata: metadata[i] || {},
+    }));
+}
+
 /**
  * Extracts a normalized name/body representation from a stored Qdrant/Vectra
  * search result item so the reconciliation LLM sees clean comparable fields.
@@ -195,8 +228,8 @@ export async function embedEntriesBatch(entries, settings, {
 function _normalizeExistingMatch(item, collectionId) {
     const meta = item?.metadata || {};
     const text = String(item?.text || '').trim();
-    const name = String(meta.name || meta.entryName || text.split('\n')[0] || 'Existing entry').trim();
-    return {
+    const name = String(meta.name || meta.entryName || text.split('\n')[0].slice(0, 80) || 'Existing entry').trim();
+    const record = {
         source: 'existing',
         collectionId,
         hash: item?.hash ?? meta.hash ?? null,
@@ -207,9 +240,12 @@ function _normalizeExistingMatch(item, collectionId) {
         keywords: Array.isArray(meta.keywords) ? meta.keywords.map(k => (typeof k === 'string' ? k : k?.text)).filter(Boolean) : [],
         relationships: Array.isArray(meta.relationships) ? meta.relationships : [],
         hidden: Boolean(meta.hidden),
-        body: text,
+        storedText: text,
         metadata: meta,
     };
+    // Other content has no header: its text is all body.
+    record.body = meta.entry_type ? _bodyOf(text, record, _positionOf(meta)) : text;
+    return record;
 }
 
 /**
@@ -221,7 +257,8 @@ function _normalizeExistingMatch(item, collectionId) {
  * @param {object[]} newEntries
  * @param {number[][]|null} newVectors
  * @param {object} [options]
- * @returns {Promise<{ distinct: Array<{index: number, entry: object, vector: number[]|null}>, exactDuplicates: object[], borderlineQueue: object[] }>}
+ * @returns {Promise<{ distinct: Array<{index: number, entry: object, vector: number[]|null}>, exactDuplicates: object[], borderlineQueue: object[], unsearched: Map<string, {count: number, error: string}> }>}
+ *   unsearched: per existing collection, how many entries could not be compared with it
  */
 export async function findCandidateMatches(newEntries, newVectors, {
     existingCollectionIds = [],
@@ -242,6 +279,7 @@ export async function findCandidateMatches(newEntries, newVectors, {
     const distinct = [];
     const exactDuplicates = [];
     const borderlineQueue = [];
+    const unsearched = new Map();
 
     // Track indices of earlier entries that are NOT skipped as exact duplicates
     // so intra-run comparisons only match against live earlier entries.
@@ -292,14 +330,13 @@ export async function findCandidateMatches(newEntries, newVectors, {
 
         // 2) Cross-collection lookup against selected existing collections
         if (collections.length > 0) {
-            const queryOpts = vec ? { queryVector: vec, minSimilarity: lowThreshold } : { minSimilarity: lowThreshold };
             const resultsPerCol = await Promise.all(collections.map(async (collId) => {
                 try {
-                    const res = await queryCollectionFn(collId, storedTexts[i], MAX_CANDIDATES_PER_ENTRY, settings, queryOpts);
-                    const items = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+                    const items = await _findSimilarStored(collId, storedTexts[i], vec, settings, lowThreshold, queryCollectionFn);
                     return items.map(item => ({ collId, item }));
                 } catch (err) {
                     log.warn(`[Auto-Reformat Dedup] Query against collection "${collId}" failed (skipping):`, err?.message || err);
+                    unsearched.set(collId, { count: (unsearched.get(collId)?.count || 0) + 1, error: String(err?.message || err) });
                     return [];
                 }
             }));
@@ -309,10 +346,11 @@ export async function findCandidateMatches(newEntries, newVectors, {
                     const normalized = _normalizeExistingMatch(item, collId);
                     if (normalized.hidden !== entryHidden) continue;
 
-                    const normExisting = normalizeForMatch(normalized.body);
-                    const exactText = normTexts[i].length > 0 && (normExisting === normTexts[i] || normExisting === normalizeForMatch(storedTexts[i]));
-                    const rawScore = Number(item?.score ?? item?.similarity ?? 0);
-                    const sim = exactText ? 1.0 : rawScore;
+                    const exactText = normTexts[i].length > 0 && (
+                        normalizeForMatch(normalized.body) === normTexts[i]
+                        || normalizeForMatch(normalized.storedText) === normalizeForMatch(storedTexts[i])
+                    );
+                    const sim = exactText ? 1.0 : item.similarity;
                     if (sim >= lowThreshold) {
                         candidates.push({
                             source: 'existing',
@@ -358,7 +396,7 @@ export async function findCandidateMatches(newEntries, newVectors, {
         onProgress?.(i + 1, list.length, 'dedup_scan');
     }
 
-    return { distinct, exactDuplicates, borderlineQueue };
+    return { distinct, exactDuplicates, borderlineQueue, unsearched };
 }
 
 /**
@@ -643,7 +681,7 @@ export async function deduplicateReformatEntries(entries, settings, {
     const vectors = await embedFn(list, settings, { abortSignal, onProgress });
 
     // 2. Fast vector/lexical pre-filter
-    const { distinct, exactDuplicates, borderlineQueue } = await findCandidateMatches(list, vectors, {
+    const { distinct, exactDuplicates, borderlineQueue, unsearched } = await findCandidateMatches(list, vectors, {
         existingCollectionIds,
         settings,
         lowThreshold,
@@ -660,6 +698,9 @@ export async function deduplicateReformatEntries(entries, settings, {
         onProgress,
         callLlmFn,
     });
+    for (const [collectionId, { count, error }] of unsearched) {
+        warnings.push(`${count} of ${list.length} entries could not be compared with "${collectionId}" (${error}).`);
+    }
 
     // 4. Assemble final results preserving original document order
     /** @type {Map<number, object>} original index -> live entry in toInsert */
@@ -695,6 +736,8 @@ export async function deduplicateReformatEntries(entries, settings, {
     };
 
     // Process decisions in document order so chained intra-run merges are deterministic
+    // Existing entries that already have an update: a second one would overwrite the first.
+    const updatedTargets = new Set();
     const sortedDecisions = [...decisions].sort((a, b) => a.item.index - b.item.index);
 
     for (const { item, decision } of sortedDecisions) {
@@ -772,6 +815,13 @@ export async function deduplicateReformatEntries(entries, settings, {
             mergedIntraCount++;
         } else if (targetCand?.source === 'existing') {
             const existing = targetCand.entry;
+            const target = `${targetCand.collectionId}#${targetCand.hash}`;
+            if (updatedTargets.has(target)) {
+                insertMap.set(item.index, { ...item.entry, ...(item.vector ? { _vector: item.vector } : {}) });
+                keptSeparateCount++;
+                continue;
+            }
+            updatedTargets.add(target);
             const updatedEntry = {
                 ...existing,
                 body: decision.merged_body,
@@ -790,6 +840,8 @@ export async function deduplicateReformatEntries(entries, settings, {
                 hash: targetCand.hash,
                 existingName: existing.name,
                 sourceEntryName: item.entry.name,
+                // Stored as an entry of its own when the update is declined or fails.
+                sourceEntry: { ...item.entry, ...(item.vector ? { _vector: item.vector } : {}) },
                 action: decision.action,
                 score: targetCand.score,
                 contradictionNote: decision.contradiction_note || '',
@@ -843,4 +895,52 @@ export async function deduplicateReformatEntries(entries, settings, {
         warnings,
         stats,
     };
+}
+
+/**
+ * Writes merged facts into entries that are already stored.
+ *
+ * @param {object[]} updates - `toUpdateExisting` from deduplicateReformatEntries()
+ * @param {object} settings
+ * @returns {Promise<{ updated: number, failed: object[] }>} failed: the updates that were not written
+ */
+export async function applyExistingUpdates(updates, settings) {
+    let updated = 0;
+    const failed = [];
+    for (const update of updates) {
+        const { updatedEntry: entry, contradictionNote } = update;
+        const meta = entry.metadata || {};
+        // The collection's own backend, which need not be the selected one.
+        const { backend, collectionId } = resolveBackendForCollection(update.collectionId);
+        const target = { ...settings, ...(backend ? { vector_backend: backend === 'qdrant' ? 'qdrant' : 'standard' } : {}) };
+        const text = meta.entry_type ? buildStoredText(entry, _positionOf(meta)) : entry.body;
+        // Stored keywords carry weights; keep those and add the new words.
+        const stored = Array.isArray(meta.keywords) ? meta.keywords : [];
+        const known = new Set(stored.map(k => String(k?.text ?? k).toLowerCase()));
+        const keywords = [...stored, ...entry.keywords.filter(k => !known.has(k.toLowerCase()))];
+        const context = { title: entry.name, keywords };
+
+        let result;
+        try {
+            result = await updateChunkText(collectionId, update.hash, text, target, context);
+        } catch (error) {
+            log.warn(`[Auto-Reformat Dedup] Could not update ${update.collectionId}#${update.hash}:`, error?.message || error);
+            failed.push(update);
+            continue;
+        }
+        updated++;
+        try {
+            // A changed text gives the entry a new hash.
+            await updateChunkMetadata(collectionId, result?.newHash ?? result?.hash ?? update.hash, {
+                aliases: entry.aliases,
+                keywords,
+                relationships: entry.relationships,
+                ...(contradictionNote ? { contradictionNote } : {}),
+            }, target, { ...context, text });
+        } catch (error) {
+            // The facts are in the text by now, so this is not a failed update.
+            log.warn(`[Auto-Reformat Dedup] Updated ${update.collectionId}#${update.hash}, but not its keywords:`, error?.message || error);
+        }
+    }
+    return { updated, failed };
 }

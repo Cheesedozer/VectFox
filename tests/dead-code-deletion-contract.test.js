@@ -191,8 +191,8 @@ describe('Live code remains intact (regression guard)', () => {
                 .toMatch(/export\s*\{[^}]*getCollectionListing[^}]*\}\s*from\s*'\.\/collection-registry\.js'/);
         });
 
-        it('database-browser.js consumes getCollectionListing', () => {
-            expect(readRel('ui/database-browser.js'))
+        it('the Archive tab consumes getCollectionListing', () => {
+            expect(readRel('ui/console/archive/state.js'))
                 .toMatch(/getCollectionListing/);
         });
 
@@ -224,13 +224,13 @@ describe('Live code remains intact (regression guard)', () => {
         it('Prompt Context section is unconditional (still works for EventBase)', () => {
             // The XML tag textarea must NOT be wrapped in a feature flag — it's
             // the one piece that EventBase still uses (post-retrieval injection).
-            const src = readRel('ui/chunk-visualizer.js');
+            const src = readRel('ui/console/entry-editor.js');
             const xmlTagBlock = src.match(/Prompt Context Section[\s\S]{0,400}/);
             expect(xmlTagBlock, 'Prompt Context comment marker still present').toBeTruthy();
             // The 100 chars BEFORE the comment marker should NOT contain a feature flag opener
             const startIdx = src.indexOf('Prompt Context Section');
             const preamble = src.slice(Math.max(0, startIdx - 200), startIdx);
-            expect(preamble).not.toMatch(/\$\{show\w+\s*\?\s*`\s*$/);
+            expect(preamble).not.toMatch(/\$\{(?:parts\.)?show\w+\s*\?\s*`\s*$/);
         });
     });
 
@@ -248,9 +248,9 @@ describe('Live code remains intact (regression guard)', () => {
         });
     });
 
-    describe('Database browser still loads', () => {
-        it('database-browser.js file exists', () => {
-            expect(existsRel('ui/database-browser.js')).toBe(true);
+    describe('Collection management still loads', () => {
+        it('the Archive tab exists', () => {
+            expect(existsRel('ui/console/archive/archive.js')).toBe(true);
         });
 
         it('chunk-visualizer.js file exists', () => {

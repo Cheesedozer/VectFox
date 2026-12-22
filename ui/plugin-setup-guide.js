@@ -1,59 +1,43 @@
 /**
- * Guided setup popup for the Similharity server plugin.
- *
- * VectFox is a browser-side UI extension; the Qdrant backend (and the richer
- * metadata features on Standard) need the Similharity SERVER plugin running
- * inside SillyTavern's Node process. A UI extension cannot install a server
- * plugin or flip enableServerPlugins itself — the best it can do is walk the
- * user through the four manual steps and re-probe on demand, which is what
- * this module does.
+ * How to install the Similharity server plugin, which Qdrant and editing entries need.
+ * An extension can't install a server plugin or change config.yaml, so it can only show the steps and check again.
  */
-
-import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
 import { checkPluginAvailable, resetPluginAvailability } from '../core/collection-loader.js';
+import { closeWindow, openWindow } from './console/shell.js';
 
-/**
- * Shows the step-by-step install guide. The "Check again" button drops the
- * cached health probe and re-checks live, so the user can verify right after
- * restarting SillyTavern without reloading the page.
- *
- * @returns {Promise<void>} resolves when the popup closes
- */
-export async function showPluginSetupGuide() {
-    const html = `
-        <h3>Set up the VectFox server plugin (Similharity)</h3>
-        <p style="text-align:left;">The Qdrant backend and chunk-level database features run inside a
-        SillyTavern <strong>server plugin</strong>, which has to be installed once on the machine that
-        runs SillyTavern:</p>
-        <ol style="text-align:left; line-height:1.7;">
-            <li>Open a terminal in the <strong>plugins</strong> folder of SillyTavern / SillyBunny and run:<br>
-                <code style="user-select:all;">git clone -b Similharity-Plugin https://github.com/Cheesedozer/VectFox.git similharity</code><br>
-                <small>(No <code>npm install</code> needed — Similharity v3.4.0+ has zero external dependencies.)</small></li>
-            <li>In SillyTavern's <code>config.yaml</code>, set:<br>
-                <code style="user-select:all;">enableServerPlugins: true</code></li>
-            <li><strong>Restart SillyTavern.</strong></li>
-            <li>Click <strong>Check again</strong> below (or open VectFox → Diagnostics).</li>
-        </ol>
-        <p style="text-align:left;"><span id="vectfox_plugin_check_result"></span></p>
-    `;
+const ID = 'vectfox_plugin_guide_modal';
 
-    const popupPromise = callGenericPopup(html, POPUP_TYPE.TEXT, '', {
-        okButton: 'Close',
-        customButtons: ['Check again'],
-        wide: false,
+/** @returns {Promise<void>} Resolves when the window closes */
+export function showPluginSetupGuide() {
+    return new Promise(resolve => {
+        const root = openWindow({
+            id: ID,
+            title: 'Set up the server plugin',
+            subtitle: 'Needed for Qdrant, and to edit single entries.',
+            body: `
+                <p>Do this once, on the computer that runs SillyTavern or SillyBunny.</p>
+                <ol class="vf-steps">
+                    <li>Open a terminal in the <b>plugins</b> folder and run:
+                        <pre>git clone -b Similharity-Plugin https://github.com/Cheesedozer/VectFox.git similharity</pre></li>
+                    <li>In <b>config.yaml</b>, set:<pre>enableServerPlugins: true</pre></li>
+                    <li>Restart SillyTavern or SillyBunny.</li>
+                </ol>`,
+            footer: `<p id="vectfox_plugin_check_result" role="status"></p>
+                <button type="button" class="vf-btn vf-btn-main" id="vectfox_plugin_check">Check again</button>`,
+            onClose: resolve,
+        });
+        const check = root.querySelector('#vectfox_plugin_check');
+        const result = root.querySelector('#vectfox_plugin_check_result');
+        check.addEventListener('click', async () => {
+            check.disabled = true;
+            result.textContent = 'Checking…';
+            resetPluginAvailability();
+            const isThere = await checkPluginAvailable();
+            check.disabled = false;
+            result.textContent = 'Not found yet. Did you restart after installing it?';
+            if (!isThere) return;
+            toastr.success('The server plugin works.', 'VectFox');
+            await closeWindow(ID);
+        });
     });
-
-    // callGenericPopup resolves when ANY button is pressed — including custom
-    // ones. Loop so "Check again" re-probes and reopens instead of closing.
-    const result = await popupPromise;
-    if (result === 2) {
-        resetPluginAvailability();
-        const available = await checkPluginAvailable();
-        if (available) {
-            toastr.success('Similharity plugin detected — you\'re all set!', 'VectFox');
-        } else {
-            toastr.warning('Plugin still not reachable. Did you restart SillyTavern after installing?', 'VectFox');
-            return showPluginSetupGuide();
-        }
-    }
 }

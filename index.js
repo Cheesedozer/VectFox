@@ -32,11 +32,12 @@ import { migrateRemovedProviderSettings } from './core/providers.js';
 import AsyncUtils from './utils/async-utils.js';
 
 // VectFox modules - UI
-import { renderSettings, openDiagnosticsModal, refreshAutoSyncCheckbox } from './ui/ui-manager.js';
+import { applyAppearance } from './ui/console/appearance.js';
+import { mountCard } from './ui/console/card.js';
+import { renderSettings, refreshAutoSyncCheckbox } from './ui/ui-manager.js';
+import { openDiagnosticsModal } from './ui/diagnostics.js';
 import { progressTracker } from './ui/progress-tracker.js';
 import { askAboutRenamedLorebooks } from './ui/lorebook-rename-popup.js';
-import { initializeVisualizer } from './ui/chunk-visualizer.js';
-import { initializeDatabaseBrowser } from './ui/database-browser.js';
 import { initializeWorldInfoIntegration, injectSemanticLorebook } from './core/world-info-integration.js';
 import { installLorebookInvalidationHook } from './core/lorebook-invalidation.js';
 import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, ensureJiebaTwLoaded } from './core/bm25-scorer.js';
@@ -240,6 +241,10 @@ const defaultSettings = {
     eventbase_max_tokens_inject: 1500,            // Soft token budget for EventBase injection (0 = unlimited)
     eventbase_autosync_popup: false,              // Show popup toast when auto-sync extraction runs
     autosync_show_progress_modal: false,          // Show progress modal popup during auto-sync (default: silent)
+    // ─── VectFox window (ui/console/appearance.js) ──────────────────────
+    ui_preset: null,                              // The preset picked last; "Changed" in Settings compares with it
+    ui_theme: 'own',                              // 'own' | 'host' (the host's colours and font)
+    ui_motion: null,                              // 'full' | 'reduced' | 'off' (null = off when the device asks for less motion, else full)
     // ─── Logging (core/log.js) ──────────────────────────────────────────
     // Verbosity dropdown — single noise floor for the whole pipeline.
     // 'off' (default) | 'lifecycle' | 'verbose' | 'trace'. Errors/warnings
@@ -333,7 +338,7 @@ const defaultSettings = {
     // ─── Hidden / Power-User ────────────────────────────────────────────
     // SUPERADMIN MODE — no GUI toggle. Set to true by hand-editing settings.json
     // (the `vectfox` block under SillyTavern's extension_settings) to enable.
-    // When true, the Database Browser bypasses ALL persona / handle ID filtering
+    // When true, the Archive tab bypasses ALL persona / handle ID filtering
     // and shows EVERY collection on the server regardless of creatorHandle. Locking
     // a foreign collection then works normally. Intended for dev / debugging /
     // multi-persona admin scenarios. Do not expose in the UI — this is a tripwire,
@@ -652,21 +657,20 @@ jQuery(async () => {
     }
 
     // Render UI
-    renderSettings('extensions_settings2', settings, {
+    renderSettings(settings, {
+        defaults: defaultSettings,
         onVectorizeAll: onVectorizeAllClick,
         onPurge: onPurgeClick,
         onCleanupCorrupted: onCleanupCorruptedClick,
         onRunDiagnostics: onRunDiagnosticsClick,
     });
+    mountCard();
+    applyAppearance();
 
     // Initialize auto-sync checkbox state for current chat (if any)
     refreshAutoSyncCheckbox(settings);
 
     // Initialize visualizer
-    initializeVisualizer();
-
-    // Initialize database browser
-    initializeDatabaseBrowser(settings);
 
     // Initialize world info integration hooks
     initializeWorldInfoIntegration();
@@ -701,7 +705,7 @@ jQuery(async () => {
         } catch (err) {
             console.error('VectFox: Collection discovery failed after retries:', err.message);
             toastr.warning(
-                'Could not discover existing collections. Open Database Browser to refresh manually.',
+                'Could not discover existing collections. Open VectFox to look again.',
                 'VectFox: Collection Discovery Failed',
                 { timeOut: 10000 }
             );

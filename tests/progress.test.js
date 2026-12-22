@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
 vi.mock('../../../../extensions.js', () => ({ extension_settings: { vectfox: {} } }));
+// Looks up settings and the host's theme.
+vi.mock('../ui/console/appearance.js', () => ({ applyAppearance: () => {} }));
 
 import { progressTracker, setProgressDisplay } from '../core/progress.js';
 import { progressTracker as panel } from '../ui/progress-tracker.js';

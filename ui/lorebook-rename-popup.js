@@ -1,132 +1,35 @@
-/**
- * Warns before a generation that a vectorized lorebook was renamed or deleted
- * in the host, so the user can re-vectorize before stale content is injected.
- *
- * Popup close + generation-stop pattern mirrors core/tokenizer-lock.js.
- */
-
-import StringUtils from '../utils/string-utils.js';
-import { log } from '../core/log.js';
-import { openDatabaseBrowser } from './database-browser.js';
+/** Asks, before a message is sent, what to do when a saved lorebook was renamed or deleted in the host. */
+import { openArchive } from './console/console.js';
+import { button, esc } from './console/form.js';
+import { closeWindow, openWindow } from './console/shell.js';
 
 /**
  * @param {Array<{id: string, sourceName: string}>} mismatches
- * @returns {Promise<boolean>} True when the generation must stop, because the user chose to manage collections
+ * @returns {Promise<boolean>} True when the generation must stop, because the user wants to fix it first
  */
-export async function askAboutRenamedLorebooks(mismatches) {
-    if (await showLorebookRenameModal(mismatches) !== 'open_browser') return false;
-    openDatabaseBrowserForRename(); // waits for the popup to fade out; don't await
-    return true;
-}
-
-/**
- * Wait for ST's dialog.popup fade-out before opening anything behind it.
- * Mirrors the same function in core/tokenizer-lock.js — the popup resolves
- * immediately on button click but the CSS close animation runs for ~300ms.
- */
-async function waitForPopupsClosed(maxWaitMs = 1500) {
-    const start = Date.now();
-    while (Date.now() - start < maxWaitMs) {
-        const stillVisible = document.querySelectorAll('dialog.popup[open], dialog.popup[closing]').length;
-        if (stillVisible === 0) return;
-        await new Promise(r => setTimeout(r, 30));
-    }
-    // Last-resort: force-complete any survivors, then strip from DOM.
-    try {
-        const { Popup } = await import('../../../../../scripts/popup.js');
-        const survivors = (Popup?.util?.popups || []).slice();
-        for (const p of survivors) {
-            try { await p.completeCancelled(); } catch { /* tolerate */ }
-        }
-        document.querySelectorAll('dialog.popup[open], dialog.popup[closing]').forEach(d => {
-            try { d.close(); } catch {}
-            d.remove();
+export function askAboutRenamedLorebooks(mismatches) {
+    const id = 'vectfox_lorebook_rename_modal';
+    return new Promise(resolve => {
+        let stops = false;
+        const root = openWindow({
+            id,
+            title: 'A lorebook is gone',
+            size: 'small',
+            body: `
+                <p>VectFox still uses a saved copy of ${mismatches.length === 1 ? 'this lorebook, which was' : 'these lorebooks, which were'} renamed or deleted:</p>
+                <ul class="vf-rows">${mismatches.map(({ sourceName }) => `<li><b>${esc(sourceName)}</b></li>`).join('')}</ul>
+                <p>To fix it, delete the copy in the Archive and add the lorebook again.</p>`,
+            footer: `${button('vectfox_lorebook_rename_continue', 'Send anyway')}
+                <button type="button" class="vf-btn vf-btn-main" id="vectfox_lorebook_rename_open">Stop and open Archive</button>`,
+            onClose: () => {
+                resolve(stops);
+                if (stops) setTimeout(() => openArchive({ typeFilter: 'lorebook' })); // After the generation has stopped.
+            },
         });
-    } catch (e) {
-        log.warn('[LorebookRename] force-close fallback failed:', e?.message);
-    }
-}
-
-/**
- * Show a blocking center-screen popup listing mismatched lorebook collections.
- *
- * Returns:
- *   'open_browser' — user wants to open the Database Browser (caller must stop generation)
- *   'continue'     — user chose to proceed with stale content
- *
- * @param {Array<{id: string, sourceName: string}>} mismatches
- * @returns {Promise<'open_browser'|'continue'>}
- */
-async function showLorebookRenameModal(mismatches) {
-    const { callGenericPopup, POPUP_TYPE } = await import('../../../../popup.js');
-
-    const list = mismatches
-        .map(m => `<li><code>${StringUtils.escapeHtml(m.sourceName)}</code></li>`)
-        .join('');
-
-    const html = `
-        <h3>Lorebook Mismatch Detected</h3>
-        <p>The following vectorized lorebook(s) no longer match any lorebook in SillyTavern.
-        The lorebook may have been <strong>renamed or deleted</strong> after vectorization:</p>
-        <ul>${list}</ul>
-        <p>VectFox will inject stale vectorized content. To fix this, delete the stale
-        collection and re-vectorize the current lorebook.</p>
-        <hr style="margin: 1em 0;">
-        <ul>
-            <li><strong>Open Database Browser</strong> — stop generation and manage collections.</li>
-            <li><strong>Continue Anyway</strong> — inject stale content for this turn only.</li>
-        </ul>
-    `;
-
-    const choice = await callGenericPopup(html, POPUP_TYPE.TEXT, '', {
-        okButton: 'Continue Anyway',
-        cancelButton: null,
-        customButtons: ['Open Database Browser'],
+        root.querySelector('#vectfox_lorebook_rename_continue').addEventListener('click', () => closeWindow(id));
+        root.querySelector('#vectfox_lorebook_rename_open').addEventListener('click', () => {
+            stops = true;
+            void closeWindow(id);
+        });
     });
-
-    // callGenericPopup: true/1 = okButton (Continue Anyway), 2 = customButtons[0] (Open DB Browser)
-    if (choice === 2) return 'open_browser';
-    return 'continue';
-}
-
-/**
- * Open the VectFox Database Browser after waiting for the popup fade-out animation.
- * Must be called AFTER stopGeneration() so the browser opens into a clean state.
- */
-async function openDatabaseBrowserForRename() {
-    // Wait for the modal's CSS close animation to finish before opening the drawer.
-    // Same timing fix as openCjkTokenizerSetting() in tokenizer-lock.js.
-    await waitForPopupsClosed();
-
-    try {
-        openDatabaseBrowser();
-    } catch (e) {
-        log.warn('[LorebookRename] Could not open Database Browser:', e?.message);
-        // Fallback: scroll the Database Browser button into view so user can click it.
-        try {
-            if (typeof $ === 'undefined') return;
-            const $extToggle = $('#extensions-settings-button').children('.drawer-toggle').first();
-            const $extIcon = $extToggle.find('.drawer-icon').first();
-            if ($extToggle.length && $extIcon.hasClass('closedIcon')) {
-                $extToggle.trigger('click');
-            }
-            setTimeout(() => {
-                const $dbBtn = $('#VectFox_database_browser');
-                if ($dbBtn.length) {
-                    $dbBtn[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    $dbBtn.focus();
-                } else {
-                    try {
-                        toastr.info(
-                            'Open the Extensions drawer and click the VectFox Database Browser button.',
-                            'VectFox',
-                            { timeOut: 8000 },
-                        );
-                    } catch { /* toastr may not be available */ }
-                }
-            }, 150);
-        } catch (navErr) {
-            log.warn('[LorebookRename] Fallback navigation failed:', navErr?.message);
-        }
-    }
 }

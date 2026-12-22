@@ -498,7 +498,7 @@ async function discoverViaPlugin(settings) {
                 log.lifecycle(`   🛡️ Discovery filter excluded ${skippedCorruption} corrupted + ${skippedStFile} ST-native + ${skippedInternal} internal collection(s)`);
             }
             if (emptyCount > 0) {
-                log.verbose(`   ⚠️ ${emptyCount} empty collection(s) with 0 chunks (kept in registry — delete from DB Browser to clean up):`);
+                log.verbose(`   ⚠️ ${emptyCount} empty collection(s) with 0 chunks (kept in registry — delete them in the Archive to clean up):`);
                 emptyList.forEach(id => log.trace(`      - ${id}`));
             }
 
@@ -838,7 +838,7 @@ export async function doesChatHaveVectors(settings, overrideChatId, overrideUUID
  * @returns {Promise<object[]>} Array of collection objects
  */
 export async function loadAllCollections(settings, autoDiscover = true) {
-    log.trace('🐰 VectFox: Loading all collections for Database Browser...');
+    log.trace('🐰 VectFox: Loading all collections for the Archive...');
 
     // Clean up registry first (remove nulls and duplicates)
     cleanupCollectionRegistry();
@@ -992,10 +992,10 @@ export async function loadAllCollections(settings, autoDiscover = true) {
         }
     }
 
-    log.trace(`\n✅ VectFox: Loaded ${collections.length} non-empty collections for Database Browser`);
+    log.trace(`\n✅ VectFox: Loaded ${collections.length} non-empty collections for the Archive`);
     if (collections.length === 0 && registry.length > 0) {
         log.trace(`⚠️ VectFox: ${registry.length} collections in registry but all are empty!`);
-        log.trace(`   💡 Collections need to have vectorized chunks to appear in Database Browser`);
+        log.trace(`   💡 Collections need to have vectorized chunks to appear in the Archive`);
         log.trace(`   💡 Try vectorizing your chat or content first`);
     } else if (collections.length === 0 && registry.length === 0) {
         log.trace(`ℹ️ VectFox: No collections registered yet`);

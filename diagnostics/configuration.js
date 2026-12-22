@@ -41,7 +41,7 @@ export function checkChatEnabled(settings) {
         return {
             name: 'RAG Query Status',
             status: 'warning',
-            message: 'No collections enabled for querying. Vectorize a chat or enable a collection in the Database Browser.',
+            message: 'No collections enabled for querying. Vectorize a chat or enable a collection in the Archive.',
             fixable: false,
         };
     }
@@ -303,7 +303,7 @@ export async function checkCollectionRegistryStatus(settings) {
             return {
                 name: 'Collection Registry',
                 status: 'warning',
-                message: 'Registry empty. Collections will auto-discover on first message. Open Database Browser to populate now.',
+                message: 'Registry empty. Collections will auto-discover on first message. Open VectFox to populate now.',
                 category: 'configuration'
             };
         }

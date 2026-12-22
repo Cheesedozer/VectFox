@@ -7,7 +7,7 @@
     "js": "index.js",
     "css": "vectfox.css",
     "author": "Kritblade / Cheesedozer",
-    "version": "4.8.0",
+    "version": "5.0.0",
     "homePage": "https://github.com/Cheesedozer/VectFox",
     "description": "Long-term memory & RAG for SillyTavern and SillyBunny with EventBase extraction, Qdrant hybrid search, Wiki Picker, Auto-Reformat, and Agent Mode",
     "auto_update": true,
