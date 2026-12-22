@@ -36,8 +36,11 @@ Three rules still apply:
   `eventbase_failed_windows`): the tip, the last-window check and the auto-sync
   marker all assume everything before them is done, so nothing else brings it
   back. Auto-Sync gives up on a window after three failed runs; Continue
-  doesn't. `tests/eventbase-workflow.test.js` is the safety net for splitting
-  the workflow.
+  doesn't.
+- **EventBase ingestion is three files:** `eventbase-workflow.js` (the run, and
+  retrieval), `eventbase-windows.js` (which windows to extract) and
+  `eventbase-batches.js` (extract, insert, mark). `tests/eventbase-workflow.test.js`
+  tests them together through the public functions.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
@@ -187,9 +190,8 @@ the exports `collection-ids.js` imports.
 
 ### 3.4 Small idioms
 
-- `_simpleHash` (eventbase-extractor) and `_djb2` (eventbase-workflow) are
-  byte-identical. The "circular dep" comment is wrong — the workflow already
-  imports the extractor — so these could be merged.
+- `_simpleHash` (eventbase-extractor) and `_djb2` (eventbase-windows) are
+  byte-identical and could be merged.
 - Snippet builders disagree on order: `eventbase-store.js` slices then
   normalises whitespace; `prompts-i18n.js` normalises then slices.
 - ~12 inline clamps, ~8 score-desc comparators, ~17 truncate-with-ellipsis
@@ -205,7 +207,6 @@ the exports `collection-ids.js` imports.
 
 | Lines | Function |
 |---|---|
-| 760 | `eventbase-workflow.js` `runEventBaseIngestion` |
 | 366 | `eventbase-retrieval.js` `retrieveEvents` |
 | 321 | `content-vectorization.js` `vectorizeContent` |
 | 311 | `chat-vectorization.js` `rearrangeChat` |

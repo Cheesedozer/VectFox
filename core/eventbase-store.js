@@ -768,7 +768,7 @@ export async function ensureEventBaseIndexes(settings) {
 // Qdrant — a 40% silent data loss rate. Widening to 53 bits eliminates this
 // class of bug for any realistically-sized collection (birthday-bound collision
 // at ~1.3M points vs ~93k for 32-bit). Combined with the post-insert count
-// verification in eventbase-workflow.js _finalizeBatch, any future silent loss
+// verification in eventbase-workflow.js _verifyStored, any future silent loss
 // surfaces as a fatal popup instead of accumulating quietly.
 function _eventHash(id) {
     let h1 = 5381;
