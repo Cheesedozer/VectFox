@@ -2,7 +2,7 @@
 
 > *Persistent memory for long-running roleplay stories.* VectFox combines LLM-extracted story events, native Qdrant hybrid search, a built-in Wiki Picker & Auto-Reformat pipeline, and a fast unified Database Browser.
 
-![Version](https://img.shields.io/badge/version-4.5.0-orange) ![License](https://img.shields.io/badge/license-GPLv3-blue) ![Status](https://img.shields.io/badge/status-Active-brightgreen)
+![Version](https://img.shields.io/badge/version-4.8.0-orange) ![License](https://img.shields.io/badge/license-GPLv3-blue) ![Status](https://img.shields.io/badge/status-Active-brightgreen)
 
 **Languages:** **English** | [繁體中文](README_ZH.md) | [日本語](README_JP.md) | [한국어](README_KR.md) *(translations reflect an earlier release and may lag behind English)*
 
