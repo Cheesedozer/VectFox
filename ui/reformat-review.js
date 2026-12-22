@@ -342,7 +342,7 @@ function _existingUpdateCardHtml(upd) {
             <div class="vectfox-rr-card-header">
                 <label class="checkbox_label">
                     <input type="checkbox" class="vectfox-rr-update-toggle" ${upd._accepted ? 'checked' : ''} />
-                    <span>Apply update to existing collection (${_escapeHtml(upd.collectionId)})</span>
+                    <span>Add to the stored entry in ${_escapeHtml(upd.collectionId)}. Off: keep as a new entry</span>
                 </label>
                 <span class="vectfox-rr-entry-type">${_escapeHtml(upd.action === 'update_existing' ? 'supersede' : 'merge')}</span>
             </div>
@@ -553,6 +553,7 @@ function _bindEvents() {
     $('#vectfox_rr_accept').off('click').on('click', () => {
         const accepted = _records.filter(r => r._accepted && r.name && r.body);
         const acceptedUpdates = _updates.filter(u => u._accepted && u.updatedEntry?.body);
+        accepted.push(..._updates.filter(u => !acceptedUpdates.includes(u)).map(u => u.sourceEntry));
 
         if (accepted.length === 0 && acceptedUpdates.length === 0) {
             toastr.warning('No entries were kept — nothing to accept. Check at least one entry, or use Discard.', 'VectFox');

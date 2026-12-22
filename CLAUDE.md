@@ -150,10 +150,13 @@ Three rules still apply:
   'names' kept 100% but restated 27% of sentences. The default is 'full'
   (optimized for Claude Haiku 5.5 and stronger models); nothing auto-detects
   small models yet.
-- **Auto-Reformat never finds duplicates in existing collections:**
-  `core/reformat-dedup.js` reads `res.items`, but `queryCollection` returns
-  `{ hashes, metadata }`, so the check against chosen collections compares with
-  nothing. Its unit tests return a plain array. Not fixed yet.
+- **Auto-Reformat's check against existing collections compares similarity,
+  never the search score** (`_findSimilarStored`): searches with keywords return
+  ranks, and 0.96 or more is skipped as an exact duplicate. It had found nothing
+  until 5.0. An update goes to the collection's own backend, and a changed text
+  gives the entry a new hash (`applyExistingUpdates`). New facts whose update is
+  declined, fails or would overwrite another one become an entry of their own.
+  The thresholds are unmeasured on real existing collections.
 - **The coverage check is report-only.** The per-batch repair call was
   removed: with it off, recall was unchanged, and its "missing facts" were
   mostly "See also" lines and paraphrased words, which produced junk and

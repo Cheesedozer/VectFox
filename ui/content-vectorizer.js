@@ -27,7 +27,7 @@ import { getOpenRouterApiKey } from '../core/api-keys.js';
 import StringUtils from '../utils/string-utils.js';
 import { getCharacterLockKey } from '../core/collection-metadata.js';
 import { resolveEffectiveSettings, findUnfinishedCollection, continueVectorization } from '../core/content-vectorization.js';
-import { buildArchiveEventCollectionId } from '../core/collection-ids.js';
+import { buildArchiveEventCollectionId, COLLECTION_PREFIXES } from '../core/collection-ids.js';
 import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
 import { openTextCleaningManager } from './text-cleaning-manager.js';
 import { getCleaningSettings } from '../core/text-cleaning.js';
@@ -962,6 +962,8 @@ function renderReformatSection() {
             const merged = resolveEffectiveSettings(currentSettings);
             const listing = (getCollectionListing(merged) || []).filter(item =>
                 item?.collectionId && item.meta?.contentType !== 'chat'
+                // Events are not entries: merging into them would break them.
+                && ![COLLECTION_PREFIXES.VECTFOX_EVENTBASE, COLLECTION_PREFIXES.VECTFOX_ARCHIVE_EVENT].some(prefix => item.collectionId.startsWith(prefix))
             );
             const sel = $('#vectfox_cv_reformat_dedup_collections');
             if (!sel.length) return;
@@ -972,8 +974,8 @@ function renderReformatSection() {
             }
             for (const item of listing) {
                 const label = `${item.meta?.sourceName || item.collectionId} [${item.meta?.contentType || 'collection'}]`;
-                const opt = $('<option>').val(item.collectionId).text(label);
-                if (selectedDedupCols.has(item.collectionId)) opt.prop('selected', true);
+                const opt = $('<option>').val(item.registryKey).text(label);
+                if (selectedDedupCols.has(item.registryKey)) opt.prop('selected', true);
                 sel.append(opt);
             }
         } catch (err) {
@@ -1255,6 +1257,7 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
         const isCompletelyClean = combinedWarnings.length === 0
             && failedBatchIndices.length === 0
             && conflicts.length === 0
+            && toUpdateExisting.length === 0 // Changes to stored entries are always shown first.
             && !hasFlaggedChunks;
 
         if (autoAcceptClean && isCompletelyClean && !result.aborted) {
@@ -1331,8 +1334,29 @@ async function _finalizeReformatAccept({ acceptedRecords, toUpdateExisting = [],
         const maxBodyChars = mergedSettings.reformat_max_body_chars || 3500;
         const previous = getReformatCache(sourceHash);
 
+        // Facts that belong to entries of other collections go there. What can't be written becomes an entry of its own.
+        const records = [...acceptedRecords];
+        if (toUpdateExisting.length > 0) {
+            const { applyExistingUpdates } = await import('../core/reformat-dedup.js');
+            const { updated, failed } = await applyExistingUpdates(toUpdateExisting, mergedSettings);
+            records.push(...failed.map(update => update.sourceEntry));
+            if (updated > 0) {
+                announceNewContent();
+                toastr.success(`Added new facts to ${updated} stored ${updated === 1 ? 'entry' : 'entries'}`, 'VectFox');
+            }
+            if (failed.length > 0) {
+                toastr.warning(`${failed.length} stored ${failed.length === 1 ? 'entry' : 'entries'} could not be updated. The new facts become entries of their own instead.`, 'VectFox', { timeOut: 10000 });
+            }
+        }
+        if (records.length === 0) {
+            currentSettings.reformat = null;
+            renderReformatSection();
+            toastr.info('Everything is already in your other collections, so there is nothing left to vectorize.', 'VectFox', { timeOut: 10000 });
+            return;
+        }
+
         const shapedChunks = [];
-        for (const record of acceptedRecords) {
+        for (const record of records) {
             const expanded = await expandOversizedChunk(record, maxBodyChars);
             const canReuseVector = expanded.length === 1
                 && !record._editedInReview
@@ -1364,41 +1388,6 @@ async function _finalizeReformatAccept({ acceptedRecords, toUpdateExisting = [],
             }
         }
         shapedChunks.forEach(c => { c.metadata.totalChunks = shapedChunks.length; });
-
-        // Apply cross-collection dedup updates (merge_into_existing / update_existing)
-        // directly onto their existing vector points so duplicates are not created.
-        if (Array.isArray(toUpdateExisting) && toUpdateExisting.length > 0) {
-            try {
-                const { updateChunkText, updateChunkMetadata } = await import('../core/core-vector-api.js');
-                let updatedOk = 0;
-                let updatedFailed = 0;
-                for (const upd of toUpdateExisting) {
-                    if (!upd?.collectionId || upd.hash == null || !upd.updatedEntry) continue;
-                    try {
-                        const nextText = buildStoredText(upd.updatedEntry);
-                        await updateChunkText(upd.collectionId, upd.hash, nextText, mergedSettings);
-                        await updateChunkMetadata(upd.collectionId, upd.hash, {
-                            ...(upd.updatedEntry.metadata || {}),
-                            name: upd.updatedEntry.name,
-                            entryName: upd.updatedEntry.name,
-                            aliases: upd.updatedEntry.aliases,
-                            keywords: upd.updatedEntry.keywords,
-                            relationships: upd.updatedEntry.relationships,
-                            ...(upd.contradictionNote ? { contradictionNote: upd.contradictionNote } : {}),
-                        }, mergedSettings);
-                        updatedOk++;
-                    } catch (updErr) {
-                        updatedFailed++;
-                        console.warn(`[Auto-Reformat Dedup] Failed updating existing point ${upd.collectionId}#${upd.hash}:`, updErr);
-                    }
-                }
-                if (updatedOk > 0) {
-                    toastr.success(`Updated ${updatedOk} existing entry/entries across prior collection(s)${updatedFailed ? ` (${updatedFailed} failed)` : ''}.`, 'VectFox');
-                }
-            } catch (err) {
-                console.warn('[Auto-Reformat Dedup] Could not apply existing-collection updates:', err);
-            }
-        }
 
         const providerModel = `${mergedSettings.reformat_provider || mergedSettings.summarize_provider || 'openrouter'}:${mergedSettings.reformat_model || mergedSettings.summarize_model || ''}`;
 
