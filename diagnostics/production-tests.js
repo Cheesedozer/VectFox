@@ -14,7 +14,7 @@ import { getEmbeddingRequestParams } from '../core/providers.js';
 import { unregisterCollection } from '../core/collection-loader.js';
 import { reciprocalRankFusion, weightedCombination } from '../core/hybrid-search.js';
 import { extractTextKeywords, extractLorebookKeywords } from '../core/keyword-boost.js';
-import { applyQueryKeywordBoost } from '../core/chat-vectorization.js';
+import { applyQueryKeywordBoost } from '../core/chunk-selection.js';
 
 const CHAT_NOT_APPLICABLE_MESSAGE = 'Not applicable (EventBase mode — chat is not stored as a chunk collection)';
 

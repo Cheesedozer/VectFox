@@ -165,7 +165,7 @@ const CONDITION_TYPES = [
   { value: "emotion", label: "Emotion", desc: "Detect emotional tone" },
   { value: "isGroupChat", label: "Group Chat", desc: "Group vs 1-on-1 chat" },
   { value: "generationType", label: "Generation Type", desc: "Normal, swipe, continue, etc." },
-  { value: "lorebookActive", label: "Lorebook Active", desc: "Check if lorebook entry is active" },
+  { value: "lorebookActive", label: "Lorebook Active", desc: "The lorebook or entry was active in the previous message" },
   { value: "swipeCount", label: "Swipe Count", desc: "Swipes on last message" },
   { value: "timeOfDay", label: "Time of Day", desc: "Real-world time window" },
   { value: "randomChance", label: "Random Chance", desc: "Probabilistic activation" },
@@ -1154,7 +1154,8 @@ function _bindConditionRuleEvents() {
 
     const entryUid = $entrySelect.val();
     const valueToAdd = entryUid ? `${worldName}:${entryUid}` : worldName;
-    const currentValues = $hidden.val() ? String($hidden.val()).split(",").filter(Boolean) : [];
+    // From the rule, not the hidden field: names can contain commas.
+    const currentValues = [...(editorState.conditions.rules[idx].settings?.values || [])];
     if (currentValues.includes(valueToAdd)) {
       toastr.info("Already added", "VectFox");
       return;
@@ -1189,9 +1190,7 @@ function _bindLorebookRemoveButtons() {
       const valueToRemove = $(this).attr("data-value");
       const $hidden = $(`#vectfox_conditions_list input[data-field="values"][data-rule-index="${idx}"]`);
 
-      const next = $hidden.val()
-        ? String($hidden.val()).split(",").filter((v) => v && v !== valueToRemove)
-        : [];
+      const next = (editorState.conditions.rules[idx]?.settings?.values || []).filter((v) => v !== valueToRemove);
       $hidden.val(next.join(","));
       if (editorState.conditions.rules[idx]?.settings) {
         editorState.conditions.rules[idx].settings.values = next;

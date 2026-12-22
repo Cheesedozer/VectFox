@@ -6,7 +6,7 @@
  * injected: joining the stored parts of one Auto-Reformat entry back into the
  * whole entry, dropping chunks whose text is already in the list, and capping
  * the total. No ST dependencies, so they are unit-tested directly;
- * core/chat-vectorization.js does the backend lookups around them.
+ * core/chunk-selection.js does the backend lookups around them.
  * ============================================================================
  */
 
@@ -175,19 +175,27 @@ export function dropRepeatedChunks(chunks) {
 }
 
 /**
- * Keeps the `max` best-scoring chunks, in their existing order. Each enabled
- * collection contributes up to Top K chunks, so without this the total grows
- * with the number of collections. 0 or less means no limit.
- * @param {object[]} chunks
- * @param {number} max
- * @returns {{kept: object[], dropped: object[]}}
+ * Order chunks by what may use up the injection limits first: the best score,
+ * with each chunk's force-linked targets right behind it. A target is worth
+ * nothing without the chunk that links to it, and must not lose its place to a
+ * lower-scoring one.
+ * @param {object[]} chunks `forceTargets` lists targets as "collectionId:hash"
+ * @returns {object[]} The same chunks
  */
-export function capChunks(chunks, max) {
-    const list = Array.isArray(chunks) ? chunks : [];
-    const limit = Math.floor(Number(max));
-    if (!(limit > 0) || list.length <= limit) return { kept: list, dropped: [] };
-    const ranked = list.map((chunk, i) => ({ chunk, i }))
-        .sort((a, b) => ((b.chunk.score ?? 0) - (a.chunk.score ?? 0)) || (a.i - b.i));
-    const keep = new Set(ranked.slice(0, limit).map(r => r.chunk));
-    return { kept: list.filter(c => keep.has(c)), dropped: list.filter(c => !keep.has(c)) };
+export function rankChunks(chunks) {
+    const byKey = new Map(chunks.map(chunk => [`${chunk.collectionId}:${chunk.hash}`, chunk]));
+    const targetsOf = chunk => (chunk.forceTargets || []).map(key => byKey.get(key)).filter(Boolean);
+    const linked = new Set(chunks.flatMap(targetsOf));
+
+    const ranked = new Set();
+    const place = (chunk) => {
+        if (ranked.has(chunk)) return;
+        ranked.add(chunk);
+        targetsOf(chunk).forEach(place);
+    };
+    [...chunks].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+        // Fetched only because of a link: its score says nothing.
+        .filter(chunk => !(chunk.forceLinked && linked.has(chunk)))
+        .forEach(place);
+    return [...ranked];
 }

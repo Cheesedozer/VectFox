@@ -45,6 +45,19 @@ Three rules still apply:
   the order of steps, `retrieveEvents`) and `eventbase-ranking.js` (filter,
   score, de-duplicate; no I/O). `tests/eventbase-retrieval.test.js` tests them
   together.
+- **Retrieval before a generation starts in `rearrangeChat`**
+  (`chat-vectorization.js`). Its ChunkBase part is `chunk-retrieval.js` (which
+  collections, what they return), `chunk-selection.js` (`selectChunks`: which
+  chunks survive) and `chunk-injection.js` (write into the prompt).
+  `tests/chunk-injection.test.js` tests them together.
+- **A chunk score of 0 or none counts as 1.0** (`queryAndMergeCollections`) on
+  purpose: Standard without the plugin reports no scores.
+- **"Lorebook Active" rules see the previous message's entries**
+  (`generation-turn.js`). The host scans lorebooks after its generate
+  interceptors, and a scan of our own is not free of side effects: even a dry
+  run uses up entries other extensions force-activated.
+- **Every retrieval path must check that its turn is still the newest before it
+  writes a prompt** (`isCurrent`): a stopped generation's search keeps running.
 - **Content vectorizing (everything but chat) is three files:**
   `content-vectorization.js` (the run, `vectorizeContent`), `content-sources.js`
   (load and clean) and `content-chunks.js` (split, keywords, metadata, hash).
@@ -225,7 +238,6 @@ the exports `collection-ids.js` imports.
 
 | Lines | Function |
 |---|---|
-| 311 | `chat-vectorization.js` `rearrangeChat` |
 | 259 | `api-keys.js` `migrateLegacyApiKeys` (transient; deletion candidate) |
 | 252 | `collection-export.js` `importCollection` |
 | 239 | `wiki-search-index.js` `createWikiIndex` |

@@ -24,6 +24,7 @@ import { debounce_timeout } from '../../../constants.js';
 
 // VectFox modules - Core
 import { synchronizeChat, rearrangeChat, vectorizeAll } from './core/chat-vectorization.js';
+import { startTurn } from './core/generation-turn.js';
 import { migrateOldEnabledKeys, migrateLegacyCharacterLocks } from './core/collection-metadata.js';
 import { discoverExistingCollections, cleanupCorruptedCollections } from './core/collection-loader.js';
 import { migrateLegacyApiKeys } from './core/api-keys.js';
@@ -359,11 +360,14 @@ const onChatEvent = debounce(async () => await moduleWorker.update(), debounce_t
  * Generation interceptor - retrieves lorebook entries, then chat memory and other content
  */
 async function vectfox_rearrangeChat(chat, _contextSize, abort, type) {
-    const stopped = await injectSemanticLorebook(type);
+    const isCurrent = startTurn(type);
+    const stopped = await injectSemanticLorebook(type, isCurrent);
     if (stopped) {
         abort(true);
         return;
     }
+    // The user stopped and sent again while the lorebook search was running.
+    if (!isCurrent()) return;
     await rearrangeChat(chat, getSettings(), type);
 }
 

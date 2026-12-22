@@ -51,7 +51,7 @@ async function _invalidateCorpusStats(collectionId, reason) {
 
 /**
  * Session cache for getSavedHashes(collectionId, settings, includeMetadata=true) —
- * the full-collection metadata variant used by chat-vectorization.js's
+ * the full-collection metadata variant used by chunk-retrieval.js's
  * expandSummaryChunks/fetchForceLinkedChunks on every message retrieval that
  * surfaces a summary/force-linked chunk. Uncached, that call downloads the
  * ENTIRE collection (hashes via backend.getSavedHashes + a second full

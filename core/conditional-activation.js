@@ -726,31 +726,13 @@ function evaluateSwipeCountCondition(rule, context) {
  */
 function evaluateLorebookActiveCondition(rule, context) {
     const settings = rule.settings || { values: [rule.value || ''], matchType: 'any' };
-    const targetEntries = settings.values || [];
-    const matchType = settings.matchType || 'any';
-    const activeEntries = context.activeLorebookEntries || [];
-
-    if (matchType === 'all') {
-        // All entries must be active
-        return targetEntries.every(target => {
-            const targetLower = target.toLowerCase();
-            return activeEntries.some(entry => {
-                const entryKey = (entry.key || '').toLowerCase();
-                const entryUid = String(entry.uid || '').toLowerCase();
-                return entryKey.includes(targetLower) || entryUid === targetLower;
-            });
-        });
-    } else {
-        // Any entry active (default)
-        return targetEntries.some(target => {
-            const targetLower = target.toLowerCase();
-            return activeEntries.some(entry => {
-                const entryKey = (entry.key || '').toLowerCase();
-                const entryUid = String(entry.uid || '').toLowerCase();
-                return entryKey.includes(targetLower) || entryUid === targetLower;
-            });
-        });
-    }
+    // The rule editor saves "Lorebook" or "Lorebook:uid".
+    const active = new Set((context.activeLorebookEntries || [])
+        .flatMap(({ world, uid }) => [world, `${world}:${uid}`])
+        .map(value => String(value).toLowerCase()));
+    const isActive = target => active.has(String(target).toLowerCase());
+    const targets = settings.values || [];
+    return settings.matchType === 'all' ? targets.every(isActive) : targets.some(isActive);
 }
 
 /**
@@ -1073,7 +1055,7 @@ export function validateConditionRule(rule) {
         case 'lorebookActive':
             const lbValues = rule.settings?.values || [rule.value];
             if (lbValues.length === 0 || lbValues.every(v => !v || v.trim() === '')) {
-                errors.push('Lorebook entry key or UID cannot be empty');
+                errors.push('Choose at least one lorebook or entry');
             }
             break;
 

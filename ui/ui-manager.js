@@ -3790,7 +3790,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         });
 
     // Injection debug toggle — drives debug_domain.injection, the unified
-    // log.domain('injection') gate for BOTH ChunkBase (chat-vectorization.js)
+    // log.domain('injection') gate for BOTH ChunkBase (chunk-injection.js)
     // and EventBase (eventbase-workflow.js) injection diagnostics.
     $('#VectFox_injection_debug_logging')
         .prop('checked', settings.debug_domain?.injection || false)

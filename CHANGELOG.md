@@ -22,6 +22,10 @@
 - **Automatic lorebook re-indexing keeps the book's locks, name, triggers and on/off state.** It used to lock the book to whichever character or chat was open, and turned a paused book back on.
 - **Web pages are saved under their title** instead of "url". Pages you already saved keep the old name.
 - **Empty content shows an error** instead of storing the text "[object Object]".
+- **"Lorebook Active" rules work.** They never matched before. They look at the entries that were active in the previous message, because the lorebook scan for the current one runs after VectFox.
+- **Force-linked entries are no longer the first to go** when the chunk or size limit is reached. They now take their place right behind the entry that links to them.
+- **An entry found through several summaries keeps its best score.** It used to get the lowest and could be dropped.
+- **Stopping and sending again no longer mixes in the old search's results.**
 
 ## 4.5.0
 
