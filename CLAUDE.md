@@ -48,19 +48,14 @@ Three rules still apply:
 - **Content vectorizing (everything but chat) is three files:**
   `content-vectorization.js` (the run, `vectorizeContent`), `content-sources.js`
   (load and clean) and `content-chunks.js` (split, keywords, metadata, hash).
-- **Open content vectorizing defects** (the first three are pinned by the "known
-  defects" block in `tests/content-vectorization-pipeline.test.js`):
-  - Content that is empty after text cleaning is stored as "[object Object]"
-    (`prepared.text || prepared` in `chunkContent`).
-  - Web pages get the source name "url" and chunk source "Unknown": their name
-    is in `source.title`.
-  - A stopped or failed insert leaves its chunks in the database, locked and
-    active, but without a name or registration, so running it again adds a
-    second collection. Stop also shows a "Failed to write embeddings" error.
-  - Continue only shows for chats, so `continueMode` can't be reached from the
-    UI. It would also save the number of new chunks as `chunkCount`.
-  - `reindexLorebookNow` deletes a collection's locks with it, and the new one
-    is locked to whatever character or chat is open at that moment.
+- **A content collection gets its name, lock and registration before the
+  insert**, with `unfinished` in its metadata until every chunk is stored.
+  Continue finishes that run with the choices stored there, and refuses when
+  `runHash` shows that the content or a setting has changed. Collections left
+  by a stopped run of 4.5.0 or earlier have no such marker, so Continue can't
+  find them.
+- **`reindexLorebookNow` passes the old metadata on** (`keepMeta`): locks,
+  triggers, name and on/off. It still deletes before it inserts.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI

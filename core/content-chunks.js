@@ -18,6 +18,7 @@ import {
 } from './keyword-boost.js';
 import { stripLeadingEntryTitle } from './lorebook-content-preparer.js';
 import { extractGlossary, injectGlossary } from './glossary-extractor.js';
+import { getSourceName } from './content-sources.js';
 import { getReformatCache } from './reformat-store.js';
 import { getStringHash } from '../../../../utils.js';
 import { log } from './log.js';
@@ -94,7 +95,7 @@ export async function chunkContent(contentType, type, prepared, settings, source
         && Array.isArray(prepared.entries) && prepared.entries.length > 0;
     const chunks = perEntry
         ? await _chunkLorebookEntries(prepared.entries, options)
-        : await chunkText(prepared.text || prepared, options);
+        : await chunkText(prepared.text ?? prepared, options);
     return { chunks, fromReformat: false };
 }
 
@@ -276,7 +277,7 @@ export function enrichChunks(chunks, contentType, source, settings, preparedCont
                 // clobber the real entryName resolved from preparedContent.entries.
                 ...(chunk.metadata || {}),
                 contentType,
-                sourceName: source.name || source.filename || 'Unknown',
+                sourceName: getSourceName(source, 'Unknown'),
                 ...(resolvedName ? { name: resolvedName } : {}),
                 entryName,
                 entryUid,

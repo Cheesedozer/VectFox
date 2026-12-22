@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     getSavedHashes: vi.fn(async () => []),
     purgeVectorIndex: vi.fn(async () => {}),
     saveChunkMetadata: vi.fn(),
+    getCollectionMeta: vi.fn(() => ({})),
     setCollectionMeta: vi.fn(),
     setCollectionLock: vi.fn(),
     setCollectionCharacterLock: vi.fn(),
@@ -47,6 +48,7 @@ vi.mock('../core/core-vector-api.js', () => ({
 }));
 
 vi.mock('../core/collection-metadata.js', () => ({
+    getCollectionMeta: mocks.getCollectionMeta,
     setCollectionMeta: mocks.setCollectionMeta,
     setCollectionLock: mocks.setCollectionLock,
     setCollectionCharacterLock: mocks.setCollectionCharacterLock,
@@ -56,6 +58,7 @@ vi.mock('../core/collection-metadata.js', () => ({
 
 vi.mock('../core/collection-loader.js', () => ({
     registerCollection: mocks.registerCollection,
+    getCollectionListing: vi.fn(() => []),
 }));
 
 vi.mock('../backends/backend-manager.js', () => ({
@@ -172,14 +175,16 @@ describe('vectorizeContent', () => {
         mocks.insertVectorItems.mockResolvedValue(undefined);
     });
 
-    it('inserts the chunks, then stores what is needed to find the collection again', async () => {
+    it('names and registers the collection before inserting, and marks it finished after', async () => {
         const result = await run();
         expect(result).toEqual({ success: true, chunkCount: 2, collectionId: ID });
         expect(texts()).toEqual(['First part.', 'Second part.']);
         expect(mocks.setCollectionMeta).toHaveBeenCalledWith(KEY, expect.objectContaining({
-            contentType: 'document', sourceName: 'Bible', sourceType: 'paste', scope: 'character', chunkCount: 2,
+            contentType: 'document', sourceName: 'Bible', sourceType: 'paste', scope: 'character',
         }));
+        expect(mocks.setCollectionMeta).toHaveBeenLastCalledWith(KEY, { chunkCount: 2, unfinished: null });
         expect(mocks.registerCollection).toHaveBeenCalledWith(KEY);
+        expect(mocks.registerCollection.mock.invocationCallOrder[0]).toBeLessThan(mocks.insertVectorItems.mock.invocationCallOrder[0]);
         expect(progressTracker.complete).toHaveBeenCalledWith(true, 'Vectorized 2 chunks');
     });
 
@@ -247,7 +252,7 @@ describe('vectorizeContent', () => {
             mocks.getSavedHashes.mockResolvedValue(['First part.', 'Second part.'].map(getStringHash));
             expect(await run({ continueMode: true })).toEqual({ success: true, chunkCount: 0, collectionId: ID });
             expect(mocks.insertVectorItems).not.toHaveBeenCalled();
-            expect(mocks.setCollectionMeta).not.toHaveBeenCalled();
+            expect(mocks.setCollectionMeta.mock.calls).toEqual([[KEY, { chunkCount: 2, unfinished: null }]]);
         });
 
         it('inserts everything when the stored chunks can\'t be read', async () => {
@@ -276,11 +281,12 @@ describe('vectorizeContent', () => {
             expect(progressTracker.updateEmbeddingProgress).toHaveBeenCalledTimes(1);
         });
 
-        it('reports a failed insert and does not register the collection', async () => {
+        it('reports a failed insert and leaves the collection marked unfinished', async () => {
             mocks.insertVectorItems.mockRejectedValue(new Error('disk full'));
             await expect(run()).rejects.toThrow('disk full');
             expect(progressTracker.complete).toHaveBeenCalledWith(false, 'Vectorization failed');
-            expect(mocks.registerCollection).not.toHaveBeenCalled();
+            expect(mocks.setCollectionMeta).toHaveBeenCalledTimes(1);
+            expect(mocks.setCollectionMeta.mock.calls[0][1].unfinished).toBeTruthy();
         });
 
         it('still tries the insert when the backend check fails', async () => {
@@ -289,26 +295,30 @@ describe('vectorizeContent', () => {
         });
     });
 
-    // Current behaviour that is wrong; fixing it means changing these on purpose.
-    describe('known defects', () => {
-        it('stores "[object Object]" when text cleaning leaves nothing', async () => {
-            await run({ source: { content: '   ' } });
-            expect(texts()).toEqual(['[object Object]']);
-        });
-
-        it('names every web page "url"', async () => {
-            await run({ contentType: 'url', source: { type: 'url', name: undefined, title: 'My page', url: 'http://x.y' } });
-            expect(mocks.setCollectionMeta.mock.calls[0][1].sourceName).toBe('url');
-        });
-
-        it('leaves a stopped run locked but without a name or registration', async () => {
-            mocks.insertVectorItems.mockRejectedValue(Object.assign(new Error('Vectorization stopped by user'), { name: 'AbortError' }));
-            await expect(run()).rejects.toThrow();
-            expect(mocks.setCollectionCharacterLock).toHaveBeenCalled();
+    describe('regressions', () => {
+        it.each(['document', 'url', 'wiki', 'youtube'])('stores nothing when a %s is empty or cleaned to nothing', async (contentType) => {
+            for (const content of ['', '   ']) {
+                await expect(run({ contentType, source: { type: contentType === 'document' ? 'paste' : contentType, content } })).rejects.toThrow('Nothing to vectorize');
+            }
+            expect(mocks.insertVectorItems).not.toHaveBeenCalled();
             expect(mocks.setCollectionMeta).not.toHaveBeenCalled();
-            expect(mocks.registerCollection).not.toHaveBeenCalled();
-            // and shows an error for what the user asked for
-            expect(toastr.error).toHaveBeenCalledWith('Failed to write embeddings: Vectorization stopped by user', 'VectFox');
+        });
+
+        it('names a web page after its title', async () => {
+            await run({ contentType: 'url', source: { type: 'url', name: undefined, title: 'My page', url: 'http://x.y' } });
+            expect(mocks.setCollectionMeta.mock.calls[0][1].sourceName).toBe('My page');
+            expect(inserted()[0].metadata.sourceName).toBe('My page');
+        });
+
+        it('treats a stop wrapped in another error as a stop, without an error notice', async () => {
+            const controller = new AbortController();
+            mocks.insertVectorItems.mockImplementation(async () => {
+                controller.abort('user-stop');
+                throw new Error('2/2 parallel inserts in wave failed — first failure: Error: user-stop');
+            });
+            await expect(run({ abortSignal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+            expect(progressTracker.complete).toHaveBeenCalledWith(false, 'Stopped by user');
+            expect(toastr.error).not.toHaveBeenCalled();
         });
     });
 });

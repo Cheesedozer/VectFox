@@ -11,8 +11,8 @@
 
 import { getContentType } from './content-types.js';
 import { insertVectorItems, purgeVectorIndex, getSavedHashes } from './core-vector-api.js';
-import { setCollectionMeta, setCollectionLock, setCollectionCharacterLock, saveChunkMetadata, getCharacterLockKey } from './collection-metadata.js';
-import { registerCollection } from './collection-loader.js';
+import { getCollectionMeta, setCollectionMeta, setCollectionLock, setCollectionCharacterLock, saveChunkMetadata, getCharacterLockKey } from './collection-metadata.js';
+import { registerCollection, getCollectionListing } from './collection-loader.js';
 import { getBackend } from '../backends/backend-manager.js';
 // Import from collection-ids.js - single source of truth for collection ID operations
 import {
@@ -22,12 +22,13 @@ import {
     buildRegistryKey,
     getBackendFromCollectionId,
 } from './collection-ids.js';
-import { resolveSource, prepareContent } from './content-sources.js';
+import { resolveSource, prepareContent, getSourceName } from './content-sources.js';
 import { chunkContent, addGlossary, enrichChunks, hashChunks } from './content-chunks.js';
 import { recordReformatVectorization, invalidateReformatCacheForCollections } from './reformat-store.js';
 import { progressTracker } from '../ui/progress-tracker.js';
 import { extension_settings, getContext } from '../../../../extensions.js';
 import { getCurrentChatId } from '../../../../../script.js';
+import { getStringHash } from '../../../../utils.js';
 import { log } from './log.js';
 
 /**
@@ -75,8 +76,8 @@ function _lockToScope(registryKey, scope) {
 async function _withoutSavedChunks(chunks, collectionId, settings) {
     progressTracker.updateProgress(3, 'Checking existing chunks...');
     try {
-        const saved = new Set(await getSavedHashes(collectionId, settings));
-        const missing = chunks.filter(c => !saved.has(c.hash));
+        const saved = new Set((await getSavedHashes(collectionId, settings)).map(String));
+        const missing = chunks.filter(c => !saved.has(String(c.hash)));
         const skipped = chunks.length - missing.length;
         log.lifecycle(`VectFox: Continue mode — ${skipped} chunks already in DB, ${missing.length} remaining`);
         progressTracker.updateChunks(missing.length);
@@ -109,6 +110,8 @@ async function _insertChunks(chunks, collectionId, settings, abortSignal) {
             progressTracker.updateCurrentItem(`Processing: ${embedded}/${total} chunks (${total - embedded} remaining)`);
         }, abortSignal);
     } catch (error) {
+        // A stopped request fails in several ways, also wrapped in another error.
+        _throwIfAborted(abortSignal);
         log.error('VectFox: insertVectorItems failed', error);
         progressTracker.addError(error.message || String(error));
         toastr.error('Failed to write embeddings: ' + (error.message || String(error)), 'VectFox');
@@ -122,6 +125,52 @@ async function _insertChunks(chunks, collectionId, settings, abortSignal) {
     for (const chunk of chunks) {
         if (chunk.keywords?.length > 0) saveChunkMetadata(String(chunk.hash), { keywords: chunk.keywords });
     }
+}
+
+/**
+ * What Continue needs to finish this run: the choices it was started with, and
+ * a hash of all its chunks to notice that the content or a setting has changed.
+ */
+function _describeRun(allChunks, settings, fromReformat) {
+    const { strategy, chunkSize, batchSize, fields, keywordLevel, keywordBaseWeight, scope } = settings;
+    return {
+        runHash: _hashRun(allChunks),
+        settings: {
+            strategy, chunkSize, batchSize, fields, keywordLevel, keywordBaseWeight, scope,
+            reformat: fromReformat ? { accepted: true, sourceHash: settings.reformat.sourceHash } : null,
+        },
+    };
+}
+
+function _hashRun(allChunks) {
+    return getStringHash(allChunks.map(c => c.hash).join());
+}
+
+/**
+ * The newest collection of this source whose run was stopped or failed.
+ * @returns {object|null} Entry of getCollectionListing
+ */
+export function findUnfinishedCollection(contentType, source, settings) {
+    const sourceName = getSourceName(source, contentType);
+    const startedAt = entry => new Date(entry.meta.createdAt || 0).getTime();
+    return getCollectionListing(settings)
+        .filter(({ isOwn, meta }) => isOwn && meta?.unfinished && meta.contentType === contentType && meta.sourceName === sourceName)
+        .sort((a, b) => startedAt(b) - startedAt(a))[0] || null;
+}
+
+/**
+ * Finish a run found by findUnfinishedCollection, with the choices and the
+ * backend it was started with.
+ */
+export function continueVectorization(unfinished, { contentType, source, settings, abortSignal = null }) {
+    return vectorizeContent({
+        contentType,
+        source,
+        settings: { ...settings, ...unfinished.meta.unfinished.settings, vector_backend: unfinished.backend === 'qdrant' ? 'qdrant' : 'standard' },
+        abortSignal,
+        continueMode: true,
+        collectionIdOverride: unfinished.collectionId,
+    });
 }
 
 /** Lorebook entries left out while preparing: empty, or empty after text cleaning. */
@@ -145,17 +194,18 @@ function _describeSkipped({ skippedEmpty, skippedCleaned }, cleanedLabel) {
  * @param {object} params.source - Source data
  * @param {object} params.settings - Type-specific settings
  * @param {AbortSignal} [params.abortSignal] - Optional abort signal to stop vectorization
- * @param {boolean} [params.continueMode] - Insert only chunks the collection doesn't hold yet
+ * @param {boolean} [params.continueMode] - Insert only chunks collectionIdOverride doesn't hold yet
  * @param {string|null} [params.collectionIdOverride] - Existing collection to write to
+ * @param {object|null} [params.keepMeta] - Metadata of the collection this one replaces; its locks are used instead of locking to what is open now
  * @returns {Promise<{success: boolean, chunkCount: number, collectionId: string, totalEntries?: number, skippedEmpty?: number, skippedCleaned?: number}>}
  */
-export async function vectorizeContent({ contentType, source, settings, abortSignal = null, continueMode = false, collectionIdOverride = null }) {
+export async function vectorizeContent({ contentType, source, settings, abortSignal = null, continueMode = false, collectionIdOverride = null, keepMeta = null }) {
     const type = getContentType(contentType);
     if (!type) {
         throw new Error(`Unknown content type: ${contentType}`);
     }
 
-    const sourceName = source.name || source.filename || source.id || contentType;
+    const sourceName = getSourceName(source, contentType);
     progressTracker.show(`Vectorizing ${type.label || contentType}`, 4, 'Steps');
     progressTracker.updateCurrentItem(sourceName);
 
@@ -171,7 +221,7 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
         const { chunks: rawChunks, fromReformat } = await chunkContent(contentType, type, prepared, settings, sourceName);
         _throwIfAborted(abortSignal);
         if (rawChunks.length === 0) {
-            throw new Error('No chunks generated from content');
+            throw new Error('Nothing to vectorize: the content is empty, or text cleaning removed all of it');
         }
         const textChunks = addGlossary(rawChunks, contentType, prepared, settings);
         _logChunkSizes(sourceName, textChunks);
@@ -183,17 +233,44 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
         // All metadata is stored under the registry key ("backend:id").
         const registryKey = buildRegistryKey(collectionId, settings);
         const scope = settings.scope || 'character';
-        // Before the insert, so an interrupted run leaves a locked collection.
-        _lockToScope(registryKey, scope);
-
         const allChunks = hashChunks(enrichChunks(textChunks, contentType, source, settings, prepared, extension_settings.vectfox));
-        const chunks = continueMode ? await _withoutSavedChunks(allChunks, collectionId, effectiveSettings) : allChunks;
+        if (continueMode) {
+            const { unfinished } = getCollectionMeta(registryKey);
+            if (unfinished && unfinished.runHash !== _hashRun(allChunks)) {
+                throw new Error('The content or its settings changed since this run was stopped, so it can\'t be continued. Use Vectorize to start again');
+            }
+        } else {
+            // Before the insert, so a stopped run leaves a collection that has a
+            // name and can be continued.
+            setCollectionMeta(registryKey, {
+                ...keepMeta,
+                contentType,
+                sourceName,
+                sourceType: source.type || null,
+                scope,
+                createdAt: new Date().toISOString(),
+                // Not alwaysActive: the lock decides where it is active.
+                settings: {
+                    strategy: settings.strategy,
+                    chunkSize: settings.chunkSize,
+                },
+                unfinished: _describeRun(allChunks, settings, fromReformat),
+            });
+            if (!keepMeta) _lockToScope(registryKey, scope);
+            registerCollection(registryKey);
+        }
         // Lets deleting the collection drop the cached Auto-Reformat result too.
-        const linkReformat = () => {
-            if (fromReformat) recordReformatVectorization(settings.reformat.sourceHash, collectionId);
+        if (fromReformat) recordReformatVectorization(settings.reformat.sourceHash, collectionId);
+
+        const finish = () => {
+            setCollectionMeta(registryKey, { chunkCount: allChunks.length, unfinished: null });
+            // Again: a refresh during the run drops a collection without chunks.
+            registerCollection(registryKey);
+            log.lifecycle(`VectFox: Registered collection ${registryKey}`);
         };
+        const chunks = continueMode ? await _withoutSavedChunks(allChunks, collectionId, effectiveSettings) : allChunks;
         if (chunks.length === 0) {
-            linkReformat();
+            finish();
             progressTracker.complete(true, 'Already up to date — no new chunks to insert');
             return { success: true, chunkCount: 0, collectionId };
         }
@@ -201,29 +278,13 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
         progressTracker.updateProgress(4, 'Processing chunks...');
         await _insertChunks(chunks, collectionId, effectiveSettings, abortSignal);
 
-        setCollectionMeta(registryKey, {
-            contentType,
-            sourceName,
-            sourceType: source.type || null,
-            scope,
-            chunkCount: chunks.length,
-            createdAt: new Date().toISOString(),
-            // Not alwaysActive: the lock above decides where it is active.
-            settings: {
-                strategy: settings.strategy,
-                chunkSize: settings.chunkSize,
-            },
-        });
-        registerCollection(registryKey);
-        log.lifecycle(`VectFox: Registered collection ${registryKey}`);
-        linkReformat();
+        finish();
 
         const skipped = _countSkipped(prepared);
         if (skipped.total > 0) {
             log.lifecycle(`VectFox: Skipped ${skipped.total} lorebook entr${skipped.total === 1 ? 'y' : 'ies'} (${_describeSkipped(skipped, 'stripped by text cleaning')}) out of ${prepared.totalEntries ?? chunks.length + skipped.total}`);
         }
 
-        _throwIfAborted(abortSignal);
         progressTracker.complete(true, `Vectorized ${chunks.length} chunks${skipped.total > 0 ? ` (${skipped.total} skipped: ${_describeSkipped(skipped, 'cleaned')})` : ''}`);
         return {
             success: true,

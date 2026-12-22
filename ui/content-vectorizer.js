@@ -26,7 +26,7 @@ import { validateLLMConfig } from '../core/llm-config.js';
 import { getOpenRouterApiKey } from '../core/api-keys.js';
 import StringUtils from '../utils/string-utils.js';
 import { getCharacterLockKey } from '../core/collection-metadata.js';
-import { resolveEffectiveSettings } from '../core/content-vectorization.js';
+import { resolveEffectiveSettings, findUnfinishedCollection, continueVectorization } from '../core/content-vectorization.js';
 import { renderCollections } from './database-browser.js';
 import { buildArchiveEventCollectionId } from '../core/collection-ids.js';
 import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
@@ -394,9 +394,9 @@ function updateUIForContentType() {
     // Update options section
     updateOptionsSection(type);
 
-    // Show Continue button only for chat type (backfills missing chunks via hash dedup)
+    // Chats: extract new messages. Everything else: finish a stopped run.
     const isChatType = currentContentType === 'chat';
-    $('#vectfox_cv_continue').toggle(isChatType);
+    $('#vectfox_cv_continue').show();
     // Show Start From section only for chat
     $('#vectfox_cv_startfrom_section').toggle(isChatType);
     if (!isChatType) startFromMessage = 1;
@@ -1103,7 +1103,7 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
         const { getStringHash } = await import('../../../../utils.js');
         const sourceHash = getStringHash(text);
         const mergedSettings = resolveEffectiveSettings(currentSettings);
-        const sourceName = source.name || source.filename || source.title || currentContentType;
+        const sourceName = source.name || source.title || source.filename || currentContentType;
 
         const {
             getReformatCacheAsync,
@@ -3314,9 +3314,8 @@ function getSourceData() {
 }
 
 /**
- * Runs vectorization without purging existing vectors (continue/backfill mode).
- * The DB's hash-based deduplication automatically skips already-inserted chunks.
- * If no vectors exist yet, delegates to the normal startVectorization flow.
+ * Chats: extract what is not extracted yet, without resetting.
+ * Everything else: insert the chunks that a stopped or failed run left out.
  */
 async function startContinueVectorization() {
     if (isVectorizing) return;
@@ -3344,9 +3343,14 @@ async function startContinueVectorization() {
         }
     }
 
-    // If no vectors exist yet, just run the normal vectorization
     if (currentContentType === 'chat' && (source.type === 'current' || source.type === 'file')) {
         return _runEventBaseBackfill();
+    }
+
+    const unfinished = findUnfinishedCollection(currentContentType, source, mergedSettings);
+    if (!unfinished) {
+        toastr.info('There is no stopped run of this content to continue. Use Vectorize to start one.', 'VectFox');
+        return;
     }
 
     isVectorizing = true;
@@ -3356,30 +3360,11 @@ async function startContinueVectorization() {
     hideVectorizerForProgress();
 
     try {
-        const { vectorizeContent } = await import('../core/content-vectorization.js');
-        const { getCollectionListing } = await import('../core/collection-loader.js');
-        const mergedSettings = resolveEffectiveSettings(currentSettings);
-
-        // Locate the most recent existing collection for this contentType + sourceName
-        // so continueMode resumes into the partial collection instead of minting a
-        // brand-new timestamped collection ID.
-        const sourceName = source.name || source.filename || source.id || currentContentType;
-        const listing = getCollectionListing(mergedSettings) || [];
-        const existingMatches = listing
-            .filter(entry =>
-                entry.meta?.contentType === currentContentType
-                && entry.meta?.sourceName === sourceName
-            )
-            .sort((a, b) => new Date(b.meta?.createdAt || 0).getTime() - new Date(a.meta?.createdAt || 0).getTime());
-        const collectionIdOverride = existingMatches[0]?.collectionId || null;
-
-        const result = await vectorizeContent({
+        const result = await continueVectorization(unfinished, {
             contentType: currentContentType,
             source: source,
             settings: mergedSettings,
             abortSignal: activeVectorizeAbortController.signal,
-            continueMode: true,
-            collectionIdOverride,
         });
         if (result.chunkCount === 0) {
             // Already up to date — message shown by vectorizeContent
@@ -3394,7 +3379,7 @@ async function startContinueVectorization() {
     } catch (e) {
         const isStopped = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('stopped by user');
         if (isStopped) {
-            toastr.info('Vectorization stopped', 'VectFox');
+            toastr.info('Vectorization stopped. Use Continue to finish it.', 'VectFox');
             return;
         }
         console.error('VectFox: Continue vectorization failed:', e);
@@ -3851,7 +3836,7 @@ async function startVectorization() {
         const isStopped = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('stopped by user');
 
         if (isStopped) {
-            toastr.info('Vectorization stopped', 'VectFox');
+            toastr.info('Vectorization stopped. Use Continue to finish it.', 'VectFox');
             return;
         }
 

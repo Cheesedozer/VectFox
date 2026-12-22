@@ -13,6 +13,16 @@ import { prepareLorebookContent } from './lorebook-content-preparer.js';
 import { getContext } from '../../../../extensions.js';
 import { log } from './log.js';
 
+/** Display name of a source; web pages only have a title. */
+export function getSourceName(source, fallback) {
+    return source.name || source.title || source.filename || source.id || fallback;
+}
+
+/** The loaded text, which may be empty. */
+function _rawText(rawContent) {
+    return typeof rawContent === 'string' ? rawContent : rawContent.content ?? '';
+}
+
 /**
  * Resolves and prepares content for preview or chunking
  * Exported for use by the preview functionality
@@ -280,7 +290,7 @@ function prepareCharacterContent(rawContent, settings) {
  * Prepares URL/webpage content
  */
 function prepareUrlContent(rawContent, settings) {
-    let text = rawContent.content || rawContent;
+    let text = _rawText(rawContent);
 
     // Basic text cleaning for web content
     if (typeof text === 'string') {
@@ -308,7 +318,7 @@ function prepareUrlContent(rawContent, settings) {
  * Prepares document content
  */
 function prepareDocumentContent(rawContent, settings) {
-    let text = rawContent.content || rawContent;
+    let text = _rawText(rawContent);
 
     // Basic text cleaning
     if (typeof text === 'string') {
@@ -332,7 +342,7 @@ function prepareDocumentContent(rawContent, settings) {
  * Prepares wiki content
  */
 export function prepareWikiContent(rawContent, settings) {
-    let text = rawContent.content || rawContent;
+    let text = _rawText(rawContent);
 
     // Wiki content is already formatted with headers from scraper
     if (typeof text === 'string') {
@@ -393,7 +403,7 @@ export function prepareWikiContent(rawContent, settings) {
  * Prepares YouTube transcript content
  */
 function prepareYouTubeContent(rawContent, settings) {
-    let text = rawContent.content || rawContent;
+    let text = _rawText(rawContent);
 
     // Clean up transcript text
     if (typeof text === 'string') {
