@@ -62,8 +62,6 @@ vi.mock('../core/constants.js', () => ({
 }));
 vi.mock('../core/lorebook-rename-detector.js', () => ({
     detectLorebookRenames: vi.fn(async () => []),
-    showLorebookRenameModal: vi.fn(),
-    openDatabaseBrowserForRename: vi.fn(),
 }));
 vi.mock('../core/content-vectorization.js', () => ({
     vectorizeContent: vi.fn(async () => ({ success: true, chunkCount: 3 })),

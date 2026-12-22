@@ -25,7 +25,7 @@ import {
 import { resolveSource, prepareContent, getSourceName } from './content-sources.js';
 import { chunkContent, addGlossary, enrichChunks, hashChunks } from './content-chunks.js';
 import { recordReformatVectorization, invalidateReformatCacheForCollections } from './reformat-store.js';
-import { progressTracker } from '../ui/progress-tracker.js';
+import { progressTracker } from './progress.js';
 import { extension_settings, getContext } from '../../../../extensions.js';
 import { getCurrentChatId } from '../../../../../script.js';
 import { getStringHash } from '../../../../utils.js';

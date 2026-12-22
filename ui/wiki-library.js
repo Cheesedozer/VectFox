@@ -91,8 +91,10 @@ function isRegexQuery(q) {
  * @param {object} [options]
  * @param {string|null} [options.libraryId] - Pre-select this wiki
  * @param {string|null} [options.suggestedTitle] - Pre-fill search with an article title from a pasted URL
+ * @param {(() => Promise<void>)|null} [options.onUse] - Called for "Continue with N pages", after closing
  */
-export async function openWikiPicker({ libraryId = null, suggestedTitle = null } = {}) {
+export async function openWikiPicker({ libraryId = null, suggestedTitle = null, onUse = null } = {}) {
+    pickerState.onUse = onUse;
     if (pickerState.isOpen) {
         $('#vectfox_wiki_library_modal').appendTo('body');
         if (libraryId) {
@@ -1144,10 +1146,10 @@ async function handleContinue() {
         toastr.info(`Skipped ${basket.skippedMissingCount} missing page(s).`, 'VectFox');
     }
 
-    const cv = await import('./content-vectorizer.js');
-    if (typeof cv.useBasketAsWikiSource === 'function') {
+    const { onUse } = pickerState;
+    if (onUse) {
         closeWikiLibrary();
-        await cv.useBasketAsWikiSource();
+        await onUse();
     }
 }
 

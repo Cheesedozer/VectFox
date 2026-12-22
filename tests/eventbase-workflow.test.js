@@ -56,7 +56,7 @@ vi.mock('../core/agentic-retrieval.js', () => ({
     retrieveEventsWithAgent: (...a) => edge.retrieveEventsWithAgent(...a),
 }));
 vi.mock('../core/eventbase-last-n-injection.js', () => ({ runLastNTurnInjection: (...a) => edge.lastN(...a) }));
-vi.mock('../ui/progress-tracker.js', () => ({
+vi.mock('../core/progress.js', () => ({
     progressTracker: new Proxy({}, { get: (_, name) => (...a) => edge.progress[name](...a) }),
 }));
 

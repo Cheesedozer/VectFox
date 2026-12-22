@@ -107,7 +107,7 @@ vi.mock('../backends/backend-manager.js', () => ({
     getBackend: mocks.getBackend,
 }));
 
-vi.mock('../ui/progress-tracker.js', () => ({
+vi.mock('../core/progress.js', () => ({
     progressTracker: {
         show: vi.fn(),
         updateProgress: vi.fn(),

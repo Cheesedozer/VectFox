@@ -20,7 +20,7 @@ import {
     recordFailedWindow, setNoEventsYet, setVectorizationTip,
 } from './eventbase-store.js';
 import { AUTOSYNC_MAX_FAILED_RUNS, messageHash } from './eventbase-windows.js';
-import { progressTracker } from '../ui/progress-tracker.js';
+import { progressTracker } from './progress.js';
 import { log } from './log.js';
 
 /** LLM calls per window and run, and the waits between them. */

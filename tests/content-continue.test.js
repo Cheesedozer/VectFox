@@ -41,7 +41,7 @@ vi.mock('../core/core-vector-api.js', () => ({
         });
     }),
 }));
-vi.mock('../ui/progress-tracker.js', () => ({ progressTracker: new Proxy({}, { get: () => () => {} }) }));
+vi.mock('../core/progress.js', () => ({ progressTracker: new Proxy({}, { get: () => () => {} }) }));
 
 import { vectorizeContent, continueVectorization, findUnfinishedCollection } from '../core/content-vectorization.js';
 import { getCollectionListing } from '../core/collection-loader.js';

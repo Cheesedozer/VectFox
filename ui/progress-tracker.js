@@ -10,6 +10,7 @@
  */
 
 import { log } from '../core/log.js';
+import { setProgressDisplay } from '../core/progress.js';
 
 /**
  * Progress Tracker - Manages progress panel UI
@@ -571,3 +572,4 @@ export class ProgressTracker {
 
 // Export singleton instance
 export const progressTracker = new ProgressTracker();
+setProgressDisplay(progressTracker);

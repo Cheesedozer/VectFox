@@ -37,15 +37,13 @@ vi.mock('../core/collection-metadata.js', () => ({
 }));
 vi.mock('../core/lorebook-rename-detector.js', () => ({
     detectLorebookRenames: vi.fn(() => []),
-    showLorebookRenameModal: vi.fn(),
-    openDatabaseBrowserForRename: vi.fn(),
 }));
 
 import { setExtensionPrompt } from '../../../../../script.js';
 import { queryCollection } from '../core/core-vector-api.js';
 import { shouldCollectionActivate } from '../core/collection-metadata.js';
 import { startTurn } from '../core/generation-turn.js';
-import { detectLorebookRenames, showLorebookRenameModal } from '../core/lorebook-rename-detector.js';
+import { detectLorebookRenames } from '../core/lorebook-rename-detector.js';
 import {
     getSemanticWorldInfoEntries, runLorebookWIDryRun, initializeWorldInfoIntegration, injectSemanticLorebook,
 } from '../core/world-info-integration.js';
@@ -158,10 +156,15 @@ describe('when lorebook retrieval runs', () => {
 
     it('reports a stop when the user opens the Database Browser from the rename warning', async () => {
         detectLorebookRenames.mockReturnValueOnce([{ sourceName: 'Book' }]);
-        showLorebookRenameModal.mockResolvedValueOnce('open_browser');
+        const askAboutRenames = vi.fn(async () => true);
         queryCollection.mockClear();
-        expect(await injectSemanticLorebook('normal')).toBe(true);
+        expect(await injectSemanticLorebook('normal', { askAboutRenames })).toBe(true);
+        expect(askAboutRenames).toHaveBeenCalledWith([{ sourceName: 'Book' }]);
         expect(queryCollection).not.toHaveBeenCalled();
+        askAboutRenames.mockResolvedValueOnce(false);
+        detectLorebookRenames.mockReturnValueOnce([{ sourceName: 'Book' }]);
+        expect(await injectSemanticLorebook('normal', { askAboutRenames })).toBe(false);
+        expect(queryCollection).toHaveBeenCalled();
     });
 });
 
@@ -170,7 +173,7 @@ describe('turns', () => {
 
     it('writes nothing once a newer turn has started', async () => {
         load();
-        await injectSemanticLorebook('normal', () => false);
+        await injectSemanticLorebook('normal', { isCurrent: () => false });
         expect(setExtensionPrompt.mock.calls.filter(([, text]) => text)).toEqual([]);
     });
 

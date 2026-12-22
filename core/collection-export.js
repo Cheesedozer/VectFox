@@ -33,7 +33,7 @@ import { buildRegistryKey, normalizeBackendForId, remapCollectionIdToBackend, ge
 import { getModelFromSettings } from './providers.js';
 import { encodeSparseVector } from './sparse-vector-encoder.js';
 import { invalidateCollectionMetadata } from './tokenizer-lock.js';
-import { progressTracker } from '../ui/progress-tracker.js';
+import { progressTracker } from './progress.js';
 import { getStringHash } from '../../../../utils.js';
 import { log } from './log.js';
 

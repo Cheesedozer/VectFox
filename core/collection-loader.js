@@ -10,7 +10,7 @@
 
 import { extension_settings } from '../../../../extensions.js';
 import { getContext } from '../../../../extensions.js';
-import { characters, getRequestHeaders, saveSettingsDebounced, getCurrentChatId } from '../../../../../script.js';
+import { characters, getRequestHeaders, saveSettingsDebounced } from '../../../../../script.js';
 import { getSavedHashes } from './core-vector-api.js';
 import {
     isCollectionEnabled,
@@ -18,10 +18,10 @@ import {
     ensureCollectionMeta,
     getCollectionMeta,
     setCollectionMeta,
-    isCollectionActiveForContext,
-    getCharacterLockKey,
 } from './collection-metadata.js';
 import { purgeVectorIndex } from './core-vector-api.js';
+import { getCollectionRegistry, registerCollection, unregisterCollection } from './collection-registry.js';
+import { checkPluginAvailable, isPluginDetected, resetPluginAvailability } from './plugin-status.js';
 import { log } from './log.js';
 // Import from collection-ids.js - single source of truth for collection ID operations
 import {
@@ -33,9 +33,6 @@ import {
     COLLECTION_PREFIXES,
     buildRegistryKey,
 } from './collection-ids.js';
-
-// Plugin detection state
-let pluginAvailable = null;
 
 /**
  * Detect collection IDs that VECTFOX should NOT register or query.
@@ -72,162 +69,6 @@ function getCollectionFilterReason(collectionId) {
     }
 
     return null;
-}
-
-/**
- * Gets or initializes the collection registry
- * @returns {string[]} Array of collection IDs
- */
-export function getCollectionRegistry() {
-    if (!extension_settings.vectfox.vectfox_collection_registry) {
-        extension_settings.vectfox.vectfox_collection_registry = [];
-    }
-    return extension_settings.vectfox.vectfox_collection_registry;
-}
-
-/**
- * Registers a collection in the registry (idempotent)
- * @param {string} collectionId Collection identifier
- */
-/**
- * Sanitize a persona name into the handleId form used by collection-ID builders.
- * Must match buildEventBaseCollectionId / buildArchiveEventCollectionId.
- */
-export function sanitizeHandleId(name) {
-    return String(name || 'user')
-        .normalize('NFC')
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}]+/gu, '_')
-        .replace(/^_|_$/g, '')
-        .substring(0, 30) || 'user';
-}
-
-function _sanitizeHandleId(name) { return sanitizeHandleId(name); }
-
-export function registerCollection(collectionId) {
-    if (!collectionId) {
-        log.warn('VectFox: Attempted to register null/undefined collectionId, skipping');
-        return;
-    }
-    const registry = getCollectionRegistry();
-    const isNew = !registry.includes(collectionId);
-    if (isNew) {
-        registry.push(collectionId);
-        log.verbose(`VectFox: Registered collection: ${collectionId}`);
-    }
-
-    // Stamp the creator's persona handle on the collection metadata so the DB Browser can
-    // filter by current persona without parsing the collection name (which is ambiguous when
-    // handle / charName contain underscores).
-    //
-    // Two safety conditions:
-    //   (a) Don't overwrite an existing creatorHandle — first stamper wins, so a later
-    //       discovery on a different persona's machine can't claim someone else's collection.
-    //   (b) Only stamp when the collection name actually contains the current persona's
-    //       handle. Auto-discovery registers ALL collections on the server, including ones
-    //       belonging to other personas; those names won't contain our handle, so we skip
-    //       them. This means foreign collections stay unstamped → DB browser falls back to
-    //       name-parse filter for them (which correctly hides them from the current persona).
-    try {
-        const meta = getCollectionMeta(collectionId);
-        if (!meta?.creatorHandle) {
-            const ctx = getContext();
-            const handle = _sanitizeHandleId(ctx?.name1);
-            const idLower = String(collectionId).toLowerCase();
-            if (idLower.includes(`_${handle}_`)) {
-                setCollectionMeta(collectionId, { creatorHandle: handle });
-                log.trace(`VectFox: Stamped creatorHandle="${handle}" on ${collectionId}`);
-            }
-        }
-    } catch (e) {
-        log.warn('VectFox: failed to stamp creatorHandle:', e?.message);
-    }
-
-    if (isNew) {
-        saveSettingsDebounced(); // Persist to disk!
-    }
-}
-
-/**
- * Return every registry entry plus its metadata, annotated with `isOwn` (does
- * the current persona own this collection?) and `isActive` (is it locked to
- * the current chat / character context?).
- *
- * Single source of truth for persona/superadmin filtering AND lock-state
- * derivation when iterating the registry. Callers narrow the result by
- * collection-id prefix and/or these flags as their UX requires — they should
- * NOT re-derive ownership themselves and should NOT call
- * isCollectionActiveForContext when iterating the listing.
- *
- * Calls registerCollection(key) for every entry (idempotent) to guarantee the
- * `creatorHandle` stamp exists before the ownership check, even when callers
- * bypass loadAllCollections().
- *
- * @param {object} settings - extension_settings.vectfox
- * @returns {Array<{
- *   registryKey: string,
- *   collectionId: string,
- *   backend: string,
- *   meta: object,
- *   isOwn: boolean,
- *   isActive: boolean
- * }>}
- */
-export function getCollectionListing(settings) {
-    const registry = getCollectionRegistry();
-    if (!Array.isArray(registry)) return [];
-
-    const isSuperadmin = settings?.superadmin === true;
-    const ownHandle = isSuperadmin
-        ? null
-        : sanitizeHandleId(getContext()?.name1 || '').toLowerCase();
-
-    // Snapshot active context once per listing call.
-    const chatId = getCurrentChatId();
-    const characterId = getCharacterLockKey(getContext());
-
-    return registry.map(registryKey => {
-        const parsed = parseRegistryKey(registryKey);
-        const collectionId = parsed.collectionId || '';
-        const backend = parsed.backend || '';
-
-        // Idempotent: stamps creatorHandle on legacy entries.
-        try { registerCollection(registryKey); } catch (_) {}
-
-        const meta = getCollectionMeta(registryKey);
-
-        let isOwn;
-        if (isSuperadmin) {
-            isOwn = true;
-        } else if (meta.creatorHandle) {
-            isOwn = String(meta.creatorHandle).toLowerCase() === ownHandle;
-        } else {
-            // No stamp yet — fall back to ID substring (handles registered
-            // before the creatorHandle stamp logic existed).
-            isOwn = collectionId.toLowerCase().includes(`_${ownHandle}_`);
-        }
-
-        // Lock state lives at the registry-key form — match the writer side.
-        const isActive = isCollectionActiveForContext(registryKey, { chatId, characterId });
-
-        return { registryKey, collectionId, backend, meta, isOwn, isActive };
-    });
-}
-
-/**
- * Unregisters a collection from the registry
- * @param {string} collectionId Collection identifier (can be plain id or source:id format)
- */
-export function unregisterCollection(collectionId) {
-    const registry = getCollectionRegistry();
-    const index = registry.indexOf(collectionId);
-    if (index !== -1) {
-        registry.splice(index, 1);
-        log.verbose(`VectFox: Unregistered collection: ${collectionId}`);
-        saveSettingsDebounced(); // Persist to disk!
-    } else {
-        log.verbose(`VectFox: Collection not found in registry: ${collectionId}`);
-    }
 }
 
 /**
@@ -533,52 +374,6 @@ export function getCollectionDisplayName(collectionId, metadata = {}, registryKe
     }
 }
 
-/**
- * Checks if the Similharity plugin is available.
- * This is the canonical implementation — shared with ui/database-browser.js via export.
- *
- * !! SYNC WARNING !!
- * backends/standard.js has an INDEPENDENT copy of this check (this.pluginAvailable
- * set in initialize()) because it cannot import from here without a circular
- * dependency. If you change the health endpoint, response parsing, or caching
- * logic here, you MUST make the same change in StandardBackend.initialize().
- *
- * @returns {Promise<boolean>} True if plugin is available
- */
-export async function checkPluginAvailable() {
-    if (pluginAvailable !== null) {
-        return pluginAvailable;
-    }
-
-    try {
-        const response = await fetch('/api/plugins/similharity/health', {
-            method: 'GET',
-            headers: getRequestHeaders()
-        });
-
-        if (response.ok) {
-            const data = await response.json();
-            pluginAvailable = data.status === 'ok';
-            log.lifecycle(`VectFox: Plugin ${pluginAvailable ? 'detected' : 'not found'} (v${data.version || 'unknown'})`);
-        } else {
-            pluginAvailable = false;
-        }
-    } catch (error) {
-        pluginAvailable = false;
-    }
-
-    return pluginAvailable;
-}
-
-/**
- * Drops the cached health-check result so the next checkPluginAvailable()
- * really probes the server. Used by the plugin setup guide's "Check again"
- * button after the user installs the plugin and restarts SillyTavern.
- */
-export function resetPluginAvailability() {
-    pluginAvailable = null;
-}
-
 // Cache for plugin collection data
 let pluginCollectionData = null;
 
@@ -843,7 +638,7 @@ export async function cleanupCorruptedCollections() {
         }
 
         // Reset plugin cache so a subsequent discovery sees the fresh state
-        pluginAvailable = null;
+        resetPluginAvailability();
     } catch (error) {
         log.error('VECTFOX cleanup: failed', error);
         throw error;
@@ -1057,7 +852,7 @@ export async function loadAllCollections(settings, autoDiscover = true) {
     log.trace(`VectFox: Registry contains ${registry.length} collection(s):`, registry);
 
     const collections = [];
-    const hasPlugin = pluginAvailable === true;
+    const hasPlugin = isPluginDetected();
 
     for (const registryKey of registry) {
         try {
@@ -1209,6 +1004,10 @@ export async function loadAllCollections(settings, autoDiscover = true) {
 
     return collections;
 }
+
+// The registry and the plugin check are separate files, so that code this file depends on can use them.
+export { getCollectionRegistry, getCollectionListing, registerCollection, sanitizeHandleId, unregisterCollection } from './collection-registry.js';
+export { checkPluginAvailable, resetPluginAvailability } from './plugin-status.js';
 
 // Re-export from collection-metadata.js for backwards compatibility
 export { setCollectionEnabled, isCollectionEnabled } from './collection-metadata.js';

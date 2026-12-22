@@ -14,167 +14,10 @@
  */
 
 import StringUtils from '../utils/string-utils.js';
+import { getLastSearchDebug, getQueryHistory } from '../core/search-debug-data.js';
 
-// ============================================================================
-// STATE
-// ============================================================================
-
-let lastDebugData = null;
-const queryHistory = []; // Store last N queries
-const MAX_QUERY_HISTORY = 13;
-
-// ============================================================================
-// DATA STRUCTURE
-// ============================================================================
-
-/**
- * Structure for debug data - populated during RAG pipeline
- * @typedef {Object} SearchDebugData
- * @property {string} query - The query text used
- * @property {number} timestamp - When the search was performed
- * @property {string} collectionId - Collection that was searched
- * @property {Object} settings - Settings used for the search
- * @property {Object} stages - Data from each pipeline stage
- * @property {Array} stages.initial - Chunks from initial vector query
- * @property {Array} stages.afterConditions - Chunks after condition filtering
- * @property {Array} stages.injected - Chunks that were actually injected
- * @property {Object} stats - Summary statistics
- */
-
-/**
- * Creates empty debug data structure with full tracing support
- * @returns {SearchDebugData}
- */
-export function createDebugData() {
-    return {
-        query: '',
-        timestamp: Date.now(),
-        collectionId: null,
-        // Which pipeline produced this entry — 'chunkbase' (chat-vectorization.js:
-        // ChunkBase documents/lorebooks/URLs + EventBase) or 'lorebook-wi'
-        // (world-info-integration.js: semantic Lorebook World Info). Both write
-        // into this same shared history; callers that want to distinguish them
-        // read this field rather than guessing from shape.
-        source: 'chunkbase',
-        settings: {},
-        stages: {
-            initial: [],
-            afterThreshold: [],
-            afterConditions: [],
-            injected: []
-        },
-        // Detailed trace log - every operation recorded
-        trace: [],
-        // Per-chunk tracking - what happened to each chunk
-        chunkFates: {},
-        stats: {
-            totalInCollection: 0,
-            retrievedFromVector: 0,
-            passedThreshold: 0,
-            afterConditions: 0,
-            actuallyInjected: 0,
-            skippedDuplicates: 0,
-            tokensBudget: 0,
-            tokensUsed: 0
-        }
-    };
-}
-
-/**
- * Adds a trace entry to debug data
- * @param {SearchDebugData} debugData
- * @param {string} stage - Pipeline stage name
- * @param {string} action - What happened
- * @param {Object} details - Additional details
- */
-export function addTrace(debugData, stage, action, details = {}) {
-    if (!debugData.trace) debugData.trace = [];
-    debugData.trace.push({
-        time: Date.now(),
-        stage,
-        action,
-        ...details
-    });
-}
-
-/**
- * Records the fate of a specific chunk
- * @param {SearchDebugData} debugData
- * @param {string} hash - Chunk hash
- * @param {string} stage - Where it was dropped/passed
- * @param {string} fate - 'passed' | 'dropped'
- * @param {string} reason - Why it was dropped (if dropped)
- * @param {Object} data - Additional data (scores, etc)
- */
-export function recordChunkFate(debugData, hash, stage, fate, reason = null, data = {}) {
-    if (!debugData.chunkFates) debugData.chunkFates = {};
-    if (!debugData.chunkFates[hash]) {
-        debugData.chunkFates[hash] = {
-            hash,
-            stages: [],
-            finalFate: null,
-            finalReason: null
-        };
-    }
-
-    debugData.chunkFates[hash].stages.push({
-        stage,
-        fate,
-        reason,
-        ...data
-    });
-
-    // Update final fate if dropped
-    if (fate === 'dropped') {
-        debugData.chunkFates[hash].finalFate = 'dropped';
-        debugData.chunkFates[hash].finalReason = reason;
-        debugData.chunkFates[hash].droppedAt = stage;
-    } else if (fate === 'injected') {
-        debugData.chunkFates[hash].finalFate = 'injected';
-    }
-}
-
-/**
- * Stores debug data for the last search
- * @param {SearchDebugData} data
- */
-export function setLastSearchDebug(data) {
-    lastDebugData = data;
-
-    // Add to history (most recent first)
-    queryHistory.unshift(data);
-
-    // Keep only last N queries
-    if (queryHistory.length > MAX_QUERY_HISTORY) {
-        queryHistory.pop();
-    }
-
-    console.log('VectFox Debug: Stored search debug data', {
-        query: data.query?.substring(0, 50) + '...',
-        stages: {
-            initial: data.stages.initial.length,
-            afterConditions: data.stages.afterConditions.length,
-            injected: data.stages.injected.length
-        },
-        historyCount: queryHistory.length
-    });
-}
-
-/**
- * Gets the query history
- * @returns {Array<SearchDebugData>}
- */
-export function getQueryHistory() {
-    return queryHistory;
-}
-
-/**
- * Gets the last search debug data
- * @returns {SearchDebugData|null}
- */
-export function getLastSearchDebug() {
-    return lastDebugData;
-}
+// The entry the window shows: the last search, or one picked from the history.
+let shownDebugData = null;
 
 // ============================================================================
 // MODAL UI
@@ -184,7 +27,8 @@ export function getLastSearchDebug() {
  * Opens the search debug modal
  */
 export function openSearchDebugModal() {
-    if (!lastDebugData) {
+    shownDebugData = getLastSearchDebug();
+    if (!shownDebugData) {
         toastr.info('No search has been performed yet. Send a message to trigger a RAG query.', 'VectFox');
         return;
     }
@@ -192,7 +36,7 @@ export function openSearchDebugModal() {
     // Remove existing modal
     $('#VectFox_search_debug_modal').remove();
 
-    const html = createModalHtml(lastDebugData);
+    const html = createModalHtml(shownDebugData);
     $('body').append(html);
 
     bindEvents();
@@ -223,9 +67,9 @@ function createModalHtml(data, historyIndex = 0) {
     // Build history tabs
     const sourceLabel = (source) => source === 'lorebook-wi' ? 'Lorebook WI' : 'ChunkBase';
     const sourceAbbrev = (source) => source === 'lorebook-wi' ? 'WI' : 'CB';
-    const historyTabs = queryHistory.length > 1 ? `
+    const historyTabs = getQueryHistory().length > 1 ? `
         <div class="vectfox-debug-history-tabs">
-            ${queryHistory.map((q, idx) => {
+            ${getQueryHistory().map((q, idx) => {
                 const isActive = idx === historyIndex;
                 const tabTime = getTimeAgo(q.timestamp);
                 const tabQuery = q.query.substring(0, 20) + (q.query.length > 20 ? '...' : '');
@@ -1412,13 +1256,13 @@ ${'='.repeat(50)}`;
  * Copies diagnostic dump to clipboard
  */
 async function copyDiagnosticDump() {
-    if (!lastDebugData) {
+    if (!shownDebugData) {
         toastr.warning('No debug data available');
         return;
     }
 
     try {
-        const dump = generateDiagnosticDump(lastDebugData);
+        const dump = generateDiagnosticDump(shownDebugData);
         await navigator.clipboard.writeText(dump);
         toastr.success('Diagnostic dump copied to clipboard');
     } catch (err) {
@@ -1456,11 +1300,11 @@ function bindEvents() {
     // History tabs - switch between past queries
     $('.vectfox-debug-history-tab').on('click', function() {
         const historyIndex = parseInt($(this).data('history-index'));
-        if (queryHistory[historyIndex]) {
+        if (getQueryHistory()[historyIndex]) {
             currentHistoryIndex = historyIndex;
-            lastDebugData = queryHistory[historyIndex];
+            shownDebugData = getQueryHistory()[historyIndex];
             // Refresh the modal content
-            const newHtml = createModalHtml(lastDebugData, historyIndex);
+            const newHtml = createModalHtml(shownDebugData, historyIndex);
             $('#VectFox_search_debug_modal').replaceWith(newHtml);
             $('#VectFox_search_debug_modal').show();
             bindEvents();
@@ -1513,7 +1357,7 @@ function bindEvents() {
         $('.vectfox-debug-stage-tab').removeClass('active');
         $(this).addClass('active');
 
-        const data = lastDebugData;
+        const data = shownDebugData;
         if (data && data.stages[stage]) {
             $('#VectFox_debug_stage_content').html(
                 renderStageChunks(data.stages[stage], stage, data)

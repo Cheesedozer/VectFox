@@ -18,12 +18,12 @@ import { LOREBOOK_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';
 import { stripKeywordTail } from './chunk-assembly.js';
 import { applyChunkConditions, trackChunkActivation } from './chunk-conditions.js';
 import { extractChatKeywords, matchChunkKeywords } from './keyword-boost.js';
-import { detectLorebookRenames, showLorebookRenameModal, openDatabaseBrowserForRename } from './lorebook-rename-detector.js';
+import { detectLorebookRenames } from './lorebook-rename-detector.js';
 import { eventSource, event_types, setExtensionPrompt, substituteParams, getCurrentChatId } from '../../../../../script.js';
 import { getActiveLorebookEntries, recordActivatedEntries } from './generation-turn.js';
 import { log } from './log.js';
 import AsyncUtils from '../utils/async-utils.js';
-import { createDebugData, addTrace, setLastSearchDebug } from '../ui/search-debug.js';
+import { createDebugData, addTrace, setLastSearchDebug } from './search-debug-data.js';
 
 // ============================================================================
 // WORLD INFO ACTIVATION HOOKS
@@ -622,10 +622,13 @@ function handleWorldInfoActivated(activeEntries) {
  * is in the chat, which makes retrieval lag one message behind.
  *
  * @param {string} type - Generation type ('normal', 'swipe', ...)
- * @param {() => boolean} [isCurrent] - False once a newer turn has started; nothing is written then
+ * @param {object} [options]
+ * @param {() => boolean} [options.isCurrent] - False once a newer turn has started; nothing is written then
+ * @param {(mismatches: object[]) => Promise<boolean>} [options.askAboutRenames] - Warns about renamed
+ *   lorebooks; true stops the generation
  * @returns {Promise<boolean>} True when the user chose to stop the generation
  */
-export async function injectSemanticLorebook(type, isCurrent = () => true) {
+export async function injectSemanticLorebook(type, { isCurrent = () => true, askAboutRenames = async () => false } = {}) {
     const settings = extension_settings.vectfox;
     if (!settings?.enabled_world_info) return false;
 
@@ -658,12 +661,8 @@ export async function injectSemanticLorebook(type, isCurrent = () => true) {
         const mismatches = await detectLorebookRenames(lorebookCollections);
         if (mismatches.length) {
             log.warn(`VectFox: Lorebook rename detected — ${mismatches.map(m => m.sourceName).join(', ')}`);
-            const choice = await showLorebookRenameModal(mismatches);
-            if (choice === 'open_browser') {
-                openDatabaseBrowserForRename(); // async fade-wait + open; don't await here
-                return true;
-            }
-            // 'continue' — user acknowledged stale content, proceed
+            if (await askAboutRenames(mismatches)) return true;
+            // The user accepted stale content for this turn
         }
 
         const debugData = createDebugData();

@@ -34,6 +34,8 @@ import { throwIfModelConfigError } from '../core/model-http-errors.js';
 import { VECTOR_LIST_LIMIT } from '../core/constants.js';
 import { getQdrantApiKey } from '../core/api-keys.js';
 import { invalidateCollectionMetadata } from '../core/tokenizer-lock.js';
+import { registerCollection } from '../core/collection-registry.js';
+import { buildRegistryKey } from '../core/collection-ids.js';
 import { log } from '../core/log.js';
 
 const BACKEND_TYPE = 'qdrant';
@@ -339,9 +341,6 @@ export class QdrantBackend extends VectorBackend {
             log.verbose(`VectFox Qdrant: Batch ${batchNum}/${batches.length} completed (${batch.length} vectors)`);
         }
         try {
-            // Dynamic import to avoid circular dependency
-            const { registerCollection } = await import('../core/collection-loader.js');
-            const { buildRegistryKey } = await import('../core/collection-ids.js');
             // Use the canonical registry-key form ("backend:id") — see
             // Doc/collection_helper.md (storage-key convention). Passing the
             // bare collectionId here previously left a

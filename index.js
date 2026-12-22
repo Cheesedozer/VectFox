@@ -34,6 +34,7 @@ import AsyncUtils from './utils/async-utils.js';
 // VectFox modules - UI
 import { renderSettings, openDiagnosticsModal, refreshAutoSyncCheckbox } from './ui/ui-manager.js';
 import { progressTracker } from './ui/progress-tracker.js';
+import { askAboutRenamedLorebooks } from './ui/lorebook-rename-popup.js';
 import { initializeVisualizer } from './ui/chunk-visualizer.js';
 import { initializeDatabaseBrowser } from './ui/database-browser.js';
 import { initializeWorldInfoIntegration, injectSemanticLorebook } from './core/world-info-integration.js';
@@ -361,7 +362,7 @@ const onChatEvent = debounce(async () => await moduleWorker.update(), debounce_t
  */
 async function vectfox_rearrangeChat(chat, _contextSize, abort, type) {
     const isCurrent = startTurn(type);
-    const stopped = await injectSemanticLorebook(type, isCurrent);
+    const stopped = await injectSemanticLorebook(type, { isCurrent, askAboutRenames: askAboutRenamedLorebooks });
     if (stopped) {
         abort(true);
         return;

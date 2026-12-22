@@ -14,7 +14,7 @@ import { processChunkLinks } from './conditional-activation.js';
 import { applyChunkConditions } from './chunk-conditions.js';
 import { getChunkMetadata } from './collection-metadata.js';
 import { getStringHash, getMessageText, readStoredChunks, expandSummaryChunks } from './chunk-retrieval.js';
-import { addTrace, recordChunkFate } from '../ui/search-debug.js';
+import { addTrace, recordChunkFate } from './search-debug-data.js';
 import { DEFAULT_MAX_INJECTED_CHUNKS } from './constants.js';
 import { log } from './log.js';
 

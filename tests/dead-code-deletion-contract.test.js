@@ -184,9 +184,11 @@ describe('Live code remains intact (regression guard)', () => {
     });
 
     describe('Centralized collection listing (recent refactor)', () => {
-        it('getCollectionListing is exported from collection-loader.js', () => {
-            expect(readRel('core/collection-loader.js'))
+        it('getCollectionListing is exported from collection-registry.js and collection-loader.js', () => {
+            expect(readRel('core/collection-registry.js'))
                 .toMatch(/export\s+function\s+getCollectionListing/);
+            expect(readRel('core/collection-loader.js'))
+                .toMatch(/export\s*\{[^}]*getCollectionListing[^}]*\}\s*from\s*'\.\/collection-registry\.js'/);
         });
 
         it('database-browser.js consumes getCollectionListing', () => {

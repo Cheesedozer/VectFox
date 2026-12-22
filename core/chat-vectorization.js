@@ -27,8 +27,8 @@ import {
 } from './chunk-retrieval.js';
 import { selectChunks } from './chunk-selection.js';
 import { clearInjectedPrompts, buildNestedInjectionText, injectChunksIntoPrompt } from './chunk-injection.js';
-import { progressTracker } from '../ui/progress-tracker.js';
-import { createDebugData, setLastSearchDebug, addTrace } from '../ui/search-debug.js';
+import { progressTracker } from './progress.js';
+import { createDebugData, setLastSearchDebug, addTrace } from './search-debug-data.js';
 import { getActiveLorebookEntries } from './generation-turn.js';
 import { getIngestibleMessages } from './eventbase-store.js';
 import { EXTENSION_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';

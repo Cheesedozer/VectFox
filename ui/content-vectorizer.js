@@ -2565,7 +2565,7 @@ async function renderRecentWikiPills() {
                 .attr("title", lib.apiUrl || lib.name)
                 .on("click", async () => {
                     const { openWikiPicker } = await import("./wiki-library.js");
-                    await openWikiPicker({ libraryId: lib.id });
+                    await openWikiPicker({ libraryId: lib.id, onUse: useBasketAsWikiSource });
                 }),
         );
     }
@@ -2582,7 +2582,7 @@ async function handleOpenWikiPickerFromUrl() {
 
     if (!url) {
         const { openWikiPicker } = await import("./wiki-library.js");
-        await openWikiPicker();
+        await openWikiPicker({ onUse: useBasketAsWikiSource });
         return;
     }
 
@@ -2593,7 +2593,7 @@ async function handleOpenWikiPickerFromUrl() {
         urlInput.val("");
         await renderRecentWikiPills();
         const { openWikiPicker } = await import("./wiki-library.js");
-        await openWikiPicker({ libraryId: library.id, suggestedTitle });
+        await openWikiPicker({ libraryId: library.id, suggestedTitle, onUse: useBasketAsWikiSource });
     } catch (err) {
         status.addClass("is-error").empty().append($("<span>").text(err?.message || "Could not connect to this wiki."));
         if (err instanceof WikiScrapeError && err.suggestion) {
@@ -2654,7 +2654,7 @@ async function initWikiSourceSection() {
     });
     $("#vectfox_cv_wiki_edit_selection").on("click", async () => {
         const { openWikiPicker } = await import("./wiki-library.js");
-        await openWikiPicker();
+        await openWikiPicker({ onUse: useBasketAsWikiSource });
     });
     $("#vectfox_cv_wiki_refresh_selection").on("click", handleRefreshSelectedWikiPages);
     $("#vectfox_cv_wiki_clear_selection").on("click", async () => {
@@ -3373,8 +3373,7 @@ async function startContinueVectorization() {
         }
         closeContentVectorizer();
         if (currentContentType === 'lorebook') {
-            const { refreshWIStatus } = await import('./ui-manager.js');
-            await refreshWIStatus();
+            document.dispatchEvent(new CustomEvent('vectfox:collections-updated'));
         }
     } catch (e) {
         const isStopped = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('stopped by user');
@@ -3828,8 +3827,7 @@ async function startVectorization() {
         // After lorebook vectorization, refresh the WI status so the checkbox
         // auto-enables if the new collection is now active (global scope or chat-locked).
         if (currentContentType === 'lorebook') {
-            const { refreshWIStatus } = await import('./ui-manager.js');
-            await refreshWIStatus();
+            document.dispatchEvent(new CustomEvent('vectfox:collections-updated'));
         }
 
     } catch (e) {
