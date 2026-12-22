@@ -2,22 +2,23 @@
  * ============================================================================
  * VectFox SEARCH DEBUG MODAL
  * ============================================================================
- * Shows detailed breakdown of the last RAG query pipeline:
- * - Query text used
- * - Initial vector search results
- * - Temporal decay effects
- * - Condition filtering
- * - Final injection results
+ * Shows what the last lorebook and document (ChunkBase) searches found, and why
+ * each result was or wasn't injected. EventBase is not included.
+ *
+ * Everything from a chunk or a collection must go through esc(): it can come
+ * from a downloaded page or an imported file.
  *
  * @author Kritblade
  * ============================================================================
  */
 
 import StringUtils from '../utils/string-utils.js';
-import { getLastSearchDebug, getQueryHistory } from '../core/search-debug-data.js';
+import { explainOutcome, getLastSearchDebug, getQueryHistory, summarizeExclusions } from '../core/search-debug-data.js';
 
 // The entry the window shows: the last search, or one picked from the history.
 let shownDebugData = null;
+
+const esc = value => StringUtils.escapeHtml(String(value ?? ''));
 
 // ============================================================================
 // MODAL UI
@@ -29,7 +30,7 @@ let shownDebugData = null;
 export function openSearchDebugModal() {
     shownDebugData = getLastSearchDebug();
     if (!shownDebugData) {
-        toastr.info('No search has been performed yet. Send a message to trigger a RAG query.', 'VectFox');
+        toastr.info('No lorebook or document search yet. Send a message first. Chat memories (EventBase) are not shown here.', 'VectFox');
         return;
     }
 
@@ -71,14 +72,12 @@ function createModalHtml(data, historyIndex = 0) {
         <div class="vectfox-debug-history-tabs">
             ${getQueryHistory().map((q, idx) => {
                 const isActive = idx === historyIndex;
-                const tabTime = getTimeAgo(q.timestamp);
-                const tabQuery = q.query.substring(0, 20) + (q.query.length > 20 ? '...' : '');
                 const injectedCount = q.stages.injected?.length || 0;
                 const statusClass = injectedCount > 0 ? 'tab-success' : 'tab-empty';
                 return `
                     <button class="vectfox-debug-history-tab ${isActive ? 'active' : ''} ${statusClass}"
                             data-history-index="${idx}"
-                            title="[${sourceLabel(q.source)}] ${StringUtils.escapeHtml(q.query.substring(0, 100))}">
+                            title="[${sourceLabel(q.source)}, ${getTimeAgo(q.timestamp)}] ${StringUtils.escapeHtml(q.query.substring(0, 100))}">
                         <span class="tab-source" title="${sourceLabel(q.source)}">${sourceAbbrev(q.source)}</span>
                         <span class="tab-num">#${idx + 1}</span>
                         <span class="tab-injected">${injectedCount}</span>
@@ -94,7 +93,7 @@ function createModalHtml(data, historyIndex = 0) {
             <div class="vectfox-modal-content vectfox-search-debug-content">
                 <!-- Header -->
                 <div class="vectfox-modal-header">
-                    <h3><i class="fa-solid fa-bug"></i> Search Debug</h3>
+                    <h3><i class="fa-solid fa-magnifying-glass-chart"></i> Last Search</h3>
                     <button class="vectfox-debug-copy-btn" id="VectFox_copy_diagnostic" title="Copy diagnostic dump">
                         <i class="fa-solid fa-copy"></i> Copy Debug
                     </button>
@@ -106,13 +105,14 @@ function createModalHtml(data, historyIndex = 0) {
 
                 <!-- Body -->
                 <div class="vectfox-modal-body vectfox-search-debug-body">
+                    <small>Why lorebook entries and document chunks were or weren't injected. Chat memories (EventBase) are not shown here.</small>
 
                     <!-- Query Info Card (Clickable to expand) -->
                     <div class="vectfox-debug-card vectfox-debug-query-card" id="VectFox_query_card">
                         <div class="vectfox-debug-card-header vectfox-debug-clickable" id="VectFox_query_header">
                             <i class="fa-solid fa-magnifying-glass"></i>
                             <span>Query</span>
-                            <span class="vectfox-debug-pipeline-source" title="Which VectFox pipeline produced this">${sourceLabel(data.source)}</span>
+                            <span class="vectfox-debug-pipeline-source" title="Which VectFox pipeline produced this">${sourceLabel(data.source)}${data.dryRun ? ' · Query Tester' : ''}</span>
                             <span class="vectfox-debug-timestamp">${timeAgo}</span>
                             <i class="fa-solid fa-chevron-down vectfox-debug-expand-icon"></i>
                         </div>
@@ -128,16 +128,16 @@ function createModalHtml(data, historyIndex = 0) {
                     <div class="vectfox-debug-pipeline">
                         <div class="vectfox-debug-pipeline-title">
                             <i class="fa-solid fa-diagram-project"></i>
-                            RAG Pipeline
+                            Steps
                         </div>
                         <div class="vectfox-debug-pipeline-stages">
                             ${createPipelineStage('Vector Search', data.stages.initial.length, data.stages.initial.length, 'fa-database', 'primary', false)}
                             <div class="vectfox-debug-pipeline-arrow">→</div>
                             ${createKeywordBoostStage(data)}
                             <div class="vectfox-debug-pipeline-arrow">→</div>
-                            ${createPipelineStage('Threshold', data.stages.afterThreshold?.length ?? data.stages.initial.filter(c => c.score >= (data.settings.threshold || 0)).length, data.stages.initial.length, 'fa-filter', 'info', false)}
+                            ${createPipelineStage('Threshold', data.stages.afterThreshold.length, data.stages.initial.length, 'fa-filter', 'info', false)}
                             <div class="vectfox-debug-pipeline-arrow">→</div>
-                            ${createPipelineStage('Conditions', data.stages.afterConditions.length, data.stages.afterThreshold?.length ?? 0, 'fa-code-branch', 'secondary', false)}
+                            ${createPipelineStage('Conditions', data.stages.afterConditions.length, data.stages.afterThreshold.length, 'fa-code-branch', 'secondary', false)}
                             <div class="vectfox-debug-pipeline-arrow">→</div>
                             ${createPipelineStage('Injected', data.stages.injected.length, data.stages.afterConditions.length, 'fa-syringe', 'success', false)}
                         </div>
@@ -153,15 +153,15 @@ function createModalHtml(data, historyIndex = 0) {
                             <div class="vectfox-debug-settings-grid">
                                 <div class="vectfox-debug-setting">
                                     <span class="vectfox-debug-setting-label">Threshold</span>
-                                    <span class="vectfox-debug-setting-value">${data.settings.threshold || 'N/A'}</span>
+                                    <span class="vectfox-debug-setting-value">${data.settings.threshold || 'Off'}</span>
                                 </div>
                                 <div class="vectfox-debug-setting">
                                     <span class="vectfox-debug-setting-label">Top K</span>
-                                    <span class="vectfox-debug-setting-value">${data.settings.topK || 'N/A'}</span>
+                                    <span class="vectfox-debug-setting-value">${data.settings.topK ?? 'N/A'}</span>
                                 </div>
                                 <div class="vectfox-debug-setting">
                                     <span class="vectfox-debug-setting-label">Collection</span>
-                                    <span class="vectfox-debug-setting-value vectfox-debug-setting-mono">${data.collectionId || 'Unknown'}</span>
+                                    <span class="vectfox-debug-setting-value vectfox-debug-setting-mono">${esc(data.collectionId || 'Unknown')}</span>
                                 </div>
                             </div>
                         </div>
@@ -246,7 +246,8 @@ function createPipelineStage(label, count, fromCount, icon, colorClass, disabled
  * Shows how many chunks had keywords matched
  */
 function createKeywordBoostStage(data) {
-    const chunks = data.stages.initial || [];
+    // Lorebook entries are boosted as copies, after the threshold.
+    const chunks = data.source === 'lorebook-wi' ? data.stages.afterConditions : data.stages.initial;
     const boostedCount = chunks.filter(c => c.keywordMatched || c.keywordBoosted || (c.keywordBoost && c.keywordBoost > 1)).length;
 
     // Count total matched query keywords across all chunks
@@ -297,7 +298,7 @@ function renderStageChunks(chunks, stageName, data) {
 
         // Show matched query keywords badge
         const keywordMatchInfo = chunk.matchedQueryKeywords && chunk.matchedQueryKeywords.length > 0
-            ? `<span class="vectfox-debug-keyword-match-badge" title="Matched query keywords: ${chunk.matchedQueryKeywords.join(', ')}">
+            ? `<span class="vectfox-debug-keyword-match-badge" title="Matched query keywords: ${esc(chunk.matchedQueryKeywords.join(', '))}">
                    🔑 ${chunk.matchedQueryKeywords.length} keyword${chunk.matchedQueryKeywords.length > 1 ? 's' : ''}
                </span>`
             : '';
@@ -306,7 +307,8 @@ function renderStageChunks(chunks, stageName, data) {
         const scoreBreakdown = buildScoreBreakdown(chunk);
 
         // Check if this chunk was excluded in later stages
-        const wasExcluded = getExclusionStatus(chunk, stageName, data);
+        const outcome = explainOutcome(data, chunk);
+        const wasExcluded = outcome.injected ? '' : esc(outcome.reason);
 
         // Build score display - hybrid vs standard
         const isHybrid = chunk.hybridSearch || (chunk.vectorScore !== undefined && chunk.textScore !== undefined);
@@ -342,21 +344,11 @@ function renderStageChunks(chunks, stageName, data) {
                         </span>
                     </span>`;
             }
+        } else if (!hasScore(chunk)) {
+            scoreDisplay = '<span class="vectfox-debug-chunk-score" title="Not searched for, or the backend reports no scores">no score</span>';
         } else {
-            scoreDisplay = `<span class="vectfox-debug-chunk-score ${scoreClass}">${chunk.score?.toFixed(3) || 'N/A'}</span>`;
+            scoreDisplay = `<span class="vectfox-debug-chunk-score ${scoreClass}">${chunk.score.toFixed(3)}</span>`;
         }
-
-        // Build full metadata for expanded view
-        const fullMeta = {
-            hash: chunk.hash,
-            index: chunk.index,
-            score: chunk.score,
-            originalScore: chunk.originalScore,
-            keywordBoost: chunk.keywordBoost,
-            keywords: chunk.matchedKeywordsWithWeights || chunk.matchedKeywords || [],
-            collection: chunk.collection || chunk.collectionId,
-            metadata: chunk.metadata
-        };
 
         html += `
             <div class="vectfox-debug-chunk vectfox-debug-chunk-expandable ${wasExcluded ? 'vectfox-debug-chunk-excluded' : ''}" data-chunk-idx="${idx}">
@@ -380,27 +372,27 @@ function renderStageChunks(chunks, stageName, data) {
                         <div class="vectfox-debug-meta-grid">
                             <div class="vectfox-debug-meta-item">
                                 <span class="meta-label">Hash</span>
-                                <span class="meta-value">${chunk.hash}</span>
+                                <span class="meta-value">${esc(chunk.hash)}</span>
                             </div>
                             ${chunk.index !== undefined ? `
                             <div class="vectfox-debug-meta-item">
                                 <span class="meta-label">Message #</span>
-                                <span class="meta-value">${chunk.index}</span>
+                                <span class="meta-value">${esc(chunk.index)}</span>
                             </div>` : ''}
                             ${chunk.collection || chunk.collectionId ? `
                             <div class="vectfox-debug-meta-item">
                                 <span class="meta-label">Collection</span>
-                                <span class="meta-value">${chunk.collection || chunk.collectionId}</span>
+                                <span class="meta-value">${esc(chunk.collection || chunk.collectionId)}</span>
                             </div>` : ''}
                             ${chunk.metadata?.keywords?.length ? `
                             <div class="vectfox-debug-meta-item">
                                 <span class="meta-label">Keywords</span>
-                                <span class="meta-value">${chunk.metadata.keywords.map(k => typeof k === 'object' ? `${k.text}(${k.weight}x)` : k).join(', ')}</span>
+                                <span class="meta-value">${esc(chunk.metadata.keywords.map(k => typeof k === 'object' ? `${k.text}(${k.weight}x)` : k).join(', '))}</span>
                             </div>` : ''}
                             ${chunk.matchedQueryKeywords?.length ? `
                             <div class="vectfox-debug-meta-item">
                                 <span class="meta-label">Matched Query Keywords</span>
-                                <span class="meta-value vectfox-matched-keywords">${chunk.matchedQueryKeywords.join(', ')}</span>
+                                <span class="meta-value vectfox-matched-keywords">${esc(chunk.matchedQueryKeywords.join(', '))}</span>
                             </div>` : ''}
                             ${chunk.vectorRank !== undefined ? `
                             <div class="vectfox-debug-meta-item">
@@ -412,7 +404,7 @@ function renderStageChunks(chunks, stageName, data) {
                                 <span class="meta-label">Keyword Rank</span>
                                 <span class="meta-value">#${chunk.keywordRank}</span>
                             </div>` : ''}
-                            ${chunk.matchedKeywords !== undefined ? `
+                            ${Number.isFinite(chunk.matchedKeywords) ? `
                             <div class="vectfox-debug-meta-item">
                                 <span class="meta-label">Keywords Matched</span>
                                 <span class="meta-value">${chunk.matchedKeywords} keyword${chunk.matchedKeywords !== 1 ? 's' : ''}</span>
@@ -420,7 +412,7 @@ function renderStageChunks(chunks, stageName, data) {
                             ${chunk.fusionMethod ? `
                             <div class="vectfox-debug-meta-item">
                                 <span class="meta-label">Fusion Method</span>
-                                <span class="meta-value">${chunk.fusionMethod.toUpperCase()}</span>
+                                <span class="meta-value">${esc(chunk.fusionMethod).toUpperCase()}</span>
                             </div>` : ''}
                         </div>
                     </div>
@@ -428,8 +420,8 @@ function renderStageChunks(chunks, stageName, data) {
 
                 <!-- Collapsed meta (shown when collapsed) -->
                 <div class="vectfox-debug-chunk-meta">
-                    <span>Hash: ${String(chunk.hash).substring(0, 12)}...</span>
-                    ${chunk.index !== undefined ? `<span>Msg #${chunk.index}</span>` : ''}
+                    <span>Hash: ${esc(String(chunk.hash).substring(0, 12))}</span>
+                    ${chunk.index ? `<span>Msg #${esc(chunk.index)}</span>` : ''}
                     ${hasMoreText ? `<span class="vectfox-debug-click-hint">Click to expand</span>` : ''}
                 </div>
             </div>
@@ -440,65 +432,13 @@ function renderStageChunks(chunks, stageName, data) {
     return html;
 }
 
-/**
- * Determines why a chunk was excluded
- */
-function getExclusionStatus(chunk, currentStage, data) {
-    // Check each stage in order to find where it was dropped
-    const threshold = data.settings.threshold || 0;
-
-    // If we're looking at initial chunks, check what happened to them
-    if (currentStage === 'initial') {
-        // First check: did it pass threshold?
-        const passedThreshold = (chunk.score || 0) >= threshold;
-        if (!passedThreshold) {
-            return 'Below threshold';
-        }
-
-        // Check if in afterThreshold stage
-        const inAfterThreshold = data.stages.afterThreshold?.some(c => c.hash === chunk.hash);
-        if (data.stages.afterThreshold && !inAfterThreshold) {
-            return 'Below threshold';
-        }
-
-        // Check if in afterConditions
-        const inAfterConditions = data.stages.afterConditions?.some(c => c.hash === chunk.hash);
-        if (!inAfterConditions) {
-            return 'Failed conditions';
-        }
-
-        // Check if injected
-        const inInjected = data.stages.injected?.some(c => c.hash === chunk.hash);
-        if (!inInjected) {
-            return 'Not injected';
-        }
-    }
-
-    // For other stages, check forward
-    if (currentStage === 'afterThreshold') {
-        const inAfterConditions = data.stages.afterConditions?.some(c => c.hash === chunk.hash);
-        if (!inAfterConditions) {
-            return 'Failed conditions';
-        }
-        const inInjected = data.stages.injected?.some(c => c.hash === chunk.hash);
-        if (!inInjected) {
-            return 'Not injected';
-        }
-    }
-
-    if (currentStage === 'afterConditions') {
-        const inInjected = data.stages.injected?.some(c => c.hash === chunk.hash);
-        if (!inInjected) {
-            return 'Not injected';
-        }
-    }
-
-    return null;
+/** Standard without the plugin reports no scores; linked chunks were not searched for. */
+function hasScore(chunk) {
+    return Boolean(chunk.metadata?.score || chunk.expandedFromSummary);
 }
 
 /**
  * Builds a score breakdown showing the math behind the final score
- * Shows: vectorScore × keywordBoost = finalScore
  * For hybrid search: shows vector and text scores separately
  */
 function buildScoreBreakdown(chunk) {
@@ -511,12 +451,9 @@ function buildScoreBreakdown(chunk) {
         const isRRF = fusionMethod === 'rrf';
         const hasTextMatch = (chunk.textScore || 0) > 0.01;
 
-        let matchIndicator = '';
-        if (!hasTextMatch) {
-            matchIndicator = '<span class="vectfox-score-warning" title="No keyword match - semantic only">⚠️</span>';
-        } else {
-            matchIndicator = '<span class="vectfox-score-good" title="Both semantic and keyword match">✓</span>';
-        }
+        const matchIndicator = hasTextMatch
+            ? '<span class="vectfox-score-good" title="Both semantic and keyword match">✓</span>'
+            : '<span class="vectfox-score-warning" title="No keyword match - semantic only">⚠️</span>';
 
         // RRF final score is raw, but vector/text scores are still percentages (from Qdrant)
         let vectorDisplay, textDisplay, finalDisplay;
@@ -537,67 +474,22 @@ function buildScoreBreakdown(chunk) {
                 ${matchIndicator}
             </div>
             <div class="vectfox-score-math">
-                <span class="vectfox-score-fusion">${fusionMethod.toUpperCase()}</span>
+                <span class="vectfox-score-fusion">${esc(fusionMethod).toUpperCase()}</span>
                 <span class="vectfox-score-operator">→</span>
                 <span class="vectfox-score-final">${finalDisplay}</span>
             </div>
         </div>`;
     }
 
-    // Standard (non-hybrid) breakdown
-    const vectorScore = chunk.originalScore ?? chunk.score;
-    const keywordBoost = chunk.keywordBoost ?? 1.0;
-    const finalScore = chunk.score;
-
-    const hasKeywordBoost = keywordBoost && keywordBoost !== 1.0;
-
-    if (!hasKeywordBoost && vectorScore === finalScore) {
-        return `<div class="vectfox-debug-score-breakdown">
-            <span class="vectfox-score-math">Vector: ${vectorScore?.toFixed(3) || 'N/A'}</span>
-        </div>`;
-    }
-
-    let mathParts = [];
-    mathParts.push(`<span class="vectfox-score-vector">${vectorScore?.toFixed(3) || '?'}</span>`);
-
-    if (hasKeywordBoost) {
-        let boostTitle = 'Keyword boost';
-        if (chunk.matchedKeywordsWithWeights?.length > 0) {
-            const kwDetails = chunk.matchedKeywordsWithWeights.map(k =>
-                `${k.text}: +${((k.weight - 1) * 100).toFixed(0)}%`
-            ).join(', ');
-            boostTitle = `Additive boost: ${kwDetails}`;
-        } else if (chunk.matchedKeywords?.length > 0) {
-            boostTitle = `Matched: ${chunk.matchedKeywords.join(', ')}`;
-        }
-        mathParts.push(`<span class="vectfox-score-operator">×</span>`);
-        mathParts.push(`<span class="vectfox-score-boost" title="${boostTitle}">${keywordBoost.toFixed(2)}x</span>`);
-    }
-
-    mathParts.push(`<span class="vectfox-score-operator">=</span>`);
-    mathParts.push(`<span class="vectfox-score-final">${finalScore?.toFixed(3) || '?'}</span>`);
-
-    // Add keyword matches with weights if present
-    let keywordInfo = '';
-    if (chunk.matchedKeywordsWithWeights?.length > 0) {
-        const kwStr = chunk.matchedKeywordsWithWeights.map(k =>
-            k.weight !== 1.5 ? `${k.text} (${k.weight}x)` : k.text
-        ).join(', ');
-        keywordInfo = `<div class="vectfox-score-keywords">Keywords: ${kwStr}</div>`;
-    } else if (chunk.matchedKeywords?.length > 0) {
-        keywordInfo = `<div class="vectfox-score-keywords">Keywords: ${chunk.matchedKeywords.join(', ')}</div>`;
-    }
-
-    return `<div class="vectfox-debug-score-breakdown">
-        <div class="vectfox-score-math">${mathParts.join(' ')}</div>
-        ${keywordInfo}
-    </div>`;
+    if (!hasScore(chunk)) return '';
+    const searchScore = chunk.originalScore ?? chunk.score;
+    const bonus = chunk.score - searchScore;
+    const math = bonus > 0.0005
+        ? `Search ${searchScore.toFixed(3)} + ${chunk.softLinked ? 'keywords and links' : 'keywords'} ${bonus.toFixed(3)} = ${chunk.score.toFixed(3)}`
+        : `Search: ${chunk.score.toFixed(3)}`;
+    return `<div class="vectfox-debug-score-breakdown"><span class="vectfox-score-math">${math}</span></div>`;
 }
 
-/**
- * Renders critical failure alert when 0 chunks were injected
- * Diagnoses the pipeline and provides actionable fixes
- */
 /**
  * Renders injection verification card - proof that injection actually happened
  */
@@ -608,19 +500,16 @@ function renderInjectionVerification(data) {
     }
 
     const { verified, text, position, depth, charCount } = data.injection;
+    const { dryRun } = data;
     const statusClass = verified ? 'vectfox-verification-success' : 'vectfox-verification-failed';
     const statusIcon = verified ? 'fa-circle-check' : 'fa-circle-xmark';
-    const statusText = verified ? 'VERIFIED' : 'VERIFICATION FAILED';
+    const statusText = dryRun ? 'TEST ONLY, NOT INJECTED' : verified ? 'VERIFIED' : 'VERIFICATION FAILED';
 
     // Position label
     const positionLabels = {
         0: 'After Main Prompt',
         1: 'In-chat @ Depth',
         2: 'Before Main Prompt',
-        3: 'After Character Defs',
-        4: 'Before Character Defs',
-        5: 'At End of Chat',
-        6: 'Before AN/Author\'s Note'
     };
     const positionLabel = positionLabels[position] || `Position ${position}`;
 
@@ -648,7 +537,7 @@ function renderInjectionVerification(data) {
                     </div>
                 </div>
                 <div class="vectfox-verification-text-wrapper" style="display: none;">
-                    <div class="vectfox-verification-text-label">Actual Injected Text:</div>
+                    <div class="vectfox-verification-text-label">${dryRun ? 'Text that would be injected:' : 'Actual Injected Text:'}</div>
                     <pre class="vectfox-verification-text">${StringUtils.escapeHtml(text)}</pre>
                 </div>
             </div>
@@ -656,21 +545,12 @@ function renderInjectionVerification(data) {
     `;
 }
 
+/** Shown when nothing was injected: what stopped each result, and what to change. */
 function renderCriticalFailure(data) {
-    // Only show if we got 0 injected chunks
-    if (data.stages.injected.length > 0) {
-        return '';
-    }
+    if (data.stages.injected.length > 0) return '';
 
-    // Diagnose the pipeline step by step
-    const diagnosis = diagnosePipeline(data);
-
-    // Build a one-line summary of what went wrong
-    const failedStage = diagnosis.find(d => d.isCause);
-    const failureSummary = failedStage
-        ? `Failed at: ${failedStage.label}`
-        : 'Unknown failure point';
-
+    const found = data.stages.initial.length;
+    const steps = diagnosePipeline(data);
     return `
         <div class="vectfox-debug-critical-failure">
             <div class="vectfox-debug-critical-header">
@@ -678,37 +558,17 @@ function renderCriticalFailure(data) {
                     <i class="fa-solid fa-triangle-exclamation"></i>
                 </div>
                 <div>
-                    <div class="vectfox-debug-critical-title">No Chunks Injected — ${failureSummary}</div>
-                    <div class="vectfox-debug-critical-subtitle">
-                        ${data.stages.initial.length === 0
-                            ? 'Vector search returned no results'
-                            : `${data.stages.initial.length} chunks retrieved, but all were filtered out before injection`}
-                    </div>
+                    <div class="vectfox-debug-critical-title">Nothing Injected</div>
+                    <div class="vectfox-debug-critical-subtitle">${found === 0 ? 'The search returned no results' : `${found} found, none injected`}</div>
                 </div>
             </div>
-
             <div class="vectfox-debug-diagnosis">
-                <div class="vectfox-debug-diagnosis-title">
-                    <i class="fa-solid fa-stethoscope"></i>
-                    Pipeline Diagnosis
-                </div>
-
-                ${diagnosis.map((item, idx) => `
-                    <div class="vectfox-debug-diagnosis-item ${item.isCause ? 'is-cause' : ''} ${item.isOk ? 'is-ok' : ''}">
+                ${steps.map(({ detail, fix }, idx) => `
+                    <div class="vectfox-debug-diagnosis-item is-cause">
                         <div class="vectfox-debug-diagnosis-number">${idx + 1}</div>
                         <div class="vectfox-debug-diagnosis-content">
-                            <div class="vectfox-debug-diagnosis-label">
-                                ${item.label}
-                                <span class="vectfox-debug-diagnosis-status ${item.isOk ? 'status-ok' : 'status-fail'}">
-                                    ${item.isOk ? '✓ OK' : '✗ FAILED'}
-                                </span>
-                            </div>
-                            <div class="vectfox-debug-diagnosis-detail">${item.detail}</div>
-                            ${item.fix ? `
-                                <div class="vectfox-debug-diagnosis-fix">
-                                    <strong>Fix:</strong> ${item.fix}
-                                </div>
-                            ` : ''}
+                            <div class="vectfox-debug-diagnosis-label">${esc(detail)}</div>
+                            ${fix ? `<div class="vectfox-debug-diagnosis-fix">${esc(fix)}</div>` : ''}
                         </div>
                     </div>
                 `).join('')}
@@ -717,215 +577,27 @@ function renderCriticalFailure(data) {
     `;
 }
 
-/**
- * Diagnoses the RAG pipeline to find where and why chunks were lost
- * Returns bespoke, specific fixes based on the actual data
- * @returns {Array<{label: string, detail: string, fix?: string, isCause: boolean, isOk: boolean}>}
- */
+const FIXES = {
+    threshold: 'Lower the relevance threshold if these results look useful.',
+    conditions: 'Check the activation conditions on these entries in the Entry Viewer.',
+};
+
+/** @returns {Array<{detail: string, fix?: string}>} Why nothing was injected, most frequent reason first */
 function diagnosePipeline(data) {
-    const diagnosis = [];
-    const threshold = data.settings.threshold || 0;
-    const topK = data.settings.topK || 10;
-
-    // Step 1: Initial Vector Search
-    const initialCount = data.stages.initial.length;
-    if (initialCount === 0) {
-        diagnosis.push({
-            label: 'Vector Search',
-            detail: `No matches returned from vector database for collection "${data.collectionId}".`,
-            fix: `Open Database Browser and check if "${data.collectionId}" exists and contains chunks. If empty, send some messages first to build the vector index.`,
-            isCause: true,
-            isOk: false
-        });
-        return diagnosis;
+    if (data.stages.initial.length === 0) {
+        const threshold = data.settings.threshold > 0
+            ? ` The search itself can also leave out results below the threshold of ${data.settings.threshold}.` : '';
+        return [{
+            detail: `No matches in ${data.collectionId || 'any collection'}`,
+            fix: `Check in the Database Browser that the collection has content and is active for this chat.${threshold}`,
+        }];
     }
-
-    // Analyze initial chunks in detail
-    const scores = data.stages.initial.map(c => c.score || 0);
-    const bestScore = Math.max(...scores);
-    const worstScore = Math.min(...scores);
-    const avgScore = scores.reduce((a, b) => a + b, 0) / scores.length;
-
-    diagnosis.push({
-        label: 'Vector Search',
-        detail: `Retrieved ${initialCount} chunks. Scores: best ${bestScore.toFixed(3)}, worst ${worstScore.toFixed(3)}, avg ${avgScore.toFixed(3)}`,
-        isCause: false,
-        isOk: true
-    });
-
-    // Step 2: Threshold Filter - find chunks that would fail
-    const aboveThreshold = data.stages.initial.filter(c => (c.score || 0) >= threshold);
-    const belowThreshold = data.stages.initial.filter(c => (c.score || 0) < threshold);
-
-    if (aboveThreshold.length === 0) {
-        // ALL chunks failed threshold - give very specific fix
-        const marginNeeded = (threshold - bestScore).toFixed(3);
-        const suggestedThreshold = Math.max(0, bestScore - 0.02).toFixed(2);
-
-        // Find the closest chunk to the threshold
-        const closestChunk = data.stages.initial.reduce((closest, chunk) => {
-            const diff = threshold - (chunk.score || 0);
-            const closestDiff = threshold - (closest.score || 0);
-            return diff < closestDiff ? chunk : closest;
-        });
-
-        diagnosis.push({
-            label: 'Threshold Filter',
-            detail: `All ${initialCount} chunks rejected. Your threshold is ${threshold}, but the best match only scored ${bestScore.toFixed(3)} (${marginNeeded} short).`,
-            fix: `Change threshold from ${threshold} → ${suggestedThreshold}. Your closest chunk "${truncateText(closestChunk.text, 50)}" scored ${closestChunk.score?.toFixed(3)}.`,
-            isCause: true,
-            isOk: false
-        });
-        return diagnosis;
-    } else if (belowThreshold.length > 0) {
-        // Some chunks failed - show which ones and why
-        const justMissed = belowThreshold.filter(c => (c.score || 0) >= threshold - 0.1);
-        let detail = `${aboveThreshold.length}/${initialCount} passed threshold (${threshold}).`;
-        if (justMissed.length > 0) {
-            detail += ` ${justMissed.length} chunks just missed (within 0.1 of threshold).`;
-        }
-        diagnosis.push({
-            label: 'Threshold Filter',
-            detail: detail,
-            isCause: false,
-            isOk: true
-        });
-    } else {
-        diagnosis.push({
-            label: 'Threshold Filter',
-            detail: `All ${initialCount} chunks passed threshold (${threshold}).`,
-            isCause: false,
-            isOk: true
-        });
-    }
-
-    // Step 4: Condition Filtering - analyze what conditions failed
-    const afterConditions = data.stages.afterConditions;
-    const afterConditionsCount = afterConditions.length;
-
-    // Find chunks lost to conditions
-    const lostToConditions = aboveThreshold.filter(chunk => {
-        return !afterConditions.some(cc => cc.hash === chunk.hash);
-    });
-
-    if (afterConditionsCount === 0 && aboveThreshold.length > 0) {
-        // All chunks failed conditions - try to determine why
-        const chunksWithConditions = aboveThreshold.filter(c => c.metadata?.conditions);
-
-        if (chunksWithConditions.length > 0) {
-            // Chunks had explicit conditions that failed
-            const conditionTypes = [...new Set(chunksWithConditions.map(c =>
-                c.metadata.conditions?.type || 'unknown'
-            ))];
-            diagnosis.push({
-                label: 'Condition Filtering',
-                detail: `All ${aboveThreshold.length} chunks failed their conditions. Condition types present: ${conditionTypes.join(', ')}.`,
-                fix: `Check the conditions on your chunks. ${chunksWithConditions.length} chunks have explicit conditions (${conditionTypes.join(', ')}). These may be character filters, keyword requirements, or custom rules that aren't being met.`,
-                isCause: true,
-                isOk: false
-            });
-        } else {
-            // No explicit conditions - might be protected messages or other filtering
-            diagnosis.push({
-                label: 'Condition Filtering',
-                detail: `All ${aboveThreshold.length} chunks were filtered out. This may be due to message protection settings.`,
-                fix: `Check if these messages fall within your "protect recent N messages" setting. Messages in the protected range won't be injected as RAG context.`,
-                isCause: true,
-                isOk: false
-            });
-        }
-        return diagnosis;
-    } else if (lostToConditions.length > 0) {
-        diagnosis.push({
-            label: 'Condition Filtering',
-            detail: `${afterConditionsCount}/${aboveThreshold.length} passed conditions. ${lostToConditions.length} filtered out.`,
-            isCause: false,
-            isOk: true
-        });
-    } else {
-        diagnosis.push({
-            label: 'Condition Filtering',
-            detail: `All ${afterConditionsCount} chunks passed.`,
-            isCause: false,
-            isOk: true
-        });
-    }
-
-    // Step 5: Final Injection
-    const injected = data.stages.injected;
-    const injectedCount = injected.length;
-
-    // Find chunks that passed conditions but weren't injected
-    const notInjected = afterConditions.filter(chunk => {
-        return !injected.some(ic => ic.hash === chunk.hash);
-    });
-
-    // Get skipped duplicates count from stats
-    const skippedDuplicates = data.stats?.skippedDuplicates || 0;
-
-    if (injectedCount === 0 && afterConditionsCount > 0) {
-        if (topK === 0) {
-            diagnosis.push({
-                label: 'Injection',
-                detail: `${afterConditionsCount} chunks ready but Top K is set to 0.`,
-                fix: `Set Top K to at least 1. Currently Top K = 0 which means no chunks will ever be injected.`,
-                isCause: true,
-                isOk: false
-            });
-        } else if (skippedDuplicates > 0 && skippedDuplicates >= afterConditionsCount) {
-            // All chunks were already in context - this is actually fine, not a failure
-            diagnosis.push({
-                label: 'Injection',
-                detail: `All ${afterConditionsCount} retrieved chunks are already in current chat context.`,
-                fix: `This is normal! The relevant content is already in your recent messages, so no injection was needed. RAG will inject when older/forgotten content becomes relevant.`,
-                isCause: false,
-                isOk: true
-            });
-        } else {
-            // No specific failure reason tracked - this shouldn't happen
-            diagnosis.push({
-                label: 'Injection',
-                detail: `${afterConditionsCount} chunks passed all filters but none were injected. No specific reason was recorded.`,
-                fix: `This may be a bug. Open DevTools (F12) → Console tab, look for "VectFox" errors, and report the issue with console output.`,
-                isCause: true,
-                isOk: false
-            });
-        }
-    } else if (notInjected.length > 0) {
-        // Some chunks not injected - explain why
-        const reasons = [];
-        if (skippedDuplicates > 0) reasons.push(`${skippedDuplicates} already in context`);
-        const hitTopK = notInjected.length - skippedDuplicates;
-        if (hitTopK > 0) reasons.push(`${hitTopK} hit Top K limit`);
-        const reason = reasons.length > 0 ? reasons.join(', ') : `hit Top K limit (${topK})`;
-
-        diagnosis.push({
-            label: 'Injection',
-            detail: `${injectedCount}/${afterConditionsCount} injected. ${notInjected.length} not injected: ${reason}.`,
-            isCause: false,
-            isOk: true
-        });
-    } else if (afterConditionsCount > 0) {
-        diagnosis.push({
-            label: 'Injection',
-            detail: `All ${injectedCount} chunks injected successfully.`,
-            isCause: false,
-            isOk: true
-        });
-    }
-
-    // Fallback if we somehow still have 0 injected and no cause found
-    if (injectedCount === 0 && !diagnosis.some(d => d.isCause)) {
-        diagnosis.push({
-            label: 'Unknown',
-            detail: 'Pipeline completed but no chunks were injected. No specific cause identified.',
-            fix: `This may be a bug. Open DevTools (F12) → Console tab, look for "VectFox" errors, and report the issue with console output.`,
-            isCause: true,
-            isOk: false
-        });
-    }
-
-    return diagnosis;
+    return summarizeExclusions(data).map(({ stage, reason, count }) => ({
+        detail: `${count} × ${reason}`,
+        fix: /already in current chat/i.test(reason)
+            ? 'This is normal: the text is still in your recent messages.'
+            : FIXES[stage],
+    }));
 }
 
 /**
@@ -938,72 +610,26 @@ function truncateText(text, maxLength) {
 }
 
 /**
- * Renders analysis of why chunks were excluded
+ * Lists why results were left out, when others were injected
  */
 function renderExcludedAnalysis(data) {
-    const initial = data.stages.initial;
-    const injected = data.stages.injected;
-    const excluded = initial.filter(c => !injected.some(i => i.hash === c.hash));
-
-    if (excluded.length === 0) {
-        return '';
-    }
-
-    // Categorize exclusions
-    const belowThreshold = excluded.filter(c => c.score < (data.settings.threshold || 0));
-    const failedConditions = excluded.filter(c => {
-        const aboveThreshold = c.score >= (data.settings.threshold || 0);
-        const inConditions = data.stages.afterConditions.some(d => d.hash === c.hash);
-        return aboveThreshold && !inConditions;
-    });
-    const limitExceeded = excluded.filter(c => {
-        const inConditions = data.stages.afterConditions.some(d => d.hash === c.hash);
-        const inInjected = data.stages.injected.some(d => d.hash === c.hash);
-        return inConditions && !inInjected;
-    });
+    const reasons = summarizeExclusions(data);
+    if (reasons.length === 0 || data.stages.injected.length === 0) return '';
 
     return `
         <div class="vectfox-debug-card vectfox-debug-exclusions">
             <div class="vectfox-debug-card-header">
                 <i class="fa-solid fa-filter-circle-xmark"></i>
-                <span>Exclusion Analysis</span>
-                <span class="vectfox-debug-exclusion-count">${excluded.length} chunks excluded</span>
+                <span>Left Out</span>
+                <span class="vectfox-debug-exclusion-count">${reasons.reduce((sum, r) => sum + r.count, 0)}</span>
             </div>
             <div class="vectfox-debug-card-body">
                 <div class="vectfox-debug-exclusion-categories">
-                    ${belowThreshold.length > 0 ? `
+                    ${reasons.map(({ reason, count }) => `
                         <div class="vectfox-debug-exclusion-category">
-                            <div class="vectfox-debug-exclusion-icon vectfox-debug-exclusion-threshold">
-                                <i class="fa-solid fa-less-than"></i>
-                            </div>
-                            <div class="vectfox-debug-exclusion-info">
-                                <strong>${belowThreshold.length}</strong> below threshold
-                                <small>Score < ${data.settings.threshold}</small>
-                            </div>
+                            <div class="vectfox-debug-exclusion-info"><strong>${count}</strong> ${esc(reason)}</div>
                         </div>
-                    ` : ''}
-                    ${failedConditions.length > 0 ? `
-                        <div class="vectfox-debug-exclusion-category">
-                            <div class="vectfox-debug-exclusion-icon vectfox-debug-exclusion-conditions">
-                                <i class="fa-solid fa-code-branch"></i>
-                            </div>
-                            <div class="vectfox-debug-exclusion-info">
-                                <strong>${failedConditions.length}</strong> failed conditions
-                                <small>Chunk conditions not met</small>
-                            </div>
-                        </div>
-                    ` : ''}
-                    ${limitExceeded.length > 0 ? `
-                        <div class="vectfox-debug-exclusion-category">
-                            <div class="vectfox-debug-exclusion-icon vectfox-debug-exclusion-limit">
-                                <i class="fa-solid fa-ban"></i>
-                            </div>
-                            <div class="vectfox-debug-exclusion-info">
-                                <strong>${limitExceeded.length}</strong> hit injection limit
-                                <small>Top K limit reached</small>
-                            </div>
-                        </div>
-                    ` : ''}
+                    `).join('')}
                 </div>
             </div>
         </div>
@@ -1056,7 +682,7 @@ function renderTraceLog(data) {
             </div>
             <div class="vectfox-debug-card-body vectfox-debug-trace-body" id="VectFox_trace_body" style="display: none;">
                 <div class="vectfox-debug-trace-list">
-                    ${data.trace.map((entry, idx) => {
+                    ${data.trace.map(entry => {
                         const relTime = entry.time - startTime;
                         const stageClass = getStageClass(entry.stage);
                         const detailsJson = JSON.stringify(
@@ -1112,14 +738,16 @@ function renderChunkFates(data) {
                 <div class="vectfox-debug-fates-list">
                     ${fates.map(fate => {
                         const isDropped = fate.finalFate === 'dropped';
-                        const hashShort = String(fate.hash).substring(0, 12);
+                        const hashShort = truncateText(String(fate.hash), 40);
+                        // Chunks already in the chat are 'skipped', which is not a final fate.
+                        const isInjected = fate.finalFate === 'injected';
 
                         return `
-                            <div class="vectfox-debug-fate-entry ${isDropped ? 'fate-dropped' : 'fate-injected'}">
+                            <div class="vectfox-debug-fate-entry ${isInjected ? 'fate-injected' : 'fate-dropped'}">
                                 <div class="vectfox-debug-fate-header">
-                                    <span class="vectfox-debug-fate-hash" title="${fate.hash}">${hashShort}...</span>
-                                    <span class="vectfox-debug-fate-result ${isDropped ? 'result-dropped' : 'result-injected'}">
-                                        ${isDropped ? `✗ Dropped at ${fate.droppedAt}` : '✓ Injected'}
+                                    <span class="vectfox-debug-fate-hash" title="${esc(fate.hash)}">${esc(hashShort)}</span>
+                                    <span class="vectfox-debug-fate-result ${isInjected ? 'result-injected' : 'result-dropped'}">
+                                        ${isInjected ? '✓ Injected' : isDropped ? `✗ Dropped at ${esc(fate.droppedAt)}` : 'Not injected'}
                                     </span>
                                 </div>
                                 ${isDropped && fate.finalReason ? `
@@ -1149,7 +777,6 @@ function getStageClass(stage) {
         'init': 'trace-init',
         'vector_search': 'trace-search',
         'threshold': 'trace-threshold',
-        'decay': 'trace-decay',
         'conditions': 'trace-conditions',
         'injection': 'trace-injection',
         'final': 'trace-final'
@@ -1204,7 +831,7 @@ Collection: ${d.collectionId}
 SETTINGS
   Threshold: ${s.threshold}
   Top K: ${s.topK}
-  Min Chat Length: ${s.min_chat_length ?? 0} (current: ${s.chatLength} messages)
+  Chat Length: ${s.chatLength ?? 'unknown'} messages
 
 PIPELINE RESULTS
   Vector Search: ${st.initial?.length || 0} chunks retrieved
@@ -1275,9 +902,6 @@ async function copyDiagnosticDump() {
 // EVENT BINDING
 // ============================================================================
 
-// Track current history index for refreshing modal
-let currentHistoryIndex = 0;
-
 function bindEvents() {
     // Close button
     $('#VectFox_search_debug_close').on('click', closeSearchDebugModal);
@@ -1292,7 +916,7 @@ function bindEvents() {
 
     // Close on background click
     $('#VectFox_search_debug_modal').on('click', function(e) {
-        if (e.target === this) {
+        if (e.target === this || $(e.target).hasClass('vectfox-modal-overlay')) {
             closeSearchDebugModal();
         }
     });
@@ -1301,7 +925,6 @@ function bindEvents() {
     $('.vectfox-debug-history-tab').on('click', function() {
         const historyIndex = parseInt($(this).data('history-index'));
         if (getQueryHistory()[historyIndex]) {
-            currentHistoryIndex = historyIndex;
             shownDebugData = getQueryHistory()[historyIndex];
             // Refresh the modal content
             const newHtml = createModalHtml(shownDebugData, historyIndex);

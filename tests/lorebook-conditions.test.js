@@ -43,6 +43,7 @@ import { setExtensionPrompt } from '../../../../../script.js';
 import { queryCollection } from '../core/core-vector-api.js';
 import { shouldCollectionActivate } from '../core/collection-metadata.js';
 import { startTurn } from '../core/generation-turn.js';
+import { explainOutcome, getLastSearchDebug } from '../core/search-debug-data.js';
 import { detectLorebookRenames } from '../core/lorebook-rename-detector.js';
 import {
     getSemanticWorldInfoEntries, runLorebookWIDryRun, initializeWorldInfoIntegration, injectSemanticLorebook,
@@ -188,5 +189,29 @@ describe('turns', () => {
         await injectSemanticLorebook('normal');
         await runLorebookWIDryRun({ chat: _state.chat, testMessage: null, settings: _state.vectfox });
         expect(shouldCollectionActivate.mock.calls.map(c => c[1].activeLorebookEntries)).toEqual([active, []]);
+    });
+});
+
+describe('what the Last Search window shows', () => {
+    it('has a reason for every entry that was not injected', async () => {
+        Object.assign(_state.vectfox, { world_info_top_k: 2 });
+        const entries = [
+            { ...entry(1), score: 0.95 },
+            { ...entry(2), score: 0.1 },
+            entry(3, [pattern('dragon')]),
+            { ...entry(4), score: 0.8 },
+            { ...entry(5), score: 0.7 },
+        ];
+        queryCollection.mockResolvedValue({ hashes: entries.map(e => e.hash), metadata: entries });
+        await injectSemanticLorebook('normal');
+
+        const data = getLastSearchDebug();
+        expect(Object.fromEntries(data.stages.initial.map(c => [c.hash, explainOutcome(data, c).reason ?? 'injected']))).toEqual({
+            1: 'injected',
+            2: 'Score 0.100 < threshold 0.3',
+            3: 'Its activation conditions were not met',
+            4: 'injected',
+            5: 'Over the limit of 2 entries per lorebook',
+        });
     });
 });

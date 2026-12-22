@@ -77,9 +77,9 @@ Three rules still apply:
   `ui/search-debug.js` shows. `core/collection-registry.js` (the list of
   collections) and `core/plugin-status.js` are apart from `collection-loader.js`
   so that backends can use them; it re-exports both.
-- **Nothing opens the search debug window** (`openSearchDebugModal`,
-  `ui/search-debug.js`), and nothing did at the start of this repo's history.
-  Retrieval still collects its data every turn.
+- **The "Last Search" window (`ui/search-debug.js`) shows recorded reasons
+  only** (`explainOutcome`): a step that drops a chunk or lorebook entry must
+  call `recordChunkFate`. EventBase records nothing there.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI

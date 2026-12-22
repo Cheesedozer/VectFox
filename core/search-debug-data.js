@@ -163,3 +163,48 @@ export function getQueryHistory() {
 export function getLastSearchDebug() {
     return lastDebugData;
 }
+
+/** Lorebook entries are numbered per book, so their fate is kept per book too. */
+export const lorebookFateKey = (lorebookName, uid) => `${lorebookName}:${uid}`;
+
+const isSameChunk = (a, b) => String(a.hash) === String(b.hash)
+    && (a.collectionId || a.collection) === (b.collectionId || b.collection);
+
+/**
+ * What became of a retrieved chunk, from what the pipeline recorded.
+ * @param {SearchDebugData} data
+ * @param {object} chunk From one of data.stages
+ * @returns {{injected: boolean, stage?: string, reason?: string}}
+ */
+export function explainOutcome(data, chunk) {
+    if (data.stages.injected.some(c => isSameChunk(c, chunk))) return { injected: true };
+
+    const key = data.source === 'lorebook-wi' ? lorebookFateKey(chunk.collection, chunk.hash) : chunk.hash;
+    const stopped = data.chunkFates?.[key]?.stages.findLast(s => s.fate === 'dropped' || s.fate === 'skipped');
+    if (stopped) return { injected: false, stage: stopped.stage, reason: stopped.reason };
+
+    // A summary goes on as the chunk it summarizes.
+    const { parentHash } = chunk.metadata || {};
+    if (parentHash && String(parentHash) !== String(chunk.hash)) {
+        return explainOutcome(data, { hash: parentHash, collectionId: chunk.collectionId });
+    }
+    return { injected: false, stage: 'unknown', reason: 'No reason was recorded' };
+}
+
+/**
+ * The retrieved chunks that were not injected, counted per reason.
+ * @returns {Array<{stage: string, reason: string, count: number}>} Most frequent first
+ */
+export function summarizeExclusions(data) {
+    const groups = new Map();
+    for (const chunk of data.stages.initial) {
+        const { injected, stage, reason } = explainOutcome(data, chunk);
+        if (injected) continue;
+        // These name the score of each chunk.
+        const text = stage === 'threshold' ? `Below the relevance threshold of ${data.settings.threshold}` : reason;
+        const group = groups.get(text) ?? { stage, reason: text, count: 0 };
+        group.count++;
+        groups.set(text, group);
+    }
+    return [...groups.values()].sort((a, b) => b.count - a.count);
+}

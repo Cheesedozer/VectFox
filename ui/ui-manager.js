@@ -21,7 +21,7 @@ import {
 import StringUtils from '../utils/string-utils.js';
 import { openDatabaseBrowser } from './database-browser.js';
 import { openContentVectorizer } from './content-vectorizer.js';
-import { openQueryTestModal } from './search-debug.js';
+import { openQueryTestModal, openSearchDebugModal } from './search-debug.js';
 import { openTextCleaningManager } from './text-cleaning-manager.js';
 import { progressTracker } from './progress-tracker.js';
 import { resetBackendHealth } from '../backends/backend-manager.js';
@@ -1157,6 +1157,10 @@ export function renderSettings(containerId, settings, callbacks) {
                                 <button id="VectFox_view_results" class="vectfox-action-btn vectfox-btn-secondary">
                                     <i class="fa-solid fa-bug"></i>
                                     <span>Debug Query</span>
+                                </button>
+                                <button id="VectFox_search_debug" class="vectfox-action-btn vectfox-btn-secondary" title="Shows why lorebook entries and document chunks were or weren't injected in the last messages">
+                                    <i class="fa-solid fa-magnifying-glass-chart"></i>
+                                    <span>Last Search</span>
                                 </button>
                                 <button id="VectFox_purge" class="vectfox-action-btn vectfox-btn-danger-outline">
                                     <i class="fa-solid fa-trash"></i>
@@ -4272,6 +4276,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     $('#VectFox_view_results').on('click', () => {
         openQueryTestModal();
     });
+    $('#VectFox_search_debug').on('click', openSearchDebugModal);
     $('#VectFox_text_cleaning').on('click', () => {
         openTextCleaningManager();
     });

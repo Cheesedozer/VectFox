@@ -192,7 +192,7 @@ async function applyConditionsStage(chunks, chat, settings, debugData, runtimeCo
         } else {
             recordChunkFate(debugData, hash, 'conditions', 'dropped',
                 data.conditions
-                    ? `Failed condition: ${JSON.stringify(data.conditions)}`
+                    ? 'Its activation conditions were not met'
                     : 'Filtered by condition system',
                 {
                     score: data.score,

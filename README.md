@@ -287,7 +287,7 @@ Searches your **entire collection** with both dense vectors (meaning) and sparse
 
 Everything most users need sits in **Simple View** (Actions, Presets, Auto-Sync & Semantic World Info toggles, Backend/Language/Models, Memory Amount, Relevance Strictness, Injection Placement). Expand **Advanced Settings** whenever you want full control across 8 two-way-synced tabs:
 
-- **Action** — Vectorize Content, Sync Chat, Database Browser, Diagnostics, Debug Query (Query Tester), Text Cleaning, Progress, Purge / Cleanup Corrupted, Console verbosity.
+- **Action** — Vectorize Content, Sync Chat, Database Browser, Diagnostics, Debug Query (Query Tester), Last Search (why lorebook entries and document chunks were or weren't injected), Text Cleaning, Progress, Purge / Cleanup Corrupted, Console verbosity.
 - **Core** — Vector backend (Qdrant Cloud / Local / Standard Basic Mode), embedding provider & API keys, Main LLM, Auto-Reformat LLM, rate limiting, batch grouping & hedging, Story Language / tokenizer.
 - **EventBase** — Retrieval Top-K, min similarity floor, injection format (`compact` / `densetext` / `jsonarray`), soft token budget, Last-N chronological turn injection, 4-weight re-ranker sliders, anchor boost, extraction prompt.
 - **ChunkBase** — Chunk retrieval Top-K, max injected chunks, soft token budget, keyword boost & scoring options.
