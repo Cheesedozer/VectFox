@@ -12,11 +12,8 @@
  * - getSavedHashes() - GET existing hashes from a collection
  * - insertVectorItems() - POST embeddings to backend
  * - queryCollection() - POST query to find similar vectors
- * - queryMultipleCollections() - POST query across multiple collections
  * - deleteVectorItems() - DELETE specific hashes
  * - purgeVectorIndex() - DELETE entire collection
- * - purgeAllVectorIndexes() - DELETE all collections
- * - purgeFileVectorIndex() - DELETE file-specific collection
  *
  * @author Base: Cohee#1207 | VectFox: Backend abstraction
  * ============================================================================
@@ -24,8 +21,8 @@
 
 import { getRequestHeaders } from '../../../../../script.js';
 import { getBackend, getBackendForCollection, invalidateBackendHealth, recordQuery, recordInsert, recordDelete, recordError } from '../backends/backend-manager.js';
-import { resolveBackendForCollection, getRegistryBackend } from './collection-ids.js';
-import { getModelFromSettings, getEmbeddingRequestParams } from './providers.js';
+import { resolveBackendForCollection } from './collection-ids.js';
+import { getEmbeddingRequestParams } from './providers.js';
 import { getOverfetchAmount } from './keyword-boost.js';
 import { applyBM25Scoring, porterStemmer } from './bm25-scorer.js';
 import { hybridSearch } from './hybrid-search.js';
@@ -203,8 +200,7 @@ function chunkArray(array, size) {
  * Hedge-fatal: if all (maxHedges + 1) attempts fail (or are still in flight) by the hard
  * cutoff at (maxHedges + 1) × thresholdMs, throw an error with `name === 'HedgeFatalError'`
  * and `isHedgeFatal === true`. The shouldRetry filter in RETRY_CONFIG checks this flag and
- * skips retrying — the user can resume manually via Continue button. See
- * plans/embedding-resilience-hedge-and-diagnostics.md §6.
+ * skips retrying — the user can resume manually via Continue button.
  *
  * @param {Function} fn - Async function to call (each invocation must be safe to repeat)
  * @param {number} thresholdMs - Time between attempts (e.g., 15000)
@@ -340,8 +336,7 @@ const RETRY_CONFIG = {
         // burned 4 fresh-connection attempts in ~60s without success, an
         // immediate outer retry would just trigger another 60s of hedge —
         // upstream is genuinely broken for our payload. Throw straight up to
-        // the coordinator so the user can press Continue later. See
-        // plans/embedding-resilience-hedge-and-diagnostics.md §6.5.
+        // the coordinator so the user can press Continue later.
         if (error?.isHedgeFatal === true) return false;
         // Catch AbortSignal.timeout()'s DOMException ("TimeoutError" / message
         // "signal timed out") before the keyword fallback. The string "timed
@@ -474,7 +469,7 @@ export async function insertVectorItems(collectionId, items, settings, onProgres
         const hasExplicitBatchSize = !!settings.insert_batch_size;
         const hasRateLimit = settings.rate_limit_calls > 0;
 
-        // Parallel-split insert — see plans/embedding-resilience-hedge-and-diagnostics.md §5.
+        // Parallel-split insert.
         // Default behavior: each event becomes its own embedding+insert POST, fired in
         // parallel waves. Contains the blast radius when ONE upstream worker is stuck
         // (SiliconFlow, vLLM-the-software) or ONE routing decision is bad (OpenRouter) —
@@ -514,7 +509,6 @@ export async function insertVectorItems(collectionId, items, settings, onProgres
         // Skipped for local providers where opening a new HTTP connection wouldn't
         // change routing (Ollama / transformers all land on
         // the same single endpoint regardless of connection identity).
-        // See plans/embedding-resilience-hedge-and-diagnostics.md §6.
         const rawHedgeAfterMs = Number(settings?.vector_hedge_after_ms) || 0;
         const HEDGE_MAX_COUNT = 3;
         const hedgeEnabled = (
@@ -940,113 +934,6 @@ async function scoreResults(resultsForBoost, searchText, topK, settings, collect
 }
 
 /**
- * Queries multiple collections for a given text.
- * @param {string[]} collectionIds - Collection IDs to query
- * @param {string} searchText - Text to query
- * @param {number} topK - Number of results to return
- * @param {number} threshold - Score threshold
- * @param {object} settings VectFox settings object
- * @returns {Promise<Record<string, { hashes: number[], metadata: object[] }>>} - Results mapped to collection IDs
- */
-export async function queryMultipleCollections(collectionIds, searchText, topK, threshold, settings) {
-    const backend = await getBackend(settings);
-
-    // Three-case routing (mirrors queryCollection):
-    //   A3/A2 — native or client-side hybrid per collection
-    //   A1    — BM25 re-rank after bulk ANN (below)
-    const nativeHybridAvailable = backend?.supportsHybridSearch?.() === true;
-    const preferNative = settings.hybrid_native_prefer !== false;
-    const useHybridPath = (nativeHybridAvailable && preferNative) || settings.keyword_scoring_method === 'hybrid';
-
-    if (useHybridPath) {
-        if (log.enabled('lifecycle')) {
-            const reason = nativeHybridAvailable && preferNative ? 'native' : 'client-side';
-            log.verbose(`[VectFox] Hybrid search (${reason}) for multi-collection query`);
-        }
-        // hybridSearch has no threshold of its own; apply the caller's to the
-        // vector similarity, as the standard path does in the backend.
-        const applyThreshold = (result) => {
-            if (!(threshold > 0) || !Array.isArray(result?.metadata)) return result;
-            const keep = result.metadata.map(m => (m?.vectorScore ?? m?.score ?? 0) >= threshold);
-            return {
-                ...result,
-                hashes: (result.hashes || []).filter((_, i) => keep[i]),
-                metadata: result.metadata.filter((_, i) => keep[i]),
-            };
-        };
-        const processedResults = {};
-        for (const collectionId of collectionIds) {
-            try {
-                const queryStart = Date.now();
-                processedResults[collectionId] = applyThreshold(await hybridSearch(collectionId, searchText, topK, settings));
-                const queryLatency = Date.now() - queryStart;
-                recordQuery(settings?.vector_backend || 'standard', queryLatency);
-            } catch (error) {
-                log.warn(`[VectFox] Hybrid search failed for ${collectionId}:`, error.message);
-                recordError(settings?.vector_backend || 'standard', error);
-                processedResults[collectionId] = { hashes: [], metadata: [] };
-            }
-        }
-        return processedResults;
-    }
-
-    // Standard vector search flow
-    // Get raw results from backend (with overfetch for each collection)
-    const overfetchAmount = getOverfetchAmount(topK);
-    // VEC-18: Track query latency for health dashboard
-    const queryStart = Date.now();
-    let rawResults;
-    try {
-        rawResults = await backend.queryMultipleCollections(collectionIds, searchText, overfetchAmount, threshold, settings);
-        const queryLatency = Date.now() - queryStart;
-        recordQuery(settings?.vector_backend || 'standard', queryLatency);
-    } catch (error) {
-        // VEC-18: Record query error
-        recordError(settings?.vector_backend || 'standard', error);
-        throw error;
-    }
-
-    // Apply scoring to each collection's results
-    const processedResults = {};
-
-    for (const [collectionId, collectionResults] of Object.entries(rawResults)) {
-        if (!collectionResults || !collectionResults.metadata) {
-            processedResults[collectionId] = collectionResults;
-            continue;
-        }
-
-        // Convert to format expected by scoring functions
-        const resultsForBoost = collectionResults.metadata.map((meta, idx) => ({
-            hash: collectionResults.hashes[idx],
-            score: meta.score || 0,
-            metadata: meta,
-            text: meta.text || ''
-        }));
-
-        let finalResults = await scoreResults(resultsForBoost, searchText, topK, settings, collectionId);
-
-        // Convert back to expected format
-        processedResults[collectionId] = {
-            hashes: finalResults.map(r => r.hash),
-            metadata: finalResults.map(r => ({
-                ...r.metadata,
-                score: r.score,
-                originalScore: r.originalScore || r.vectorScore,
-                keywordBoost: r.keywordBoost,
-                bm25Score: r.bm25Score,
-                normalizedBM25: r.normalizedBM25,
-                vectorScore: r.vectorScore,
-                matchedKeywords: r.matchedKeywords,
-                matchedKeywordsWithWeights: r.matchedKeywordsWithWeights,
-                keywordBoosted: r.keywordBoosted
-            }))
-        };
-    }
-
-    return processedResults;
-}
-
-/**
  * Purges the vector index for a collection.
  * @param {string} collectionId Collection ID to purge
  * @param {object} settings VectFox settings object
@@ -1066,50 +953,6 @@ export async function purgeVectorIndex(collectionId, settings) {
         invalidateBackendHealth(settings?.vector_backend || 'standard', error);
         log.error('VectFox: Failed to purge', error);
         return false;
-    }
-}
-
-/**
- * Purges the vector index for a file.
- * @param {string} collectionId File collection ID to purge
- * @param {object} settings VectFox settings object
- * @returns {Promise<void>}
- */
-export async function purgeFileVectorIndex(collectionId, settings) {
-    try {
-        log.lifecycle(`VectFox: Purging file vector index for collection ${collectionId}`);
-        const backend = await getBackend(settings);
-        await backend.purgeFileVectorIndex(collectionId, settings);
-        log.lifecycle(`VectFox: Purged vector index for collection ${collectionId}`);
-    } catch (error) {
-        // VEC-33: Invalidate health cache on operation error
-        invalidateBackendHealth(settings?.vector_backend || 'standard', error);
-        log.error('VectFox: Failed to purge file', error);
-    }
-}
-
-/**
- * Purges all vector indexes.
- * @param {object} settings VectFox settings object
- * @returns {Promise<void>}
- */
-export async function purgeAllVectorIndexes(settings) {
-    try {
-        const backend = await getBackend(settings);
-        await backend.purgeAllVectorIndexes(settings);
-        // Every collection on this backend is gone — drop the Auto-Reformat
-        // freezes that were vectorized into it (see reformat-store.js).
-        const { invalidateAllVectorizedReformatCaches } = await import('./reformat-store.js');
-        invalidateAllVectorizedReformatCaches(settings?.vector_backend || 'standard');
-        // Every collection is gone — drop cached full-collection metadata too.
-        clearSavedHashesMetaCache();
-        log.lifecycle('VectFox: Purged all vector indexes');
-        toastr.success('All vector indexes purged', 'Purge successful');
-    } catch (error) {
-        // VEC-33: Invalidate health cache on operation error
-        invalidateBackendHealth(settings?.vector_backend || 'standard', error);
-        log.error('VectFox: Failed to purge all', error);
-        toastr.error('Failed to purge all vector indexes', 'Purge failed');
     }
 }
 

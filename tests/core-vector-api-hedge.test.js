@@ -20,7 +20,6 @@ vi.mock('../core/providers.js', () => ({
 }));
 
 vi.mock('../core/reformat-store.js', () => ({
-    invalidateAllVectorizedReformatCaches: vi.fn(),
 }));
 
 vi.mock('../backends/backend-manager.js', () => ({

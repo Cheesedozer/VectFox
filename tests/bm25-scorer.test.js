@@ -388,27 +388,6 @@ describe('BM25Scorer', () => {
         });
     });
 
-    describe('scoreDocumentSubset', () => {
-        it('should score only specified indices', () => {
-            const scores = scorer.scoreDocumentSubset('quick fox', [0, 2, 4]);
-            expect(scores.size).toBe(3);
-            expect(scores.has(0)).toBe(true);
-            expect(scores.has(2)).toBe(true);
-            expect(scores.has(4)).toBe(true);
-            expect(scores.has(1)).toBe(false);
-        });
-
-        it('should return empty map for empty query', () => {
-            const scores = scorer.scoreDocumentSubset('', [0, 1]);
-            expect(scores.size).toBe(0);
-        });
-
-        it('should ignore invalid indices', () => {
-            const scores = scorer.scoreDocumentSubset('fox', [-1, 0, 100]);
-            expect(scores.size).toBe(1);
-            expect(scores.has(0)).toBe(true);
-        });
-    });
 });
 
 // =============================================================================

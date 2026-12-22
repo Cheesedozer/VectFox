@@ -15,7 +15,6 @@ import { setExtensionPrompt, extension_prompts, getCurrentChatId, substitutePara
 import { extension_settings, getContext } from '../../../../extensions.js';
 import { getChatUUID, parseRegistryKey, COLLECTION_PREFIXES, buildRegistryKey, buildChatSearchPatterns, matchesPatterns } from './collection-ids.js';
 import { getCollectionRegistry, getCollectionListing } from './collection-loader.js';
-import { queryCollection } from './core-vector-api.js';
 import { EXTENSION_PROMPT_TAG } from './constants.js';
 import { EventBaseFatalError, EventBaseExtractionError } from './eventbase-schema.js';
 import { extractEvents } from './eventbase-extractor.js';
@@ -321,7 +320,7 @@ export async function runEventBaseIngestion({
         log.lifecycle(`[EventBase] Fast-forward: skipped ${fastForwardSkipped} already-extracted window(s), starting at window ${fastForwardSkipped}`);
     }
     // -----------------------------------------------------------------------
-    // Pipelined extract/insert loop (see plans/eventbase-extract-insert-pipeline.md).
+    // Pipelined extract/insert loop.
     //
     // Today's serial barrier was: dispatch 8 extracts → await all → await insert
     // → next 8. The slow tail of the extract phase + the insert phase were
@@ -501,7 +500,6 @@ export async function runEventBaseIngestion({
                 // attempts in parallel. Outer retry would just trigger another 60s of identical
                 // hedging — same upstream, same routing pool, no new information. Throw up to
                 // the coordinator so user can press Continue later when conditions improve.
-                // See plans/embedding-resilience-hedge-and-diagnostics.md §6.5.
                 if (err?.isHedgeFatal === true) throw err;
                 lastErr = err;
                 log.warn(`[EventBase] Insert batch starting at window ${batchFirstIdx} attempt ${attempt}/3 failed: ${err?.message || err}`);
@@ -828,9 +826,7 @@ export async function runEventBaseIngestion({
 
     log.lifecycle(`[EventBase] Ingestion complete: extracted=${eventsExtracted}, processed=${windowsProcessed}, skipped=${windowsSkipped}`);
 
-    // Record the window size used for this successful run. Vectorize Content →
-    // Continue compares against this on the next click to detect window-size
-    // changes that would trigger a full re-extraction, and warns the user.
+    // Record the window size used for this successful run (diagnostic only).
     // Stamp only when extraction actually ran — pure-skip runs don't reset it.
     if (uuid && windowsProcessed > 0) {
         const { setLastUsedWindowSize } = await import('./eventbase-store.js');

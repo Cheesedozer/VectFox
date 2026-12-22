@@ -6,7 +6,6 @@
  * Ported from legacy VectFox with enhanced structure
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 
@@ -457,13 +456,11 @@ function evaluateRecencyCondition(rule, context) {
 function evaluateFrequencyCondition(rule, context) {
     const settings = rule.settings || {
         maxActivations: parseInt(rule.value) || 1,
-        cooldownMessages: 0,
-        scope: 'conversation' // 'conversation' or 'session'
+        cooldownMessages: 0
     };
 
     const maxActivations = settings.maxActivations || 1;
     const cooldownMessages = settings.cooldownMessages || 0;
-    const scope = settings.scope || 'conversation';
 
     // Get activation history for this chunk
     const chunkHash = context.currentChunkHash;

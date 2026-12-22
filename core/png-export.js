@@ -17,7 +17,6 @@
  * Falls back to storing as tEXt (base64, uncompressed) if compression unavailable.
  *
  * @author VectFox
- * @version 1.0.0
  * ============================================================================
  */
 
@@ -32,9 +31,6 @@ const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 
 
 /** Keyword for VectFox data in PNG tEXt/zTXt chunks */
 const VectFox_KEYWORD = 'VectFox';
-
-/** Maximum keyword length in PNG text chunks */
-const MAX_KEYWORD_LENGTH = 79;
 
 // ============================================================================
 // CRC32 CALCULATION (Required for PNG chunks)

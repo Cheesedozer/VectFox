@@ -6,7 +6,6 @@
  * Keeps the abstraction layer clean and focused.
  *
  * @author VectFox
- * @version 2.2.0-alpha
  * ============================================================================
  */
 
@@ -480,12 +479,4 @@ export async function probeBackendHealth(backendName, settings) {
     // No cached instance — try to initialize (don't throw on failure)
     const backend = await initializeBackend(backendName, settings, false);
     return backend !== null;
-}
-
-/**
- * Get available backend names
- * @returns {string[]}
- */
-export function getAvailableBackends() {
-    return Object.keys(BACKENDS);
 }

@@ -26,7 +26,6 @@ import { log } from './log.js';
  *   The boost above 1.0 is added together:
  *     - "magic" (1.5x) + "divine" (2.0x) = 1 + 0.5 + 1.0 = 2.5x total boost
  *
- * @version 4.0.0
  * ============================================================================
  */
 
@@ -526,16 +525,6 @@ export function extractTextKeywords(text, options = {}) {
     }
 
     return result;
-}
-
-/**
- * Simple string array version for backwards compatibility
- * @param {string} text - Text to extract from
- * @param {object} options - Extraction options
- * @returns {string[]} Array of keyword strings
- */
-export function extractTextKeywordsSimple(text, options = {}) {
-    return extractTextKeywords(text, options).map(kw => kw.text);
 }
 
 /**
@@ -1381,5 +1370,3 @@ export function extractCorpusKeywords(text, options = {}) {
 
     return finalResults;
 }
-
-

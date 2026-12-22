@@ -10,7 +10,6 @@
  * - "text" strategies (adaptive, paragraph, section, sentence) = show size controls where applicable
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 

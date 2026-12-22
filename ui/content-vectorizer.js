@@ -6,7 +6,6 @@
  * settings that adapt based on selected content type.
  *
  * @author Kritblade
- * @version 4.0.0
  * ============================================================================
  */
 
@@ -3380,7 +3379,6 @@ async function startContinueVectorization() {
             settings: mergedSettings,
             abortSignal: activeVectorizeAbortController.signal,
             continueMode: true,
-            startFromMessage,
             collectionIdOverride,
         });
         if (result.chunkCount === 0) {
@@ -3587,7 +3585,7 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
         // popup so the user can see WHY (rate-limit / disk full / collection
         // schema mismatch / etc). A toast is too short for the multi-line errors
         // Qdrant tends to return; a popup gives the user something to copy and
-        // share when reporting the problem. See plans/eventbase-extract-insert-pipeline.md §3.4.
+        // share when reporting the problem.
         if (e?.code === 'insert_failed_max_retries') {
             console.error('[EventBase] Insert failed after 3 retries:', e);
             await callGenericPopup(
@@ -3825,7 +3823,6 @@ async function startVectorization() {
             source: source,
             settings: mergedSettings,
             abortSignal: activeVectorizeAbortController.signal,
-            startFromMessage,
         });
 
         const skippedEmpty = Number(result.skippedEmpty) || 0;

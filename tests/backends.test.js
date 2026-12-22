@@ -120,10 +120,7 @@ describe('VectorBackend Interface', () => {
         await expect(backend.insertVectorItems('col', [], {})).rejects.toThrow('Backend must implement insertVectorItems()');
         await expect(backend.deleteVectorItems('col', [], {})).rejects.toThrow('Backend must implement deleteVectorItems()');
         await expect(backend.queryCollection('col', 'text', 5, {})).rejects.toThrow('Backend must implement queryCollection()');
-        await expect(backend.queryMultipleCollections([], 'text', 5, 0.5, {})).rejects.toThrow('Backend must implement queryMultipleCollections()');
         await expect(backend.purgeVectorIndex('col', {})).rejects.toThrow('Backend must implement purgeVectorIndex()');
-        await expect(backend.purgeFileVectorIndex('col', {})).rejects.toThrow('Backend must implement purgeFileVectorIndex()');
-        await expect(backend.purgeAllVectorIndexes({})).rejects.toThrow('Backend must implement purgeAllVectorIndexes()');
     });
 
     it('should return false for supportsHybridSearch by default', () => {
@@ -373,46 +370,6 @@ describe('StandardBackend', () => {
         });
     });
 
-    describe('queryMultipleCollections', () => {
-        it('should query multiple collections', async () => {
-            fetchMock.mockResolvedValueOnce(mockFetchResponse({
-                'col1': { hashes: [1], metadata: [{ text: 'A', score: 0.9 }] },
-                'col2': { hashes: [2], metadata: [{ text: 'B', score: 0.8 }] },
-            }));
-
-            const result = await backend.queryMultipleCollections(
-                ['col1', 'col2'],
-                'search',
-                5,
-                0.25,
-                defaultSettings
-            );
-
-            expect(result.col1).toBeDefined();
-            expect(result.col2).toBeDefined();
-        });
-
-        it('should fallback to individual queries on multi-query failure', async () => {
-            // First call fails (multi-query)
-            fetchMock
-                .mockResolvedValueOnce(mockFetchError(404, 'Not Found'))
-                // Individual queries succeed
-                .mockResolvedValueOnce(mockFetchResponse({ hashes: [1], metadata: [{ text: 'A', score: 0.9 }] }))
-                .mockResolvedValueOnce(mockFetchResponse({ hashes: [2], metadata: [{ text: 'B', score: 0.8 }] }));
-
-            const result = await backend.queryMultipleCollections(
-                ['col1', 'col2'],
-                'search',
-                5,
-                0.25,
-                defaultSettings
-            );
-
-            expect(result.col1).toBeDefined();
-            expect(result.col2).toBeDefined();
-        });
-    });
-
     describe('purgeVectorIndex', () => {
         it('should purge collection successfully', async () => {
             fetchMock.mockResolvedValueOnce(mockFetchResponse({}));
@@ -432,21 +389,6 @@ describe('StandardBackend', () => {
 
             await expect(backend.purgeVectorIndex('test-collection', defaultSettings))
                 .rejects.toThrow('Failed to purge collection');
-        });
-    });
-
-    describe('purgeAllVectorIndexes', () => {
-        it('should purge all collections successfully', async () => {
-            fetchMock.mockResolvedValueOnce(mockFetchResponse({}));
-
-            await backend.purgeAllVectorIndexes(defaultSettings);
-
-            expect(fetchMock).toHaveBeenCalledWith(
-                '/api/vector/purge-all',
-                expect.objectContaining({
-                    method: 'POST',
-                })
-            );
         });
     });
 
@@ -532,20 +474,6 @@ describe('QdrantBackend', () => {
         it('should strip backend:source: prefix', () => {
             expect(backend._stripRegistryPrefix('qdrant:openai:my-collection'))
                 .toBe('my-collection');
-        });
-    });
-
-    describe('_parseCollectionId', () => {
-        it('should parse VectFox format (vf_type_id)', () => {
-            const result = backend._parseCollectionId('vf_chat_abc123');
-            expect(result.type).toBe('chat');
-            expect(result.sourceId).toBe('abc123');
-        });
-
-        it('should handle registry key prefix', () => {
-            const result = backend._parseCollectionId('qdrant:transformers:vf_chat_abc123');
-            expect(result.type).toBe('chat');
-            expect(result.sourceId).toBe('abc123');
         });
     });
 
@@ -726,10 +654,7 @@ describe('Cross-Backend Consistency', () => {
             'insertVectorItems',
             'deleteVectorItems',
             'queryCollection',
-            'queryMultipleCollections',
             'purgeVectorIndex',
-            'purgeFileVectorIndex',
-            'purgeAllVectorIndexes',
             'supportsHybridSearch',
             'hybridQuery',
         ];

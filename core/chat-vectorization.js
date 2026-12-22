@@ -5,7 +5,6 @@
  * Core logic for vectorizing chat messages and retrieving relevant context
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 
@@ -549,9 +548,8 @@ export function applyThresholdFilter(chunks, threshold, debugData) {
             && chunk.score > 0;
         // On client-side hybrid (Standard/Vectra), RRF compresses vector-only
         // scores by 0.55x while preserving the raw cosine in `vectorScore`.
-        // Compare against the cosine similarity (matching EventBase and
-        // queryMultipleCollections) so RRF compression never double-drops hits
-        // that already cleared the cosine threshold.
+        // Compare against the cosine similarity (matching EventBase) so RRF
+        // compression never double-drops hits that already cleared the cosine threshold.
         const effectiveScore = (chunk.hybridSearch && typeof chunk.vectorScore === 'number' && chunk.vectorScore > 0)
             ? Math.max(chunk.score, chunk.vectorScore)
             : chunk.score;
@@ -1133,7 +1131,7 @@ function injectChunksIntoPrompt(chunksToInject, settings, debugData) {
 
     // If all chunks go to the same position, use the simple single-injection path
     if (positionGroups.size === 1) {
-        const [_, group] = [...positionGroups.entries()][0];
+        const [group] = positionGroups.values();
         const insertedText = buildNestedInjectionText(group.chunks, settings);
 
         if (injectionDebug) {
@@ -1575,15 +1573,6 @@ export async function rearrangeChat(chat, settings, type, { dryRun = false, test
         chunks = await applyGroupsAndLinksStage(chunks, activeCollections, settings, debugData);
         debugData.stages.afterGroups = [...chunks];
         debugData.stats.afterGroups = chunks.length;
-
-        // Store for legacy visualizer
-        window.VectFox_LastSearch = {
-            chunks: chunks,
-            query: queryText,
-            timestamp: Date.now(),
-            settings: { threshold: settings.score_threshold, topK: (settings.top_k ?? settings.insert) }
-        };
-        log.verbose(`VectFox: Stored ${chunks.length} chunks for visualizer`);
 
         // === STAGE 8.7: Join the parts of split Auto-Reformat entries ===
         chunks = await joinSplitEntriesStage(chunks, settings, debugData);

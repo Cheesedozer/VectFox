@@ -24,7 +24,6 @@
  * Requires either a local Qdrant instance or Qdrant Cloud account.
  *
  * @author VectFox
- * @version 3.2.0
  * ============================================================================
  */
 
@@ -63,7 +62,7 @@ function _embedTimeoutHint(settings) {
 }
 
 // NOTE: `vectfox_main` is kept verbatim for on-disk compatibility
-// with existing user Qdrant data. Do not rebrand. See plans/vectfox-rename-plan.md §1.5.
+// with existing user Qdrant data. Do not rebrand.
 const MULTITENANCY_COLLECTION = 'vectfox_main';
 
 
@@ -183,40 +182,6 @@ export class QdrantBackend extends VectorBackend {
 
         // Already plain collection ID
         return collectionId;
-    }
-
-    /**
-     * Parse collection ID to extract type and sourceId for multitenancy
-     * Handles registry key format: backend:source:collectionId
-     * Extracts just the collectionId part and parses it
-     *
-     * Supported formats:
-     *   vf_{type}_{sourceId} (VectFox)
-     */
-    _parseCollectionId(collectionId) {
-        // First strip any registry prefix
-        collectionId = this._stripRegistryPrefix(collectionId);
-        if (!collectionId || typeof collectionId !== 'string') {
-            return { type: 'unknown', sourceId: 'unknown' };
-        }
-
-        // Parse the actual collection ID
-        const parts = collectionId.split('_');
-
-        // VectFox format: vf_{type}_{sourceId}
-        if (parts.length >= 3 && parts[0] === 'vf') {
-            return {
-                type: parts[1],
-                sourceId: parts.slice(2).join('_')
-            };
-        }
-
-        // Fallback: assume it's a chat with raw ID
-        log.warn('VectFox: Unknown collection ID format:', collectionId);
-        return {
-            type: 'chat',
-            sourceId: collectionId
-        };
     }
 
     async getSavedHashes(collectionId, settings) {
@@ -501,93 +466,6 @@ export class QdrantBackend extends VectorBackend {
         return { hashes, metadata };
     }
 
-    /**
-     * Multi-collection query.
-     *
-     * `queryVector = null` matches StandardBackend.queryMultipleCollections's
-     * signature. Without this parameter, the `if (queryVector)` reference
-     * below threw a ReferenceError (caught by the per-collection try/catch
-     * and silently swallowed as empty results) — see plans/review-fix.md C-1
-     * for the 2026-05 audit that surfaced this. The bug was qdrant-only;
-     * standard backend always had the param.
-     *
-     * Caller at core/core-vector-api.js:1071 passes queryVector as the 6th
-     * positional arg when the upstream path generated an embedding —
-     * without the parameter, the embedding was effectively ignored and
-     * every collection returned 0 results.
-     */
-    async queryMultipleCollections(collectionIds, searchText, topK, threshold, settings, queryVector = null) {
-        const results = {};
-
-        for (const collectionId of collectionIds) {
-            try {
-                const strippedCollectionId = this._stripRegistryPrefix(collectionId);
-                const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
-
-                const body = {
-                    backend: BACKEND_TYPE,
-                    collectionId: actualCollectionId,
-                    searchText: searchText,
-                    topK: topK,
-                    threshold: threshold,
-                    ...getEmbeddingRequestParams(settings),
-                };
-
-
-                // Use queryVector if provided, otherwise searchText
-                if (queryVector) {
-                    body.queryVector = queryVector;
-                } else if (searchText?.trim()) {
-                    body.searchText = searchText;
-                } else {
-                    log.warn(`[Qdrant] No queryVector or searchText for ${collectionId}`);
-                    results[collectionId] = { hashes: [], metadata: [] };
-                    continue;
-                }
-
-                // Add content_type filter for multitenancy mode
-                if (settings.qdrant_multitenancy) {
-                    body.filter = {
-                        must: [
-                            { key: 'content_type', match: { value: strippedCollectionId } }
-                        ]
-                    };
-                }
-
-                const response = await fetch('/api/plugins/similharity/chunks/query', {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify(body),
-                });
-
-                if (response.ok) {
-                    const data = await response.json();
-                    const resultArray = data.results || data.chunks || [];
-
-                    results[collectionId] = {
-                        hashes: resultArray.map(r => r.hash),
-                        metadata: resultArray.map(r => ({
-                            hash: r.hash,
-                            text: r.text,
-                            score: r.score,
-                            ...r.metadata,
-                        })),
-                    };
-                } else {
-                    const errorBody = await response.text().catch(() => 'No response body');
-                    const errorMsg = `${response.status} ${response.statusText} - ${errorBody}`;
-                    log.error(`VectFox: Query failed for ${collectionId}: ${errorMsg}`);
-                    results[collectionId] = { hashes: [], metadata: [], error: errorMsg };
-                }
-            } catch (error) {
-                log.error(`Failed to query collection ${collectionId}:`, error);
-                results[collectionId] = { hashes: [], metadata: [], error: error.message };
-            }
-        }
-
-        return results;
-    }
-
     async purgeVectorIndex(collectionId, settings) {
         const strippedId = this._stripRegistryPrefix(collectionId);
         const actualCollectionId = getActualCollectionId(strippedId, settings);
@@ -617,16 +495,6 @@ export class QdrantBackend extends VectorBackend {
         }
 
         log.lifecycle(`VectFox Qdrant: Purged ${actualCollectionId}`);
-    }
-
-    async purgeFileVectorIndex(collectionId, settings) {
-        return this.purgeVectorIndex(collectionId, settings);
-    }
-
-    async purgeAllVectorIndexes(settings) {
-        // Note: With separate collections per content type, we need to purge each collection individually
-        log.warn('VectFox: purgeAllVectorIndexes now requires calling purgeVectorIndex for each collection');
-        throw new Error('purgeAllVectorIndexes requires collection IDs - call purgeVectorIndex for each collection instead');
     }
 
     // ========================================================================
@@ -848,7 +716,6 @@ export class QdrantBackend extends VectorBackend {
         const actualCollectionId = getActualCollectionId(strippedCollectionId, settings);
 
         // Native sparse vectors + Qdrant-server-side RRF. Single path for Qdrant.
-        // (See plans/qdrant-native-sparse-hybrid-rrf.md — winner of the A/B/C, others removed.)
         //
         // Tokenizer-mode lock: indexed sparse vectors carry the CJK tokenizer mode that was
         // active at upsert. A mode change between upsert and query silently breaks BM25

@@ -103,17 +103,6 @@ export async function idbGetAllCaches() {
     }
 }
 
-export async function idbGetCache(sourceHash) {
-    if (!sourceHash || !isReformatIdbAvailable()) return null;
-    try {
-        const row = await withStore('caches', 'readonly', store => reqToPromise(store.get(String(sourceHash))));
-        return row || null;
-    } catch (err) {
-        log.warn('[ReformatIDB] getCache failed:', err?.message || err);
-        return null;
-    }
-}
-
 export async function idbPutCache(sourceHash, entry) {
     if (!sourceHash || !isReformatIdbAvailable()) return false;
     try {

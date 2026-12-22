@@ -326,7 +326,6 @@ export async function retrieveEvents({ searchText, keywordQuery, chatLength, set
     // preference + opt-in flag (default off). When on, the per-collection call
     // returns events with their formula score already in `score`, and the rest
     // of this pipeline (anchor boost, pairwise dedup, final trim) runs on top.
-    // See plans/qdrant-native-eventbase-rerank-formula.md.
     const useNativeRerank = (
         settings.vector_backend === 'qdrant'
         && settings.hybrid_native_prefer !== false

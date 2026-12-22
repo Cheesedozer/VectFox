@@ -6,7 +6,6 @@
  * Keeps backends small, focused, and swappable.
  *
  * @author VectFox
- * @version 2.2.0-alpha
  * ============================================================================
  */
 
@@ -76,23 +75,6 @@ export class VectorBackend {
     }
 
     /**
-     * Query multiple collections
-     * @param {string[]} collectionIds
-     * @param {string} searchText
-     * @param {number} topK
-     * @param {number} threshold
-     * @param {object} settings
-     * @param {number[]|null} [queryVector] Optional pre-computed embedding;
-     *   when provided, implementations should query by vector instead of
-     *   re-embedding searchText. Callers (core-vector-api.js:1071) pass this
-     *   on the vector-first retrieval path; null on the text-first path.
-     * @returns {Promise<object[]>}
-     */
-    async queryMultipleCollections(collectionIds, searchText, topK, threshold, settings, queryVector = null) {
-        throw new Error('Backend must implement queryMultipleCollections()');
-    }
-
-    /**
      * Purge entire collection
      * @param {string} collectionId
      * @param {object} settings
@@ -100,25 +82,6 @@ export class VectorBackend {
      */
     async purgeVectorIndex(collectionId, settings) {
         throw new Error('Backend must implement purgeVectorIndex()');
-    }
-
-    /**
-     * Purge file-based collection
-     * @param {string} collectionId
-     * @param {object} settings
-     * @returns {Promise<void>}
-     */
-    async purgeFileVectorIndex(collectionId, settings) {
-        throw new Error('Backend must implement purgeFileVectorIndex()');
-    }
-
-    /**
-     * Purge all collections
-     * @param {object} settings
-     * @returns {Promise<void>}
-     */
-    async purgeAllVectorIndexes(settings) {
-        throw new Error('Backend must implement purgeAllVectorIndexes()');
     }
 
     /**

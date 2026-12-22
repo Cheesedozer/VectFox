@@ -6,7 +6,6 @@
  * Import this anywhere you need provider information.
  *
  * @author VectFox
- * @version 2.0.0
  * ============================================================================
  */
 

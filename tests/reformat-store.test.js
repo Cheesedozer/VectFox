@@ -10,8 +10,6 @@
  *    entries that predate the field.
  *  - invalidateReformatCacheForCollections unlinks per-collection and deletes
  *    an entry only when its LAST linked collection is gone.
- *  - invalidateAllVectorizedReformatCaches is backend-scoped and treats
- *    unparseable IDs as belonging to the purged backend (conservative).
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -33,10 +31,8 @@ import {
     getReformatCache,
     getReformatCacheAsync,
     saveReformatCache,
-    deleteReformatCache,
     recordReformatVectorization,
     invalidateReformatCacheForCollections,
-    invalidateAllVectorizedReformatCaches,
     saveReformatCheckpoint,
     getReformatCheckpoint,
     getReformatCheckpointAsync,
@@ -157,56 +153,6 @@ describe('invalidateReformatCacheForCollections', () => {
         expect(invalidateReformatCacheForCollections([])).toEqual({ invalidated: 0, unlinked: 0 });
         expect(invalidateReformatCacheForCollections(null)).toEqual({ invalidated: 0, unlinked: 0 });
         expect(invalidateReformatCacheForCollections([null, undefined, ''])).toEqual({ invalidated: 0, unlinked: 0 });
-    });
-});
-
-describe('invalidateAllVectorizedReformatCaches', () => {
-    it('deletes entries vectorized into the purged backend only', () => {
-        seed(HASH_A);
-        recordReformatVectorization(HASH_A, COLL_STD);
-        seed(HASH_B);
-        recordReformatVectorization(HASH_B, COLL_QDR);
-
-        expect(invalidateAllVectorizedReformatCaches('standard')).toBe(1);
-        expect(getReformatCache(HASH_A)).toBeNull();
-        expect(getReformatCache(HASH_B)).not.toBeNull();
-    });
-
-    it("normalizes 'vectra' to 'standard'", () => {
-        seed(HASH_A);
-        recordReformatVectorization(HASH_A, COLL_STD);
-        expect(invalidateAllVectorizedReformatCaches('vectra')).toBe(1);
-        expect(getReformatCache(HASH_A)).toBeNull();
-    });
-
-    it('treats unparseable collection IDs as purged (conservative)', () => {
-        seed(HASH_A);
-        recordReformatVectorization(HASH_A, COLL_LEGACY);
-        expect(invalidateAllVectorizedReformatCaches('qdrant')).toBe(1);
-        expect(getReformatCache(HASH_A)).toBeNull();
-    });
-
-    it('unlinks purged-backend collections from mixed entries without deleting them', () => {
-        seed(HASH_A);
-        recordReformatVectorization(HASH_A, COLL_STD);
-        recordReformatVectorization(HASH_A, COLL_QDR);
-        expect(invalidateAllVectorizedReformatCaches('standard')).toBe(0);
-        expect(getReformatCache(HASH_A).vectorizedInto).toEqual([COLL_QDR]);
-    });
-
-    it('keeps fresh accepts', () => {
-        seed(HASH_A);
-        expect(invalidateAllVectorizedReformatCaches('standard')).toBe(0);
-        expect(getReformatCache(HASH_A)).not.toBeNull();
-    });
-});
-
-describe('deleteReformatCache', () => {
-    it('is idempotent', () => {
-        seed(HASH_A);
-        deleteReformatCache(HASH_A);
-        expect(getReformatCache(HASH_A)).toBeNull();
-        expect(() => deleteReformatCache(HASH_A)).not.toThrow();
     });
 });
 

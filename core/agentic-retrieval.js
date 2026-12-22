@@ -15,7 +15,6 @@
  * (the default). Disable via settings to run unfiltered for A/B comparison.
  *   - OpenRouter only. vLLM support is Phase 2.
  *
- * @see plans/agentic-retrieval-plan.md
  * ============================================================================
  */
 
@@ -95,7 +94,7 @@ export async function retrieveEventsWithAgent(params) {
     }
 
     // STAGE 3 — gather context for planner and call LLM.
-    const { liveCollectionIds, archiveCollectionIds = [], activeChunkCollections = [], keywordQuery, searchText, additionalCandidates } = params;
+    const { liveCollectionIds, archiveCollectionIds = [], activeChunkCollections = [], keywordQuery, additionalCandidates } = params;
     const llmCfg = _resolveAgenticLLMConfig(settings);
     if (!llmCfg.ok) {
         if (agenticDebug) {

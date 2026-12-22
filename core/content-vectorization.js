@@ -6,7 +6,6 @@
  * Uses the same pipeline infrastructure, just with type-appropriate settings.
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 
@@ -68,7 +67,7 @@ export function resolveEffectiveSettings(callerSettings) {
  * @param {AbortSignal} [params.abortSignal] - Optional abort signal to stop vectorization
  * @returns {Promise<{success: boolean, chunkCount: number, collectionId: string}>}
  */
-export async function vectorizeContent({ contentType, source, settings, abortSignal = null, continueMode = false, startFromMessage = 1, collectionIdOverride = null }) {
+export async function vectorizeContent({ contentType, source, settings, abortSignal = null, continueMode = false, collectionIdOverride = null }) {
     // EventBase workflow only handles chat messages; non-chat content vectorization
     // continues with the legacy path regardless of eventbase_enabled.
     // (Future phases may add EventBase handling for lorebooks/characters here.)
@@ -100,7 +99,7 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
 
         // Step 2: Prepare and chunk
         progressTracker.updateProgress(2, 'Chunking content...');
-        const preparedContent = await prepareContent(contentType, rawContent, settings, startFromMessage);
+        const preparedContent = await prepareContent(contentType, rawContent, settings);
         throwIfAborted();
 
         const REFORMAT_SUPPORTED_TYPES = ['document', 'url', 'wiki', 'youtube'];
@@ -606,7 +605,7 @@ async function loadCharacterContent(characterId, context) {
 /**
  * Prepares content for chunking based on content type
  */
-async function prepareContent(contentType, rawContent, settings, startFromMessage = 1) {
+async function prepareContent(contentType, rawContent, settings) {
     switch (contentType) {
         case 'lorebook':
             return prepareLorebookContent(rawContent, settings);

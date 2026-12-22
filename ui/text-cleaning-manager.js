@@ -6,7 +6,6 @@
  * Accessible from the Actions panel.
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 

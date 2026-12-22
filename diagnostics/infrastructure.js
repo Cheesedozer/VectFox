@@ -5,7 +5,6 @@
  * Backend, provider, and plugin availability checks
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 

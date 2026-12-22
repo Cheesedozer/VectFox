@@ -109,7 +109,6 @@
  *     are non-fatal and don't lock users out of their keys.
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 

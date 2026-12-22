@@ -13,7 +13,6 @@
  * imported directly. Otherwise, user is warned to switch settings.
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 
@@ -54,9 +53,6 @@ const EXPORT_VERSION = '1.0.0';
 
 /** File extension for VectFox exports */
 const EXPORT_FILE_EXTENSION = '.vectfox.json';
-
-/** Maximum chunks to export at once (for progress updates) */
-const EXPORT_BATCH_SIZE = 100;
 
 // Backend-name helpers (normalize / remap) used to live here as private copies;
 // they're now canonicalized in core/collection-ids.js (`normalizeBackendForId`,

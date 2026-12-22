@@ -47,8 +47,8 @@ function _sanitizeLorebookName(name) {
 
 /**
  * Finds the registry key of an existing vf_lorebook_* collection for a book.
- * Mirrors world-info-integration.js _findLorebookRegistryEntry (registry scan —
- * exact IDs carry backend/handle/timestamp segments unknowable at lookup time).
+ * Scans the registry, because exact IDs carry backend/handle/timestamp segments
+ * unknowable at lookup time.
  * @param {string} lorebookName
  * @returns {string|null}
  */

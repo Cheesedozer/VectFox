@@ -52,6 +52,10 @@ Three rules still apply:
 - **Pointless local aliases:** `content-vectorization.js` `baseName =
   sourceName`, `eventbase-extractor.js` `prompt = basePrompt`,
   `collection-loader.js` `cacheKey = registryKey`.
+- **`core/tokenizer-lock.js` `invalidateCollectionMetadata` is never called**
+  outside tests, although its comment says to call it after a migration or
+  purge. The cached tokenizer mode may therefore be stale until the page is
+  reloaded. Not confirmed in a running host.
 - **`core/keyword-boost.js:~82`** — comment *"for some reason, bigger value
   speed up retrival"* above `= 5000`; the constant's rationale is unknown.
 - **Auto-Reformat v2 architecture (`core/reformat-idb.js`,
@@ -146,6 +150,15 @@ receives plugin backend names (no remap needed); the `String()` coercions in
 `core/emotion-classifier.js` has no internal consumers; it exists for
 `window.VectFoxEmotionClassifier`, an external API used by the Cotton-Tales
 extension. Do not delete it as unused.
+
+`core/summarizer.js`: only `validateLLMConfig` is used at runtime. The rest
+serves the summarize-before-store pipeline that is commented out in
+`core/content-vectorization.js` and kept on purpose for possible re-use.
+
+`deleteContentCollection` and `_purgeCollectionFolderForTestCleanup` are used
+only by the manual Playwright file `tests/Eventbase-test.spec.js`. `putPages`,
+`getPageBodies`, `addToBasket`, `buildReformatPrompt` and
+`getReformatCheckpoint` are used only by unit tests.
 
 `backends/qdrant.js` `knownSources`, `core/providers.js`
 `REMOVED_PROVIDER_SETTING_KEYS`, and the `bananabread_api_key` cleanup in
