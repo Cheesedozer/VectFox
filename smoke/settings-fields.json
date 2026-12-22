@@ -140,7 +140,7 @@
         "VectFox_wi_test_input"
     ],
     "buttons": [
-        "VectFox_simple_vectorize",
+        "VectFox_open_console", "VectFox_simple_vectorize",
         "VectFox_simple_browser",
         "VectFox_simple_diagnostics",
         "VectFox_advanced_toggle",

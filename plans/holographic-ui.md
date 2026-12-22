@@ -1,6 +1,8 @@
-# Plan: Holographic UI
+# Plan: New UI
 
-**Status:** stage 1 done. **Mockup:** https://claude.ai/artifact/KU6trLA5Pb2j8CmL7gGrs9 (private to the owner; its `core.js`, `data.js` and `index.html` are the source to port).
+**Status:** stages 1 and 2 done. **Mockup:** https://claude.ai/artifact/XK4nhXrgyxDy1DEDGfdDHY
+(private to the owner; its `scene.js`, `app.js` and `index.html` are the source to port).
+It replaces the first, cyan mockup (https://claude.ai/artifact/KU6trLA5Pb2j8CmL7gGrs9).
 
 VectFox moves out of the Extensions drawer into its own full window: a 3D archive of your
 collections, and settings grouped by purpose. Retrieval, storage and saved settings don't change.
@@ -9,7 +11,7 @@ collections, and settings grouped by purpose. Retrieval, storage and saved setti
 
 | Topic | Decision |
 |---|---|
-| Look | Cyan and white glass, fox orange as the only accent |
+| Look | Flat colour fields, one palette per place: Archive black and red, an open collection magenta and yellow, search blue and green, Settings yellow. Text on black panels. Inspired by the game Marathon (2026), with our own art: no logos, names or images from the game |
 | Theme | Own look by default, with "Match SillyTavern" |
 | Motion | Full, Reduced, Off. Starts on Off when the device asks for reduced motion |
 | 3D view | In the archive, beside the normal list. Never the only way to do something |
@@ -17,7 +19,7 @@ collections, and settings grouped by purpose. Retrieval, storage and saved setti
 
 ## Assumed from the mockup, not confirmed
 
-- The fox head is the centrepiece, and glow and motion stay at the mockup's level.
+- The fox head is the centrepiece, and motion stays at the mockup's level.
 - The eight settings groups are the ones in the mockup.
 - "Add content" (Vectorize Content) becomes a third tab beside Archive and Settings.
 
@@ -31,7 +33,7 @@ collections, and settings grouped by purpose. Retrieval, storage and saved setti
    SillyBunny.
 4. **Import rules stay:** `core/`, `backends/` and `utils/` don't import `ui/`, and there are no circles.
 5. **No build step and no 3D library.** Plain modules and WebGL, as in the mockup.
-6. **Old and new styles don't mix.** New rules sit under `.vf-console`. An old stylesheet goes when
+6. **Old and new styles don't mix.** New rules sit under `.vf-ui` (the window and its card). An old stylesheet goes when
    the last screen using it has moved.
 
 ## Stage 1: Safety net
@@ -50,7 +52,7 @@ Backend Health turned out to sit inside the drawer, so stage 2 must move it to `
 
 ## Stage 2: Design system and window
 
-- `styles/console/`: colours, type, glass, buttons, switches, fields, motion.
+- `styles/console/`: colours, type, panels, buttons, switches, fields, motion.
 - `ui/console/console.js`: the window, tabs, opening animation, focus handling, Escape.
 - Fonts ship with the extension. Loading them from Google would tell Google who uses VectFox, and
   fail offline.
@@ -65,6 +67,9 @@ Backend Health turned out to sit inside the drawer, so stage 2 must move it to `
   `ui/wiki-library.js` does.
 - `confirmDialog` and `promptDialog` must open above the window. Existing windows use z-index 9999
   to 10015, so the console sits below 9999.
+
+**Result:** the window, the card, both themes and all motion levels work in both hosts
+(`smoke/console.smoke.js`). The Archive tab lists collections and opens today's browser until stage 4.
 
 ## Stage 3: Settings
 
@@ -104,8 +109,8 @@ are the duplicates removed here.
 ## Stage 5: The 3D archive
 
 - `ui/console/archive-3d.js`, ported from the mockup, loaded the first time the Archive opens.
-- Collections come from the registry: type sets the shape, entry count the size, status the
-  brightness. Positions are decorative, not a map of meaning.
+- Collections come from the registry: type sets the pattern, entry count the size, status the
+  colour, and a paused one is broken up. Positions are decorative, not a map of meaning.
 - Events drive the motion: a search sends the pulse, results light up, saving sends the stream
   through `core/progress.js`. A failed search or save shows as an error, never as success.
 - No drawing while the window is closed or the tab is hidden. Resolution drops when frames are slow.
@@ -138,7 +143,7 @@ Restyle in order of use, one commit each:
 |---|---|
 | A setting quietly stops saving | The stage 1 field test, run at every stage |
 | Slow on phones | Lighter effects, no drawing when closed, a real-device check in stage 5 |
-| Clashes with other extensions or themes | Styles scoped to `.vf-console` |
+| Clashes with other extensions or themes | Styles scoped to `.vf-ui` |
 | Unfinished work reaches users | Nothing merges to `main` before 5.0 |
 | The work drags on | Stages 1 to 5 are a complete product. Old windows still work until restyled |
 

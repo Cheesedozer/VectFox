@@ -90,6 +90,17 @@ Three rules still apply:
   that list. Keys, buttons and controls that need a collection are listed but
   only checked for presence. `smoke/windows.smoke.js` opens and closes every
   window. The smoke tests run one at a time because they share a settings file.
+- **The VectFox window is `ui/console/` with `styles/console/`**
+  (`plans/holographic-ui.md`). Colours and fonts are variables on `.vf-ui`,
+  chosen by `data-vf-place`; nothing there styles anything outside it. The look
+  is inspired by a game: draw our own art, never use its logos or images. Settings are still in the
+  Extensions panel until stage 3.
+- **The card sits inside `#VectFox_settings`** (`ui/console/card.js`), not beside
+  it: SillyBunny lists one page per child of `#extensions_settings2`, and skips a
+  child without an inline drawer.
+- **Full-screen windows need `100vw`/`100dvh`, not `inset: 0`:** SillyTavern's
+  `<html>` has a transform, so it frames fixed elements, and on phones it has no
+  height.
 - **Two different "is this CJK?" tests.** `core/eventbase-extractor.js` `_detectScript`
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
   from `core/script-segmentation.js` too (§3.2). Low impact for

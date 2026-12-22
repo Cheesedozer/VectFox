@@ -1,0 +1,42 @@
+/* Building blocks: buttons, switches, segments, options and panels. Flat colour, no glow. */
+
+/* Both hosts put a shadow on all text. */
+.vf-ui, .vf-ui * { text-shadow: none; }
+.vf-ui[hidden], .vf-ui [hidden] { display: none !important; }
+.vf-ui :where(h1, h2, h3, p) { margin: 0; }
+.vf-ui :is(h1, h2, h3) { font-family: var(--vf-text); font-weight: 800; font-stretch: 112%; line-height: 1.05; letter-spacing: -.015em; }
+.vf-ui :is(button, input, select, textarea) { font: inherit; color: inherit; }
+.vf-ui button { min-height: 44px; border: 0; background: none; cursor: pointer; touch-action: manipulation; }
+.vf-ui :focus-visible { outline: 3px solid var(--vf-ink); outline-offset: 2px; box-shadow: 0 0 0 7px var(--vf-bar); }
+.vf-ui svg { flex: none; }
+
+.vf-ui .vf-btn { padding: 0 16px; border-radius: 6px; background: var(--vf-raise); font-weight: 600; }
+.vf-ui .vf-btn:hover { background: var(--vf-soft); }
+.vf-ui .vf-btn-main { background: var(--vf-hi); color: var(--vf-hi-ink); font-weight: 700; }
+.vf-ui .vf-btn-main:hover { background: var(--vf-ink); color: var(--vf-panel); }
+
+.vf-ui .vf-panel { overflow: clip; border-radius: 10px; background: var(--vf-panel); }
+
+/* On/off switch: <button role="switch" aria-checked><i></i></button> */
+.vf-ui .vf-switch { flex: none; display: grid; place-items: center; width: 52px; padding: 0; }
+.vf-ui .vf-switch i { position: relative; width: 44px; height: 22px; border-radius: 4px; background: var(--vf-soft); }
+.vf-ui .vf-switch i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 3px; background: var(--vf-dim); transition: transform .12s steps(3); }
+.vf-ui .vf-switch[aria-checked='true'] i { background: var(--vf-hi); }
+.vf-ui .vf-switch[aria-checked='true'] i::after { transform: translateX(22px); background: var(--vf-hi-ink); }
+
+/* One of a few choices: a group of radio inputs. */
+.vf-ui .vf-segment { display: flex; gap: 2px; margin: 0; padding: 2px; border: 0; border-radius: 7px; background: var(--vf-raise); }
+.vf-ui .vf-segment label { position: relative; flex: 1; display: grid; place-items: center; min-height: 42px; margin: 0; padding: 0 14px; border-radius: 5px; color: var(--vf-dim); font-weight: 600; white-space: nowrap; cursor: pointer; }
+.vf-ui .vf-segment label:hover { color: var(--vf-ink); }
+.vf-ui .vf-segment input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.vf-ui .vf-segment label:has(:checked) { background: var(--vf-ink); color: var(--vf-panel); }
+.vf-ui .vf-segment label:has(:focus-visible) { outline: 3px solid var(--vf-hi); outline-offset: 2px; }
+
+/* A setting: name and explanation on the left, its control on the right. */
+.vf-ui .vf-option { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 22px; align-items: center; padding: 14px 0; border-top: 1px solid var(--vf-soft); }
+.vf-ui .vf-option b { display: block; font-weight: 600; }
+.vf-ui .vf-note { color: var(--vf-dim); font: 400 .86em/1.45 var(--vf-mono); }
+
+@media (max-width: 600px) {
+    .vf-ui .vf-option { grid-template-columns: minmax(0, 1fr); }
+}

@@ -28,13 +28,18 @@ export async function openHost(page) {
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     await initialized;
     await expect.poll(() => page.evaluate(async () => (await import('/script.js')).settingsReady), { timeout: 30_000 }).toBe(true);
+    // The host's loading screen is a dialog, so it holds the focus until it goes.
+    await expect(page.locator('#loader')).toHaveCount(0, { timeout: 30_000 });
 }
 
 /** Opens the host with VectFox's default settings, whatever earlier tests saved. */
 export async function openHostFresh(page) {
     await openHost(page);
     await page.evaluate(async () => {
-        delete globalThis.SillyTavern.getContext().extensionSettings.vectfox;
+        // Hidden from saving, not deleted: background work could write an empty record before the
+        // reload, and VectFox takes that for a profile from before 'standard' was the default.
+        const all = globalThis.SillyTavern.getContext().extensionSettings;
+        Object.defineProperty(all, 'vectfox', { value: { ...all.vectfox }, enumerable: false, writable: true });
         await (await import('/script.js')).saveSettings();
     });
     await openHost(page);

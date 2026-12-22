@@ -206,6 +206,8 @@ export function closeDatabaseBrowser() {
   browserState.bulkSelected.clear();
   _getSearchController().resetEventBinding();
   log.verbose("VECTFOX Database Browser: Closed");
+  // Locks, names and pauses may have changed in it.
+  document.dispatchEvent(new CustomEvent("vectfox:collections-updated"));
 }
 
 function updatePluginWarningBanner() {

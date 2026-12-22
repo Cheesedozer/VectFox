@@ -1,0 +1,71 @@
+/* Colours, fonts and motion of the VectFox window (.vf-console) and its card in the Extensions
+   panel (.vf-card). Both carry .vf-ui, and nothing here reaches outside it. */
+
+@font-face { font-family: 'VectFox Text'; src: url('../../assets/fonts/archivo-latin-standard-normal.woff2') format('woff2'); font-weight: 100 900; font-stretch: 62% 125%; font-display: swap; unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: 'VectFox Text'; src: url('../../assets/fonts/archivo-latin-ext-standard-normal.woff2') format('woff2'); font-weight: 100 900; font-stretch: 62% 125%; font-display: swap; unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+@font-face { font-family: 'VectFox Mono'; src: url('../../assets/fonts/sometype-mono-latin-wght-normal.woff2') format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: 'VectFox Mono'; src: url('../../assets/fonts/sometype-mono-latin-ext-wght-normal.woff2') format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF; }
+
+/* Text always sits on black panels. The colour field behind them, and the accent, change with the
+   place: data-vf-place on the element. */
+.vf-ui {
+    color-scheme: dark;
+    --vf-ink: #f6f3e6;
+    --vf-dim: #b9b4a6;
+    --vf-bar: #000;
+    --vf-panel: #0a0808;
+    --vf-raise: #1d1919;
+    --vf-soft: #3a3434;
+    --vf-text: 'VectFox Text', 'Helvetica Neue', Arial, sans-serif;
+    --vf-mono: 'VectFox Mono', ui-monospace, monospace;
+    color: var(--vf-ink);
+    font: 400 calc(16px * var(--fontScale, 1))/1.5 var(--vf-text);
+}
+
+/* field: the background. on: text on it. hi, hi-ink: accent and text on it. art, art-2, line: the drawing. */
+.vf-ui[data-vf-place='archive'] {
+    --vf-field: #080404;
+    --vf-on: #ff2447;
+    --vf-hi: #ff5b3a;
+    --vf-hi-ink: #140300;
+    --vf-art: #ff4a1f;
+    --vf-art-2: #ffe11f;
+    --vf-line: #e39a1c;
+}
+.vf-ui[data-vf-place='settings'] {
+    --vf-field: #e6e600;
+    --vf-on: #1a0505;
+    --vf-hi: #e6e600;
+    --vf-hi-ink: #161600;
+}
+.vf-ui[data-vf-place='card'] {
+    --vf-field: #f4008c;
+    --vf-on: #160010;
+    --vf-hi: #ffe800;
+    --vf-hi-ink: #160010;
+}
+
+/* "Match SillyTavern": the host's own colours and font, the same in every place. */
+.vf-ui[data-vf-theme='host'] {
+    color-scheme: light dark;
+    /* The host's panel colour is often see-through; the window has to be solid. */
+    --vf-field: rgb(from var(--SmartThemeBlurTintColor) r g b / 1);
+    --vf-on: var(--SmartThemeBodyColor);
+    --vf-ink: var(--SmartThemeBodyColor);
+    --vf-dim: color-mix(in srgb, var(--SmartThemeBodyColor) 78%, var(--vf-field));
+    --vf-bar: color-mix(in srgb, var(--SmartThemeBodyColor) 9%, var(--vf-field));
+    --vf-panel: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, var(--vf-field));
+    --vf-raise: color-mix(in srgb, var(--SmartThemeBodyColor) 14%, var(--vf-field));
+    --vf-soft: color-mix(in srgb, var(--SmartThemeBodyColor) 26%, var(--vf-field));
+    --vf-hi: var(--SmartThemeQuoteColor);
+    --vf-hi-ink: var(--vf-field);
+    --vf-art: var(--SmartThemeQuoteColor);
+    --vf-art-2: var(--SmartThemeBodyColor);
+    --vf-line: var(--vf-soft);
+    --vf-text: var(--mainFontFamily), sans-serif;
+    --vf-mono: var(--mainFontFamily), sans-serif;
+}
+
+@supports not (color: rgb(from red r g b / 1)) {
+    .vf-ui[data-vf-theme='host'] { --vf-field: #171717; }
+}

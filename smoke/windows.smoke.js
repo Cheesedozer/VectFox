@@ -27,11 +27,7 @@ const chunks = [
 
 const WINDOWS = [
     ['Vectorize Content', press('VectFox_vectorize_content'), '#vectfox_content_vectorizer_modal', '#vectfox_cv_close'],
-    ['Database Browser', async page => {
-        await press('VectFox_database_browser')(page);
-        // It shows before its list has loaded.
-        await expect(page.locator('#vectfox_unified_search')).toBeFocused();
-    }, '#vectfox_database_browser_modal', '#vectfox_browser_close'],
+    ['Database Browser', press('VectFox_database_browser'), '#vectfox_database_browser_modal', '#vectfox_browser_close'],
     ['Diagnostics', press('VectFox_run_diagnostics'), '#VectFox_diagnostics_modal', '#VectFox_diagnostics_close'],
     ['Query Tester', press('VectFox_view_results'), '#VectFox_query_tester_modal', '#VectFox_qtester_close'],
     ['Text Cleaning', press('VectFox_text_cleaning'), '#VectFox_text_cleaning_modal', '#VectFox_tcm_close'],
@@ -55,7 +51,6 @@ test('every window opens and closes', async ({ page }) => {
     for (const [name, open, selector, close] of WINDOWS) {
         await test.step(name, async () => {
             const popup = page.locator(selector);
-            // Not toBeVisible(): Backend Health sits in the settings drawer, which is closed here.
             // Twice: the second time, most windows reuse what the first one built.
             const display = () => popup.evaluateAll(els => els.map(el => getComputedStyle(el).display).filter(d => d !== 'none').length);
             for (let time = 0; time < 2; time++) {

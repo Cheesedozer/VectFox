@@ -1570,9 +1570,10 @@ export function renderSettings(containerId, settings, callbacks) {
 
     $(`#${containerId}`).append(html);
 
-    // Mount Diagnostics modal directly on document.body so drawer overflow/stacking
+    // Mount the Diagnostics and Backend Health modals directly on document.body so drawer overflow/stacking
     // contexts (SillyTavern & SillyBunny) never clip or trap it.
     $('#VectFox_diagnostics_modal').appendTo('body');
+    $('#VectFox_health_modal').appendTo('body').on('mousedown touchstart', e => e.stopPropagation());
 
     // Bind all events
     bindSettingsEvents(settings, callbacks);
@@ -1896,6 +1897,12 @@ export async function refreshWIStatus() {
 }
 
 export async function refreshAutoSyncCheckbox(settings) {
+    await showAutoSyncState(settings);
+    // The card in the Extensions panel and the VectFox window show the same state.
+    document.dispatchEvent(new CustomEvent('vectfox:chat-status'));
+}
+
+async function showAutoSyncState(settings) {
     const $checkbox = $('#VectFox_autosync_enabled');
     const $simpleCheckbox = $('#VectFox_simple_autosync');
     const $status = $('#VectFox_autosync_status');

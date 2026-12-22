@@ -32,6 +32,8 @@ import { migrateRemovedProviderSettings } from './core/providers.js';
 import AsyncUtils from './utils/async-utils.js';
 
 // VectFox modules - UI
+import { applyAppearance } from './ui/console/appearance.js';
+import { mountCard } from './ui/console/card.js';
 import { renderSettings, openDiagnosticsModal, refreshAutoSyncCheckbox } from './ui/ui-manager.js';
 import { progressTracker } from './ui/progress-tracker.js';
 import { askAboutRenamedLorebooks } from './ui/lorebook-rename-popup.js';
@@ -240,6 +242,9 @@ const defaultSettings = {
     eventbase_max_tokens_inject: 1500,            // Soft token budget for EventBase injection (0 = unlimited)
     eventbase_autosync_popup: false,              // Show popup toast when auto-sync extraction runs
     autosync_show_progress_modal: false,          // Show progress modal popup during auto-sync (default: silent)
+    // ─── VectFox window (ui/console/appearance.js) ──────────────────────
+    ui_theme: 'own',                              // 'own' | 'host' (the host's colours and font)
+    ui_motion: null,                              // 'full' | 'reduced' | 'off' (null = off when the device asks for less motion, else full)
     // ─── Logging (core/log.js) ──────────────────────────────────────────
     // Verbosity dropdown — single noise floor for the whole pipeline.
     // 'off' (default) | 'lifecycle' | 'verbose' | 'trace'. Errors/warnings
@@ -658,6 +663,8 @@ jQuery(async () => {
         onCleanupCorrupted: onCleanupCorruptedClick,
         onRunDiagnostics: onRunDiagnosticsClick,
     });
+    mountCard();
+    applyAppearance();
 
     // Initialize auto-sync checkbox state for current chat (if any)
     refreshAutoSyncCheckbox(settings);
