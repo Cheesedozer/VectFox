@@ -11,6 +11,7 @@
 
 import { log } from '../core/log.js';
 import { setProgressDisplay } from '../core/progress.js';
+import { applyAppearance } from './console/appearance.js';
 
 /** For the Archive's 3D map: a long run started or ended. */
 const announce = (running, success = false) => document.dispatchEvent(new CustomEvent('vectfox:progress', { detail: { running, success } }));
@@ -21,7 +22,6 @@ const announce = (running, success = false) => document.dispatchEvent(new Custom
 export class ProgressTracker {
     constructor() {
         this.panel = null;
-        this.isModal = false; // true on touch devices — panel renders as a full-screen modal
         this.isVisible = false;
         this.currentOperation = null;
         this.timeIntervalId = null;
@@ -76,8 +76,6 @@ export class ProgressTracker {
         if (!this.panel) {
             this.createPanel();
         }
-        // Re-append to end of body so it layers above any ST panel opened after it
-        document.body.appendChild(this.panel);
 
         // Set the item label using cached element
         if (this.elements?.statLabel) {
@@ -88,7 +86,7 @@ export class ProgressTracker {
         this.startTimeUpdater();
 
         this.updateDisplay();
-        this.panel.style.display = 'block';
+        this.panel.style.display = '';
         this.isVisible = true;
 
         // Reflect current cancel capability whenever panel is shown.
@@ -133,7 +131,7 @@ export class ProgressTracker {
     requestCancel() {
         if (!this.cancelHandler || this.isComplete || this.isCancelling) return;
         this.isCancelling = true;
-        this.updateDisplay('Stopping...');
+        this.updateDisplay('Stopping…');
 
         try {
             this.cancelHandler();
@@ -153,11 +151,9 @@ export class ProgressTracker {
         if (!stopBtn) return;
 
         const canStop = !!this.cancelHandler && this.isVisible && !this.isComplete;
-        stopBtn.style.display = canStop ? 'inline-flex' : 'none';
+        stopBtn.hidden = !canStop;
         stopBtn.disabled = !canStop || this.isCancelling;
-        stopBtn.innerHTML = this.isCancelling
-            ? '<i class="fa-solid fa-spinner fa-spin"></i> Stopping...'
-            : '<i class="fa-solid fa-stop"></i> Stop';
+        stopBtn.textContent = this.isCancelling ? 'Stopping…' : 'Stop';
     }
 
     /**
@@ -233,9 +229,9 @@ export class ProgressTracker {
         if (el && textEl) {
             if (text) {
                 textEl.textContent = text;
-                el.style.display = 'block';
+                el.hidden = false;
             } else {
-                el.style.display = 'none';
+                el.hidden = true;
             }
         }
     }
@@ -273,9 +269,7 @@ export class ProgressTracker {
         const duration = Date.now() - this.stats.startTime;
         const seconds = (duration / 1000).toFixed(1);
 
-        const completionMessage = success
-            ? `✅ ${message || 'Operation completed successfully'} (${seconds}s)`
-            : `❌ ${message || 'Operation failed'} (${seconds}s)`;
+        const completionMessage = `${message || (success ? 'Done' : 'Failed')} (${seconds}s)`;
 
         this.updateDisplay(completionMessage);
 
@@ -288,11 +282,7 @@ export class ProgressTracker {
      */
     reopen() {
         if (!this.panel) return false;
-        // Just reveal the existing panel — no re-append. The mobile bottom-sheet rides
-        // a max z-index (mobile.css) so it already layers above any ST drawer without
-        // needing to be last in the DOM, and re-appending would replay the slide-in
-        // animation (the "flash at the top" regression). Desktop is unchanged.
-        this.panel.style.display = 'block';
+        this.panel.style.display = '';
         this.isVisible = true;
         this.refreshCancelButton();
         return true;
@@ -302,91 +292,26 @@ export class ProgressTracker {
      * Create progress panel HTML
      */
     createPanel() {
-        // Detect touch devices. On mobile the floating bottom-sheet panel proved
-        // unreliable (it would not surface above the ST UI), so mobile gets a
-        // full-screen modal instead — the same proven, always-visible pattern as the
-        // Text Cleaning modal. Desktop keeps the original floating corner panel,
-        // completely unchanged. Both layouts share identical inner element IDs so all
-        // of updateDisplay()'s cached element references work without any branching.
-        this.isModal = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
-
-        const headerHTML = `
-            <div class="vectfox-progress-header">
-                <h3 id="VectFox_progress_title">VectFox Progress</h3>
-                <div class="vectfox-progress-actions">
-                    <button id="VectFox_progress_stop" class="vectfox-progress-stop" style="display: none;">
-                        <i class="fa-solid fa-stop"></i> Stop
-                    </button>
-                    <button id="VectFox_progress_close" class="vectfox-progress-close">
-                        <i class="fa-solid fa-times"></i>
-                    </button>
-                </div>
-            </div>`;
-
-        const bodyHTML = `
-            <div class="vectfox-progress-body">
-                <!-- Main Progress Bar -->
-                <div class="vectfox-progress-section">
-                    <div class="vectfox-progress-label">
-                        <span id="VectFox_progress_status">Initializing...</span>
-                        <span id="VectFox_progress_percent">0%</span>
-                    </div>
-                    <div class="vectfox-progress-bar-container">
-                        <div id="VectFox_progress_bar" class="vectfox-progress-bar" style="width: 0%"></div>
-                    </div>
-                </div>
-
-                <!-- Current Item Progress -->
-                <div id="VectFox_progress_current" class="vectfox-progress-current" style="display: none;">
-                    <span id="VectFox_progress_current_text">Processing...</span>
-                </div>
-
-                <!-- Stats Grid -->
-                <div class="vectfox-progress-stats">
-                    <div class="vectfox-progress-stat">
-                        <div id="VectFox_progress_stat_label" class="vectfox-progress-stat-label">Progress</div>
-                        <div id="VectFox_progress_processed" class="vectfox-progress-stat-value">0 / 0</div>
-                    </div>
-                    <div class="vectfox-progress-stat">
-                        <div class="vectfox-progress-stat-label">Chunks</div>
-                        <div id="VectFox_progress_chunks" class="vectfox-progress-stat-value">0</div>
-                    </div>
-                    <div class="vectfox-progress-stat">
-                        <div class="vectfox-progress-stat-label">Time</div>
-                        <div id="VectFox_progress_time" class="vectfox-progress-stat-value">0.0s</div>
-                    </div>
-                    <div class="vectfox-progress-stat">
-                        <div class="vectfox-progress-stat-label">Speed</div>
-                        <div id="VectFox_progress_speed" class="vectfox-progress-stat-value">0/s</div>
-                    </div>
-                </div>
-
-                <!-- Errors (hidden by default) -->
-                <div id="VectFox_progress_errors" class="vectfox-progress-errors" style="display: none;">
-                    <div class="vectfox-progress-errors-header">
-                        <i class="fa-solid fa-exclamation-triangle"></i>
-                        <span>Errors</span>
-                    </div>
-                    <div id="VectFox_progress_errors_list" class="vectfox-progress-errors-list"></div>
-                </div>
-            </div>`;
-
-        // Mobile: full-screen modal (mirrors the Text Cleaning modal). Desktop: the
-        // original floating panel. The outer element keeps the same id either way so
-        // the stale-element cleanup, this.panel lookup, and reopen() all stay generic.
-        const panelHTML = this.isModal
-            ? `
-            <div id="VectFox_progress_panel" class="vectfox-modal vectfox-progress-modal" style="display: none;">
-                <div class="vectfox-modal-overlay"></div>
-                <div class="vectfox-modal-content vectfox-progress-modal-content">
-                    ${headerHTML}
-                    ${bodyHTML}
-                </div>
-            </div>`
-            : `
-            <div id="VectFox_progress_panel" class="vectfox-progress-panel">
-                ${headerHTML}
-                ${bodyHTML}
+        const stat = (id, label, value, labelId = '') => `<div><dt${labelId ? ` id="${labelId}"` : ''}>${label}</dt><dd id="${id}">${value}</dd></div>`;
+        const panelHTML = `
+            <div id="VectFox_progress_panel" class="vf-ui vf-progress" data-vf-place="add" style="display:none">
+                <section class="vf-panel" role="region" aria-labelledby="VectFox_progress_title">
+                    <header>
+                        <h3 id="VectFox_progress_title">Progress</h3>
+                        <button type="button" class="vf-btn" id="VectFox_progress_stop" hidden>Stop</button>
+                        <button type="button" class="vf-btn" id="VectFox_progress_close">Hide</button>
+                    </header>
+                    <p><span id="VectFox_progress_status">Starting…</span> <b id="VectFox_progress_percent">0%</b></p>
+                    <div class="vf-bar"><i id="VectFox_progress_bar"></i></div>
+                    <p class="vf-note" id="VectFox_progress_current" hidden><span id="VectFox_progress_current_text"></span></p>
+                    <dl class="vf-stats">
+                        ${stat('VectFox_progress_processed', 'Progress', '0 / 0', 'VectFox_progress_stat_label')}
+                        ${stat('VectFox_progress_chunks', 'Stored', '0')}
+                        ${stat('VectFox_progress_time', 'Time', '0.0s')}
+                        ${stat('VectFox_progress_speed', 'Speed', '0/s')}
+                    </dl>
+                    <div id="VectFox_progress_errors" role="alert" hidden><b>Problems</b><ul id="VectFox_progress_errors_list"></ul></div>
+                </section>
             </div>`;
 
         // Remove any stale element left over from a previous session/hot-reload
@@ -398,6 +323,9 @@ export class ProgressTracker {
         document.body.appendChild(container.firstElementChild);
 
         this.panel = document.getElementById('VectFox_progress_panel');
+        applyAppearance();
+        // Both hosts close their panels when either of these reaches the page.
+        for (const type of ['mousedown', 'touchstart']) this.panel.addEventListener(type, event => event.stopPropagation(), { passive: true });
 
         // PERF: Cache all DOM element references to avoid repeated getElementById calls
         this.elements = {
@@ -460,6 +388,8 @@ export class ProgressTracker {
         const status = statusOverride || this.generateStatusMessage();
         if (els.status) els.status.textContent = status;
 
+        this.panel.classList.toggle('vf-done', this.isComplete && this.completedSuccess);
+        this.panel.classList.toggle('vf-failed', this.isComplete && !this.completedSuccess);
         // Update progress bar
         if (els.percent) els.percent.textContent = `${percent}%`;
         if (els.bar) els.bar.style.width = `${percent}%`;
@@ -508,9 +438,9 @@ export class ProgressTracker {
         // Show/hide errors
         if (this.stats.errors.length > 0) {
             this.updateErrorsList();
-            if (els.errors) els.errors.style.display = 'block';
+            if (els.errors) els.errors.hidden = false;
         } else {
-            if (els.errors) els.errors.style.display = 'none';
+            if (els.errors) els.errors.hidden = true;
         }
     }
 
@@ -519,24 +449,24 @@ export class ProgressTracker {
      */
     generateStatusMessage() {
         if (this.stats.processedItems === 0) {
-            return 'Starting...';
+            return 'Starting…';
         } else if (this.stats.totalChunksToEmbed > 0 && this.stats.embeddedChunks >= 0) {
             // Streaming approach: embedding and writing happen together
             const progressPercent = (this.stats.embeddedChunks / this.stats.totalChunksToEmbed) * 100;
             if (this.isCancelling) {
-                return 'Stopping...';
+                return 'Stopping…';
             }
             if (progressPercent < 100) {
-                return 'Processing chunks...';
+                return 'Storing entries…';
             } else {
-                return 'Finalizing...';
+                return 'Finishing…';
             }
         } else if (this.stats.processedItems >= this.stats.totalItems) {
-            return 'Finalizing...';
+            return 'Finishing…';
         } else if (this.stats.totalBatches > 0) {
-            return `Processing batch ${this.stats.currentBatch}/${this.stats.totalBatches}`;
+            return `Part ${this.stats.currentBatch} of ${this.stats.totalBatches}`;
         } else {
-            return `Processing items...`;
+            return 'Working…';
         }
     }
 
@@ -547,9 +477,7 @@ export class ProgressTracker {
         // PERF: Use cached element reference
         const errorsList = this.elements?.errorsList;
         if (errorsList) {
-            errorsList.innerHTML = this.stats.errors
-                .map(err => `<div class="vectfox-progress-error-item">${err.message}</div>`)
-                .join('');
+            errorsList.replaceChildren(...this.stats.errors.map(({ message }) => Object.assign(document.createElement('li'), { textContent: message })));
         }
     }
 

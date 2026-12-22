@@ -26,10 +26,6 @@ const chunks = [
 ];
 
 const WINDOWS = [
-    ['Vectorize Content', page => page.evaluate(() => {
-        document.getElementById('VectFox_open_console').click();
-        document.querySelector('#VectFox_panel_archive [data-action="add"]').click();
-    }), '#vectfox_content_vectorizer_modal', '#vectfox_cv_close'],
     ['Diagnostics', press('VectFox_run_diagnostics'), '#VectFox_diagnostics_modal', '#VectFox_diagnostics_close'],
     ['Query Tester', press('VectFox_view_results'), '#VectFox_query_tester_modal', '#VectFox_qtester_close'],
     ['Text Cleaning', press('VectFox_text_cleaning'), '#VectFox_text_cleaning_modal', '#VectFox_tcm_close'],
@@ -78,6 +74,7 @@ test('the chat window size and overlap are saved', async ({ page }) => {
     const openChat = call('content-vectorizer.js', 'openContentVectorizer', ['chat']);
 
     await openChat(page);
+    await expect(page.locator('#vectfox_cv_window_size')).toBeVisible();
     for (const [id, value] of Object.entries(values)) {
         await page.locator(`#${id}`).evaluate((el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); }, value);
     }

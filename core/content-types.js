@@ -52,7 +52,7 @@ const CHUNKING_STRATEGIES = {
     per_entry: {
         id: 'per_entry',
         name: 'Per Entry',
-        description: 'Each lorebook entry becomes one chunk. Preserves WI structure.',
+        description: 'Keeps each lorebook entry as it is.',
         needsSize: false,
         needsBatchSize: false,
         bestFor: ['lorebook'],
@@ -60,7 +60,7 @@ const CHUNKING_STRATEGIES = {
     per_field: {
         id: 'per_field',
         name: 'Per Field',
-        description: 'Each character field becomes one chunk. Enables field-specific retrieval.',
+        description: 'One entry for each part of the card.',
         needsSize: false,
         needsBatchSize: false,
         bestFor: ['character'],
@@ -68,7 +68,7 @@ const CHUNKING_STRATEGIES = {
     per_page: {
         id: 'per_page',
         name: 'Per Page',
-        description: 'Each wiki page becomes one chunk. Best for multi-page scrapes.',
+        description: 'One entry for each page.',
         needsSize: false,
         needsBatchSize: false,
         bestFor: ['wiki'],
@@ -80,7 +80,7 @@ const CHUNKING_STRATEGIES = {
     adaptive: {
         id: 'adaptive',
         name: 'Adaptive',
-        description: 'Intelligently splits at natural boundaries (paragraphs → sentences → words).',
+        description: 'Splits where the text pauses: at paragraphs, then sentences, then words.',
         needsSize: true,
         needsBatchSize: false,
         bestFor: ['chat', 'document', 'url', 'wiki', 'youtube'],
@@ -89,7 +89,7 @@ const CHUNKING_STRATEGIES = {
     paragraph: {
         id: 'paragraph',
         name: 'By Paragraph',
-        description: 'Splits on double newlines. Each paragraph becomes a chunk.',
+        description: 'Splits at empty lines: one entry for each paragraph.',
         needsSize: false,
         needsBatchSize: false,
         bestFor: ['document', 'url', 'lorebook'],
@@ -97,7 +97,7 @@ const CHUNKING_STRATEGIES = {
     section: {
         id: 'section',
         name: 'By Section Headers',
-        description: 'Splits on markdown headers (#, ##). Each section becomes a chunk.',
+        description: 'Splits at Markdown headings (#, ##): one entry for each section.',
         needsSize: false,
         needsBatchSize: false,
         bestFor: ['document', 'url', 'wiki'],
@@ -105,7 +105,7 @@ const CHUNKING_STRATEGIES = {
     sentence: {
         id: 'sentence',
         name: 'By Sentence',
-        description: 'Groups sentences up to target size. Most granular text splitting.',
+        description: 'Joins whole sentences up to the entry size.',
         needsSize: true,
         needsBatchSize: false,
         bestFor: ['document'],
@@ -114,7 +114,7 @@ const CHUNKING_STRATEGIES = {
     dialogue: {
         id: 'dialogue',
         name: 'Dialogue-Aware',
-        description: 'Keeps quoted speech intact. Best for transcripts and scripts.',
+        description: 'Keeps quoted speech together. For scripts and transcripts.',
         needsSize: true,
         needsBatchSize: false,
         bestFor: ['document', 'youtube'],
@@ -138,7 +138,7 @@ export const CONTENT_TYPES = {
         id: 'chat',
         name: 'Chat History',
         icon: 'fa-comments',
-        description: 'Vectorize conversation history for semantic recall',
+        description: 'Lets the AI remember what happened in a chat',
 
         features: {
             keywordExtraction: false,
@@ -177,7 +177,7 @@ export const CONTENT_TYPES = {
         id: 'lorebook',
         name: 'Lorebook / World Info',
         icon: 'fa-book-atlas',
-        description: 'Vectorize world info entries for semantic activation',
+        description: 'Finds lorebook entries by meaning, not only by their keys',
 
         features: {
             keywordExtraction: true,
@@ -207,7 +207,7 @@ export const CONTENT_TYPES = {
         id: 'character',
         name: 'Character Card',
         icon: 'fa-user',
-        description: 'Vectorize character definitions for context retrieval',
+        description: 'Brings up the parts of a character card that matter now',
 
         features: {
             keywordExtraction: true,
@@ -247,7 +247,7 @@ export const CONTENT_TYPES = {
         id: 'url',
         name: 'URL / Webpage',
         icon: 'fa-globe',
-        description: 'Fetch and vectorize content from a webpage',
+        description: 'The text of a web page',
 
         features: {
             keywordExtraction: true,
@@ -274,7 +274,7 @@ export const CONTENT_TYPES = {
         id: 'document',
         name: 'Custom Document',
         icon: 'fa-file-lines',
-        description: 'Upload documents or text files for retrieval',
+        description: 'Your own text: paste it or choose a file',
 
         features: {
             keywordExtraction: true,
@@ -304,7 +304,7 @@ export const CONTENT_TYPES = {
         id: 'wiki',
         name: 'Wiki Page',
         icon: 'fa-book-open',
-        description: 'Search and pick pages from Fandom, MediaWiki, or e621 wikis directly in your browser',
+        description: 'Pages you choose from a Fandom or MediaWiki wiki, or e621',
 
         features: {
             keywordExtraction: true,
@@ -333,7 +333,7 @@ export const CONTENT_TYPES = {
         name: 'YouTube Transcript',
         icon: 'fa-youtube',
         iconBrand: true,
-        description: 'Extract and vectorize video transcripts',
+        description: 'The spoken text of a video',
 
         features: {
             keywordExtraction: true,

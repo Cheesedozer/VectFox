@@ -110,7 +110,7 @@
     .vf-console > header { gap: 0 8px; padding: 6px 16px; }
     .vf-ui h1 { margin-right: auto; font-size: 1.4em; }
     .vf-console [role='tablist'] { order: 5; flex-basis: 100%; margin: 0; }
-    .vf-console [role='tab'] { flex: 1; }
+    .vf-console [role='tab'] { flex: 1 1 auto; padding: 0 8px; white-space: nowrap; }
     .vf-settings { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); padding: 0; }
     .vf-toolbar { flex-direction: column; gap: 8px; padding: 12px 16px 8px; }
     .vf-ui .vf-toolbar .vf-field { flex: none; max-width: none; }

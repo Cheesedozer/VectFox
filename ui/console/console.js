@@ -3,13 +3,14 @@
  * Older VectFox windows still open on top of it.
  */
 import { setSettingOpener } from '../../core/open-setting.js';
+import { initAddContent, showAddContent } from '../content-vectorizer.js';
 import { refreshIndicator as refreshStorageStatus } from '../health-dashboard.js';
 import { applyAppearance, getAppearance } from './appearance.js';
 import { archiveMarkup, initArchive, resetArchive, showArchive, stepBack } from './archive/archive.js';
 import { foxIcon } from './icons.js';
 import { initSettings, revealSetting, settingsMarkup, showSettings } from './settings/panel.js';
 
-const TABS = { archive: 'Archive', settings: 'Settings' };
+const TABS = { archive: 'Archive', add: 'Add content', settings: 'Settings' };
 const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex="0"]';
 
 let root = null;
@@ -29,6 +30,7 @@ const markup = () => `
     <div class="vf-archive" role="tabpanel" id="VectFox_panel_archive" aria-labelledby="VectFox_tab_archive">
         ${archiveMarkup()}
     </div>
+    <div class="vf-settings vf-add" role="tabpanel" id="VectFox_panel_add" aria-labelledby="VectFox_tab_add"></div>
     <div class="vf-settings" role="tabpanel" id="VectFox_panel_settings" aria-labelledby="VectFox_tab_settings">
         ${settingsMarkup()}
     </div>`;
@@ -43,6 +45,9 @@ function selectTab(id) {
     // Each place has its own colours; the Archive has more than one.
     if (id === 'archive') {
         showArchive();
+    } else if (id === 'add') {
+        root.dataset.vfPlace = 'add';
+        showAddContent();
     } else {
         root.dataset.vfPlace = 'settings';
         showSettings();
@@ -50,7 +55,7 @@ function selectTab(id) {
     }
 }
 
-const isArchiveShown = () => !root.querySelector('#VectFox_panel_archive').hidden;
+const isShown = tab => isConsoleOpen() && !document.getElementById(`VectFox_panel_${tab}`).hidden;
 
 function onKeydown(event) {
     // An older window on top: it gets the keys, and Tab moves into it.
@@ -70,7 +75,7 @@ function onKeydown(event) {
         if (event.target.type === 'search' && event.target.value) {
             event.target.value = '';
             event.target.dispatchEvent(new Event('input', { bubbles: true }));
-        } else if (isArchiveShown() && stepBack()) {
+        } else if (isShown('archive') && stepBack()) {
             return;
         } else {
             closeConsole();
@@ -124,6 +129,10 @@ export function mountConsole(defaults) {
     }, true);
 
     initArchive(root.querySelector('#VectFox_panel_archive'));
+    initAddContent(root.querySelector('#VectFox_panel_add'), {
+        open: () => openAt('add'),
+        leave: () => { if (isShown('add')) selectTab('archive'); },
+    });
     initSettings(root.querySelector('#VectFox_panel_settings'), defaults);
     setSettingOpener(openSetting);
 }
@@ -136,8 +145,8 @@ function openAt(tab, archiveOptions) {
     if (!isConsoleOpen()) returnFocusTo = document.activeElement;
 
     applyAppearance();
+    if (root.hidden || tab === 'archive') resetArchive(archiveOptions);
     root.hidden = false;
-    resetArchive(archiveOptions);
     selectTab(tab);
     root.focus();
 }

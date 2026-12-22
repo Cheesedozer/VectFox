@@ -66,6 +66,12 @@
     --vf-hi: #e6e600;
     --vf-hi-ink: #161600;
 }
+.vf-ui[data-vf-place='add'] {
+    --vf-field: #19d3c5;
+    --vf-on: #00201d;
+    --vf-hi: #19d3c5;
+    --vf-hi-ink: #00201d;
+}
 .vf-ui[data-vf-place='card'] {
     --vf-field: #f4008c;
     --vf-on: #160010;

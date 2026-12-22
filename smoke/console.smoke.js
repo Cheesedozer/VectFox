@@ -40,6 +40,8 @@ test('the window opens from the card, takes the keys and gives the focus back', 
 
     await page.locator('#VectFox_tab_archive').click();
     await page.keyboard.press('ArrowRight');
+    await expect(page.locator('#VectFox_panel_add')).toBeVisible();
+    await page.keyboard.press('ArrowRight');
     await expect(page.locator('#VectFox_panel_settings')).toBeVisible();
     await expect(page.locator('#VectFox_panel_archive')).toBeHidden();
     await expect(page.locator('#VectFox_tab_settings')).toBeFocused();
@@ -61,7 +63,9 @@ test('older windows and questions open on top of the window', async ({ page }) =
     await openFromCard(page);
 
     await page.locator('#VectFox_panel_archive').getByRole('button', { name: 'Add content' }).first().click();
-    const closeContent = page.locator('#vectfox_cv_close');
+    await expect(page.locator('#VectFox_panel_add')).toBeVisible();
+    await page.locator('#vectfox_cv_manage_cleaning').click();
+    const closeContent = page.locator('#VectFox_tcm_close');
     await expect.poll(() => isOnTop(closeContent)).toBe(true);
     await closeContent.click();
     await expect(closeContent).toBeHidden();

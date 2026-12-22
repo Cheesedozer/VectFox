@@ -1,9 +1,9 @@
 /**
  * ============================================================================
- * VECTFOX CONTENT VECTORIZER UI
+ * VECTFOX: ADD CONTENT
  * ============================================================================
- * Modal interface for vectorizing different content types with intelligent
- * settings that adapt based on selected content type.
+ * What the Add content tab does: loading a source, Auto-Reformat, previewing
+ * and vectorizing. Its markup is ui/console/add/markup.js.
  *
  * @author Kritblade
  * ============================================================================
@@ -15,8 +15,6 @@ import {
     getChunkingStrategies,
     getChunkingStrategy,
     getContentTypeDefaults,
-    hasFeature,
-    CHARACTER_FIELDS,
 } from '../core/content-types.js';
 import { extension_settings, getContext } from '../../../../extensions.js';
 import { saveSettingsDebounced, getRequestHeaders, chat_metadata } from '../../../../../script.js';
@@ -33,6 +31,10 @@ import { openTextCleaningManager } from './text-cleaning-manager.js';
 import { getCleaningSettings } from '../core/text-cleaning.js';
 import { progressTracker } from './progress-tracker.js';
 import { confirmDialog } from './popup-dialogs.js';
+import {
+    addMarkup, cleaningHint, dedupCollectionsMarkup, messageMarkup, optionsMarkup, previewMarkup, reformatAcceptedMarkup,
+    reformatMarkup, reformatRunningMarkup, sourceMarkup, statsMarkup,
+} from './console/add/markup.js';
 import { WikiScrapeError } from '../core/wiki-scraper.js';
 import * as wikiLibrary from '../core/wiki-library-service.js';
 
@@ -40,11 +42,16 @@ import * as wikiLibrary from '../core/wiki-library-service.js';
 // STATE
 // ============================================================================
 
-let currentContentType = 'lorebook';
+let panel = null;
+/** Opens the tab, and leaves it after a run. The window hands them in. */
+let openTab = () => {};
+let leaveTab = () => {};
+let currentContentType = null;
 let currentSettings = {};
 let sourceData = null;
 let activeVectorizeAbortController = null;
 let isVectorizing = false;
+let isReformatting = false;
 let startFromMessage = 1;
 
 function syncStartFromMessageFromUI() {
@@ -66,20 +73,16 @@ async function _hasPriorExtractionState(chatUUID) {
     return typeof getVectorizationTip(chatUUID) === 'number';
 }
 
-function updateVectorizeButtonState(running) {
-    const btn = $('#vectfox_cv_vectorize');
-    const cancelBtn = $('#vectfox_cv_cancel');
-    const continueBtn = $('#vectfox_cv_continue');
+const isBusy = () => isVectorizing || isReformatting;
 
-    if (running) {
-        btn.prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Vectorizing...');
-        cancelBtn.html('<i class="fa-solid fa-stop"></i> Stop');
-        continueBtn.prop('disabled', true);
-    } else {
-        btn.prop('disabled', false).html('<i class="fa-solid fa-bolt"></i> Vectorize');
-        cancelBtn.text('Cancel');
-        continueBtn.prop('disabled', false);
-    }
+/** While something runs, only what stops it can be used. */
+function showBusy() {
+    const busy = isBusy();
+    panel.querySelector('.vf-groups').inert = busy;
+    for (const section of panel.querySelectorAll('.vf-pages > section')) section.inert = busy && !(isReformatting && section.id === 'vectfox_cv_reformat_section');
+    for (const id of ['vectfox_cv_preview_btn', 'vectfox_cv_continue', 'vectfox_cv_vectorize']) document.getElementById(id).disabled = busy;
+    $('#vectfox_cv_vectorize').text(isVectorizing ? 'Working…' : 'Vectorize');
+    $('#vectfox_cv_stop').prop('hidden', !isVectorizing).prop('disabled', false).text('Stop');
 }
 
 function stopActiveVectorization() {
@@ -89,765 +92,101 @@ function stopActiveVectorization() {
 }
 
 // ============================================================================
-// MODAL CREATION
+// THE TAB
 // ============================================================================
 
 /**
- * Opens the content vectorizer modal
- * @param {string} initialType - Optional initial content type to select
+ * @param {HTMLElement} element The tab's panel
+ * @param {{ open: () => void, leave: () => void }} window open shows the tab, leave goes to the collections if it is shown
  */
-export function openContentVectorizer(initialType = null) {
-    currentContentType = initialType;
-    currentSettings = initialType ? { ...getContentTypeDefaults(initialType) } : {};
+export function initAddContent(element, { open, leave }) {
+    panel = element;
+    openTab = open;
+    leaveTab = leave;
+    panel.innerHTML = addMarkup();
+    bindEvents();
+}
+
+/** Starts anew with a kind of content. */
+function selectType(id) {
+    teardownWikiLibraryEvents();
+    currentContentType = id;
+    currentSettings = { ...getContentTypeDefaults(id) };
     sourceData = null;
     currentBasketSelectionHash = null;
+    $('#vectfox_cv_preview_section').prop('hidden', true);
+    updateUIForContentType();
+    panel.querySelector('.vf-pages').scrollTop = 0;
+}
 
-    createModal();
-    bindEvents();
+/** Whether the user has chosen, typed or loaded something that must not be lost. */
+function hasInput() {
+    if (sourceData || currentSettings.reformat) return true;
+    return [...panel.querySelectorAll('#vectfox_cv_source_content :is(input[type="text"], textarea, select)')].some(({ value }) => value.trim());
+}
 
-    // Only show subsequent sections if type is pre-selected
-    if (currentContentType) {
-        updateUIForContentType();
-        $('.vectfox-cv-subsequent').show();
-    } else {
-        $('.vectfox-cv-subsequent').hide();
+/** Called when the tab shows. What was filled in stays; the rest follows the chat that is open now. */
+export function showAddContent() {
+    if (isBusy()) return;
+    if (!currentContentType) selectType(getContext()?.chatId ? 'chat' : 'document');
+    else if (hasInput()) updateOptionsSection(getContentType(currentContentType));
+    else updateUIForContentType();
+}
+
+/**
+ * Opens the Add content tab.
+ * @param {string} [type] The kind of content to start with. Without one, the tab stays as it was
+ */
+export function openContentVectorizer(type = null) {
+    if (type && type !== currentContentType) {
+        if (isBusy()) toastr.info('Something is still running. Stop it or wait until it is done.', 'VectFox');
+        else selectType(type);
     }
-
-    // Stop mousedown propagation (ST closes drawers on mousedown/touchstart)
-    $('#vectfox_content_vectorizer_modal').on('mousedown touchstart', function(e) {
-        e.stopPropagation();
-    });
-
-    $('#vectfox_content_vectorizer_modal').fadeIn(200);
+    openTab();
 }
 
 /** After a run, even a stopped one: the Archive tab counts again, and the lorebook setting switches on if a new one is active here. */
 const announceNewContent = () => document.dispatchEvent(new CustomEvent('vectfox:collections-updated', { detail: { contentsChanged: true } }));
 
-/**
- * Closes the modal
- */
-export function closeContentVectorizer() {
-    teardownWikiLibraryEvents();
-    $('#vectfox_content_vectorizer_modal').fadeOut(200, function() {
-        $(this).remove();
-    });
-}
-
-/**
- * Hide the Content Vectorizer modal so the progress panel is visible while work runs.
- *
- * On touch devices the vectorizer is a full-screen modal that would completely cover
- * the progress bottom-sheet, so we fade it out. We deliberately use .fadeOut() (NOT
- * closeContentVectorizer()) so the modal stays in the DOM — downstream code still reads
- * its inputs (e.g. #vectfox_cv_parallel_windows), and closeContentVectorizer() removes
- * it for good once the run completes.
- *
- * Desktop leaves the modal open; the progress panel floats in the corner and doesn't
- * obscure it. Uses pointer/hover — NOT viewport width — so high-DPI phones whose CSS
- * viewport can exceed 768px are still treated as touch devices.
- *
- * Call this only AFTER the run is committed (past the isVectorizing guard / early
- * returns), so the modal never disappears on a path that shows no progress.
- */
-function hideVectorizerForProgress() {
-    if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) {
-        $('#vectfox_content_vectorizer_modal').fadeOut(200);
-    }
-}
-
-/**
- * Creates the modal HTML
- */
-function createModal() {
-    // Remove existing
-    $('#vectfox_content_vectorizer_modal').remove();
-
-    const contentTypes = getAllContentTypes(); // All types including chat
-
-    const html = `
-        <div id="vectfox_content_vectorizer_modal" class="vectfox-modal">
-            <div class="vectfox-modal-overlay"></div>
-            <div class="vectfox-modal-content vectfox-content-vectorizer">
-                <div class="vectfox-modal-header">
-                    <h3>
-                        <i class="fa-solid fa-database"></i>
-                        Vectorize Content
-                    </h3>
-                    <button class="vectfox-modal-close" id="vectfox_cv_close">
-                        <i class="fa-solid fa-times"></i>
-                    </button>
-                </div>
-
-                <div class="vectfox-cv-body">
-                    <!-- Step 1: Content Type Selection - BIG DROPDOWN -->
-                    <div class="vectfox-cv-section vectfox-cv-type-section">
-                        <div class="vectfox-cv-type-dropdown-wrapper">
-                            <label class="vectfox-cv-main-label">What do you want to vectorize?</label>
-                            <select id="vectfox_cv_type_select" class="vectfox-cv-type-dropdown">
-                                <option value="">-- Choose content type --</option>
-                                ${contentTypes.map(type => `
-                                    <option value="${type.id}" ${type.id === currentContentType ? 'selected' : ''}>
-                                        ${type.name}
-                                    </option>
-                                `).join('')}
-                            </select>
-                            <span class="vectfox-cv-type-hint" id="vectfox_cv_type_hint">
-                                Select a content type to continue
-                            </span>
-                        </div>
-                    </div>
-
-                    <!-- Step 1: Backfill Range (chat only) -->
-                    <div class="vectfox-cv-section vectfox-cv-startfrom-section vectfox-cv-subsequent" id="vectfox_cv_startfrom_section" style="display:none;">
-                        <div class="vectfox-cv-section-header">
-                            <span class="vectfox-cv-step-number">1</span>
-                            <span class="vectfox-cv-section-title">Backfill Range</span>
-                        </div>
-                        <div class="vectfox-cv-section-body">
-                            <div class="vectfox-cv-startfrom-row">
-                                <label for="vectfox_cv_startfrom">Start From Message</label>
-                                <input type="number" id="vectfox_cv_startfrom" class="vectfox-input" min="1" step="1" value="1" style="width:100px;">
-                            </div>
-                            <span class="vectfox-cv-type-hint">Default 1 = entire chat. Enter e.g. 2000 to start from message 2000 onward.</span>
-                        </div>
-                    </div>
-
-                    <!-- Step 2: Source Selection (changes based on type) -->
-                    <div class="vectfox-cv-section vectfox-cv-source-section vectfox-cv-subsequent">
-                        <div class="vectfox-cv-section-header">
-                            <span class="vectfox-cv-step-number">2</span>
-                            <span class="vectfox-cv-section-title" id="vectfox_cv_source_title">Select Source</span>
-                        </div>
-                        <div id="vectfox_cv_source_content" class="vectfox-cv-section-body">
-                            <!-- Dynamically populated based on content type -->
-                        </div>
-                    </div>
-
-                    <!-- Step 2.5: Auto-Reformat (Optional, Document/URL/Wiki/YouTube) -->
-                    <div class="vectfox-cv-section vectfox-cv-reformat-section vectfox-cv-subsequent" id="vectfox_cv_reformat_section" style="display:none;">
-                        <div class="vectfox-cv-section-header">
-                            <span class="vectfox-cv-step-number"><i class="fa-solid fa-wand-magic-sparkles"></i></span>
-                            <span class="vectfox-cv-section-title">Auto-Reformat (Optional)</span>
-                        </div>
-                        <div id="vectfox_cv_reformat_content" class="vectfox-cv-section-body">
-                            <!-- Dynamically populated -->
-                        </div>
-                    </div>
-
-                    <!-- Step 3: Chunking Settings -->
-                    <div class="vectfox-cv-section vectfox-cv-chunking-section vectfox-cv-subsequent">
-                        <div class="vectfox-cv-section-header">
-                            <span class="vectfox-cv-step-number">3</span>
-                            <span class="vectfox-cv-section-title">Chunking Strategy</span>
-                            <button class="vectfox-cv-collapse-btn" data-target="chunking">
-                                <i class="fa-solid fa-chevron-down"></i>
-                            </button>
-                        </div>
-                        <div class="vectfox-cv-collapsible" id="vectfox_cv_chunking_content">
-                            <div class="vectfox-cv-strategy-select" id="vectfox_cv_strategy_select_wrapper">
-                                <label>Strategy</label>
-                                <select id="vectfox_cv_strategy" class="vectfox-select">
-                                    <!-- Populated dynamically -->
-                                </select>
-                                <span class="vectfox-cv-strategy-desc" id="vectfox_cv_strategy_desc"></span>
-                            </div>
-
-                            <!-- Size/Overlap controls - only shown for text-based strategies -->
-                            <div class="vectfox-cv-size-controls" id="vectfox_cv_size_controls">
-                                <div class="vectfox-cv-slider-row" id="vectfox_cv_chunk_size_row">
-                                    <label>
-                                        Chunk Size
-                                        <span class="vectfox-cv-value" id="vectfox_cv_chunk_size_val">400</span> chars
-                                    </label>
-                                    <input type="range" id="vectfox_cv_chunk_size"
-                                           min="100" max="1000" step="50" value="400">
-                                    <div class="vectfox-cv-slider-hints">
-                                        <span>Precise</span>
-                                        <span>Contextual</span>
-                                    </div>
-                                </div>
-                                <!-- Batch size - only shown for message_batch strategy -->
-                                <div class="vectfox-cv-slider-row" id="vectfox_cv_batch_size_row" style="display:none;">
-                                    <label>
-                                        Messages per Batch
-                                        <span class="vectfox-cv-value" id="vectfox_cv_batch_size_val">4</span>
-                                    </label>
-                                    <input type="range" id="vectfox_cv_batch_size"
-                                           min="1" max="20" step="1" value="4">
-                                    <div class="vectfox-cv-slider-hints">
-                                        <span>1 msg</span>
-                                        <span>20 msgs</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- EventBase backfill window settings - chat / archive_chat only -->
-                            <div class="vectfox-cv-slider-row" id="vectfox_cv_window_size_row" style="display:none;">
-                                <label>
-                                    Window Size (Backfill)
-                                    <span class="vectfox-cv-value" id="vectfox_cv_window_size_val">4</span>
-                                </label>
-                                <input type="range" id="vectfox_cv_window_size"
-                                       min="2" max="20" step="1" value="4">
-                                <div class="vectfox-cv-slider-hints">
-                                    <span>2 msgs</span>
-                                    <span>20 msgs</span>
-                                </div>
-                            </div>
-
-                            <div class="vectfox-cv-slider-row" id="vectfox_cv_window_overlap_row" style="display:none;">
-                                <label>
-                                    Window Overlap (Backfill)
-                                    <span class="vectfox-cv-value" id="vectfox_cv_window_overlap_val">0</span>
-                                </label>
-                                <input type="range" id="vectfox_cv_window_overlap"
-                                       min="0" max="5" step="1" value="0">
-                                <div class="vectfox-cv-slider-hints">
-                                    <span>0 (no overlap)</span>
-                                    <span>5 msgs</span>
-                                </div>
-                            </div>
-
-                            <!-- Parallel Windows - EventBase/chat only -->
-                            <div class="vectfox-cv-slider-row" id="vectfox_cv_parallel_row" style="display:none;">
-                                <label>
-                                    Parallel Windows
-                                    <span class="vectfox-cv-value" id="vectfox_cv_parallel_val">3</span>
-                                </label>
-                                <input type="range" id="vectfox_cv_parallel_windows"
-                                       min="1" max="8" step="1" value="3">
-                                <div class="vectfox-cv-slider-hints">
-                                    <span>1 (safe)</span>
-                                    <span>8 (fast)</span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Step 4: Type-Specific Options -->
-                    <div class="vectfox-cv-section vectfox-cv-options-section vectfox-cv-subsequent">
-                        <div class="vectfox-cv-section-header">
-                            <span class="vectfox-cv-step-number">4</span>
-                            <span class="vectfox-cv-section-title">Options</span>
-                            <button class="vectfox-cv-collapse-btn" data-target="options">
-                                <i class="fa-solid fa-chevron-down"></i>
-                            </button>
-                        </div>
-                        <div class="vectfox-cv-collapsible" id="vectfox_cv_options_content">
-                            <!-- Dynamically populated based on content type -->
-                        </div>
-                    </div>
-
-                    <!-- Preview Section -->
-                    <div class="vectfox-cv-section vectfox-cv-preview-section" style="display: none;">
-                        <div class="vectfox-cv-section-header">
-                            <span class="vectfox-cv-step-number"><i class="fa-solid fa-eye"></i></span>
-                            <span class="vectfox-cv-section-title">Preview</span>
-                        </div>
-                        <div id="vectfox_cv_preview_content" class="vectfox-cv-preview">
-                            <!-- Preview of chunks will appear here -->
-                        </div>
-                    </div>
-                </div>
-
-                <div class="vectfox-cv-footer">
-                    <button class="vectfox-btn-secondary" id="vectfox_cv_cancel">Cancel</button>
-                    <button class="vectfox-btn-secondary" id="vectfox_cv_preview_btn">
-                        <i class="fa-solid fa-eye"></i> Preview Chunks
-                    </button>
-                    <button class="vectfox-btn-secondary" id="vectfox_cv_continue" style="display: none;">
-                        <i class="fa-solid fa-forward"></i> Continue
-                    </button>
-                    <button class="vectfox-btn-primary" id="vectfox_cv_vectorize">
-                        <i class="fa-solid fa-bolt"></i> Vectorize
-                    </button>
-                </div>
-            </div>
-        </div>
-    `;
-
-    $('body').append(html);
+/** After a run that worked: an empty form, and the collections. */
+function finishRun() {
+    selectType(currentContentType);
+    leaveTab();
 }
 
 // ============================================================================
 // UI UPDATES
 // ============================================================================
 
-/**
- * Updates the entire UI based on selected content type
- */
 function updateUIForContentType() {
     const type = getContentType(currentContentType);
-    if (!type) return;
+    for (const button of panel.querySelectorAll('.vf-groups [data-type]')) {
+        if (button.dataset.type === type.id) button.setAttribute('aria-current', 'true');
+        else button.removeAttribute('aria-current');
+    }
+    $('#vectfox_cv_title').text(type.name);
+    $('#vectfox_cv_type_hint').text(type.description);
 
-    // Update source section
-    updateSourceSection(type);
+    const context = getContext();
+    $('#vectfox_cv_source_content').html(sourceMarkup(type, {
+        chat: context?.chatId ? { messages: context.chat?.length || 0, character: context.name2 || 'Unknown', id: getChatUUID() || 'unknown' } : null,
+    }));
+    bindSourceEvents(type);
 
-    // Auto-Reformat section (Document/URL/Wiki/YouTube) — must run before
-    // updateChunkingSection() so the latter can see currentSettings.reformat
-    // state for the current content type when deciding whether to show the
-    // strategy dropdown or the "handled by Auto-Reformat" message.
+    // Before updateChunkingSection(), which hides its controls when Auto-Reformat was accepted.
     renderReformatSection();
-
-    // Update chunking strategies
     updateChunkingSection(type);
-
-    // Update options section
     updateOptionsSection(type);
 
-    // Chats: extract new messages. Everything else: finish a stopped run.
     const isChatType = currentContentType === 'chat';
-    $('#vectfox_cv_continue').show();
-    // Show Start From section only for chat
+    $('#vectfox_cv_chunking_title').text(isChatType ? 'How the AI reads it' : 'How to split it');
     $('#vectfox_cv_startfrom_section').toggle(isChatType);
     if (!isChatType) startFromMessage = 1;
 }
 
-/**
- * Updates the source selection section
- */
-function updateSourceSection(type) {
-    const container = $('#vectfox_cv_source_content');
-    container.empty();
+/** The chosen way to give the content ('current', 'existing', 'paste' or 'upload'), if there is a choice. */
+const chosenWay = () => panel.querySelector('[name="vectfox_cv_way"]:checked')?.value;
 
-    let html = '';
-
-    switch (type.sourceType) {
-        case 'select':
-            html = renderSelectSource(type);
-            break;
-        case 'input':
-            html = renderInputSource(type);
-            break;
-        case 'url':
-            html = renderUrlSource(type);
-            break;
-        case 'chat':
-            html = renderChatSource(type);
-            break;
-        case 'current':
-            html = renderCurrentChatSource(type);
-            break;
-        case 'wiki':
-            html = renderWikiSource(type);
-            break;
-        case 'youtube':
-            html = renderYouTubeSource(type);
-            break;
-    }
-
-    container.html(html);
-
-    // Bind source-specific events after rendering
-    bindSourceEvents(type);
-}
-
-/**
- * Renders URL input source
- */
-function renderUrlSource(type) {
-    const options = type.sourceOptions;
-
-    return `
-        <div class="vectfox-cv-url-source">
-            <label>Enter URL</label>
-            <div class="vectfox-cv-url-input-row">
-                <input type="text" id="vectfox_cv_url_input"
-                       class="vectfox-input"
-                       placeholder="${options.placeholder || 'https://example.com'}">
-                <button id="vectfox_cv_fetch_url" class="vectfox-btn-primary">
-                    <i class="fa-solid fa-download"></i> Fetch
-                </button>
-            </div>
-            <div class="vectfox-cv-url-status" id="vectfox_cv_url_status"></div>
-            <div class="vectfox-cv-url-preview" id="vectfox_cv_url_preview" style="display: none;">
-                <div class="vectfox-cv-url-preview-header">
-                    <i class="fa-solid fa-check-circle"></i>
-                    <span id="vectfox_cv_url_title">Page loaded</span>
-                </div>
-                <div class="vectfox-cv-url-preview-stats">
-                    <span><strong id="vectfox_cv_url_chars">0</strong> characters</span>
-                </div>
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Renders chat source with current chat + upload options
- */
-function renderChatSource(type) {
-    const context = getContext();
-    const hasChat = !!context?.chatId;
-    const messageCount = context?.chat?.length || 0;
-    const options = type.sourceOptions;
-
-    return `
-        <div class="vectfox-cv-chat-source">
-            <div class="vectfox-cv-source-tabs">
-                <button class="vectfox-cv-source-tab ${hasChat ? 'active' : ''}" data-source="current" ${!hasChat ? 'disabled' : ''}>
-                    <i class="fa-solid fa-comment-dots"></i> Current Chat
-                </button>
-                <button class="vectfox-cv-source-tab ${!hasChat ? 'active' : ''}" data-source="upload">
-                    <i class="fa-solid fa-upload"></i> Upload
-                </button>
-            </div>
-
-            <!-- Current Chat Panel -->
-            <div class="vectfox-cv-source-panel" data-panel="current" ${!hasChat ? 'style="display: none;"' : ''}>
-                ${hasChat ? `
-                    <div class="vectfox-cv-chat-info">
-                        <div class="vectfox-cv-chat-stats">
-                            <div class="vectfox-cv-stat">
-                                <span class="vectfox-cv-stat-value">${messageCount}</span>
-                                <span class="vectfox-cv-stat-label">Messages</span>
-                            </div>
-                            <div class="vectfox-cv-stat">
-                                <span class="vectfox-cv-stat-value">${context?.name2 || 'Unknown'}</span>
-                                <span class="vectfox-cv-stat-label">Character</span>
-                            </div>
-                        </div>
-                        <div class="vectfox-cv-chat-uuid" style="text-align: center; margin-top: 8px;">
-                            <code style="font-size: 0.7em; opacity: 0.6; user-select: all;">${getChatUUID() || 'unknown'}</code>
-                        </div>
-                        <div class="vectfox-cv-chat-note">
-                            <i class="fa-solid fa-info-circle"></i>
-                            Will vectorize all messages in the current chat
-                        </div>
-                    </div>
-                ` : `
-                    <div class="vectfox-cv-no-chat">
-                        <i class="fa-solid fa-comment-slash"></i>
-                        <span>No chat is currently open</span>
-                    </div>
-                `}
-            </div>
-
-            <!-- Upload Panel -->
-            <div class="vectfox-cv-source-panel" data-panel="upload" ${hasChat ? 'style="display: none;"' : ''}>
-                <div class="vectfox-cv-upload-zone" id="vectfox_cv_chat_upload_zone">
-                    <i class="fa-solid fa-cloud-arrow-up"></i>
-                    <span>Drop chat file here or click to browse</span>
-                    <span class="vectfox-cv-upload-formats">
-                        Formats: ${options.uploadFormats.join(', ')}
-                    </span>
-                    <input type="file" id="vectfox_cv_chat_file_input"
-                           accept="${options.uploadFormats.join(',')}" hidden>
-                </div>
-                <div class="vectfox-cv-upload-info" id="vectfox_cv_chat_upload_info" style="display: none;">
-                    <i class="fa-solid fa-file"></i>
-                    <span id="vectfox_cv_chat_upload_filename"></span>
-                    <button class="vectfox-cv-upload-clear" id="vectfox_cv_chat_upload_clear">
-                        <i class="fa-solid fa-times"></i>
-                    </button>
-                </div>
-                <div class="vectfox-cv-chat-upload-stats" id="vectfox_cv_chat_upload_stats" style="display: none;">
-                    <!-- Populated after file upload -->
-                </div>
-                <div class="vectfox-cv-upload-hint">
-                    <strong>Supported formats:</strong><br>
-                    • <code>.jsonl</code> - JSON Lines (one message per line)<br>
-                    • <code>.json</code> - SillyTavern chat export<br>
-                    • <code>.txt</code> - Plain text (will be chunked as-is)
-                </div>
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Renders current chat source (for chat type) - legacy, kept for compatibility
- */
-function renderCurrentChatSource(type) {
-    const context = getContext();
-    const hasChat = !!context?.chatId;
-    const messageCount = context?.chat?.length || 0;
-
-    if (!hasChat) {
-        return `
-            <div class="vectfox-cv-no-chat">
-                <i class="fa-solid fa-comment-slash"></i>
-                <span>No chat is currently open</span>
-                <span class="vectfox-cv-hint">Open a chat to vectorize its messages</span>
-            </div>
-        `;
-    }
-
-    return `
-        <div class="vectfox-cv-chat-info">
-            <div class="vectfox-cv-chat-stats">
-                <div class="vectfox-cv-stat">
-                    <span class="vectfox-cv-stat-value">${messageCount}</span>
-                    <span class="vectfox-cv-stat-label">Messages</span>
-                </div>
-                <div class="vectfox-cv-stat">
-                    <span class="vectfox-cv-stat-value">${context?.name2 || 'Unknown'}</span>
-                    <span class="vectfox-cv-stat-label">Character</span>
-                </div>
-            </div>
-            <div class="vectfox-cv-chat-uuid" style="text-align: center; margin-top: 8px;">
-                <code style="font-size: 0.7em; opacity: 0.6; user-select: all;">${getChatUUID() || 'unknown'}</code>
-            </div>
-            <div class="vectfox-cv-chat-note">
-                <i class="fa-solid fa-info-circle"></i>
-                Will vectorize all messages in the current chat
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Renders select-based source (lorebook, character)
- */
-function renderSelectSource(type) {
-    const options = type.sourceOptions;
-
-    return `
-        <div class="vectfox-cv-source-select">
-            <div class="vectfox-cv-source-tabs">
-                <button class="vectfox-cv-source-tab active" data-source="existing">
-                    <i class="fa-solid fa-list"></i> Existing
-                </button>
-                ${options.allowUpload ? `
-                    <button class="vectfox-cv-source-tab" data-source="upload">
-                        <i class="fa-solid fa-upload"></i> Upload
-                    </button>
-                ` : ''}
-            </div>
-
-            <div class="vectfox-cv-source-panel" data-panel="existing">
-                <label>${options.selectLabel || 'Select'}</label>
-                <select id="vectfox_cv_source_select" class="vectfox-select">
-                    <option value="">-- Select --</option>
-                    <!-- Populated dynamically -->
-                </select>
-                <!-- Stats display (shown after selection) -->
-                <div class="vectfox-cv-source-stats" id="vectfox_cv_source_stats" style="display: none;">
-                    <div class="vectfox-cv-stats-loading">
-                        <i class="fa-solid fa-spinner fa-spin"></i> Loading info...
-                    </div>
-                </div>
-            </div>
-
-            ${options.allowUpload ? `
-                <div class="vectfox-cv-source-panel" data-panel="upload" style="display: none;">
-                    <div class="vectfox-cv-upload-zone" id="vectfox_cv_upload_zone">
-                        <i class="fa-solid fa-cloud-arrow-up"></i>
-                        <span>Drop file here or click to browse</span>
-                        <span class="vectfox-cv-upload-formats">
-                            Formats: ${options.uploadFormats.join(', ')}
-                        </span>
-                        <input type="file" id="vectfox_cv_file_input"
-                               accept="${options.uploadFormats.join(',')}" hidden>
-                    </div>
-                    <div class="vectfox-cv-upload-info" id="vectfox_cv_upload_info" style="display: none;">
-                        <i class="fa-solid fa-file"></i>
-                        <span id="vectfox_cv_upload_filename"></span>
-                        <button class="vectfox-cv-upload-clear" id="vectfox_cv_upload_clear">
-                            <i class="fa-solid fa-times"></i>
-                        </button>
-                    </div>
-                </div>
-            ` : ''}
-        </div>
-    `;
-}
-
-/**
- * Renders input-based source (document)
- */
-function renderInputSource(type) {
-    const methods = type.sourceOptions.methods;
-
-    return `
-        <div class="vectfox-cv-input-source">
-            <div class="vectfox-cv-input-tabs">
-                ${methods.map((m, i) => `
-                    <button class="vectfox-cv-input-tab ${i === 0 ? 'active' : ''}" data-method="${m.id}">
-                        <i class="fa-solid ${m.icon}"></i>
-                        <span>${m.name}</span>
-                    </button>
-                `).join('')}
-            </div>
-
-            <!-- Paste Text Panel -->
-            <div class="vectfox-cv-input-panel" data-panel="paste">
-                <textarea id="vectfox_cv_paste_text"
-                          placeholder="Paste or type your text here..."
-                          rows="8"></textarea>
-            </div>
-
-            <!-- Upload File Panel -->
-            <div class="vectfox-cv-input-panel" data-panel="upload" style="display: none;">
-                <div class="vectfox-cv-upload-zone" id="vectfox_cv_doc_upload_zone">
-                    <i class="fa-solid fa-cloud-arrow-up"></i>
-                    <span>Drop file here or click to browse</span>
-                    <span class="vectfox-cv-upload-formats">
-                        Formats: ${methods.find(m => m.id === 'upload')?.formats?.join(', ') || '.txt, .md'}
-                    </span>
-                    <input type="file" id="vectfox_cv_doc_file_input"
-                           accept="${methods.find(m => m.id === 'upload')?.formats?.join(',') || '.txt,.md'}" hidden>
-                </div>
-                <div class="vectfox-cv-upload-info" id="vectfox_cv_doc_upload_info" style="display: none;">
-                    <i class="fa-solid fa-file"></i>
-                    <span id="vectfox_cv_doc_upload_filename"></span>
-                    <button class="vectfox-cv-upload-clear" id="vectfox_cv_doc_upload_clear">
-                        <i class="fa-solid fa-times"></i>
-                    </button>
-                </div>
-            </div>
-
-            <!-- URL Fetch Panel -->
-            <div class="vectfox-cv-input-panel" data-panel="url" style="display: none;">
-                <div class="vectfox-cv-url-input">
-                    <input type="text" id="vectfox_cv_url_input"
-                           placeholder="https://example.com/article">
-                    <button id="vectfox_cv_fetch_url" class="vectfox-btn-secondary">
-                        <i class="fa-solid fa-download"></i> Fetch
-                    </button>
-                </div>
-                <div class="vectfox-cv-url-status" id="vectfox_cv_url_status"></div>
-                <div class="vectfox-cv-url-preview" id="vectfox_cv_url_preview" style="display: none;">
-                    <div class="vectfox-cv-url-title">
-                        <i class="fa-solid fa-globe"></i>
-                        <span id="vectfox_cv_url_title">Page loaded</span>
-                    </div>
-                    <div class="vectfox-cv-url-stats">
-                        <span><strong id="vectfox_cv_url_chars">0</strong> characters</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Document Name -->
-            <div class="vectfox-cv-doc-name">
-                <label>Collection Name</label>
-                <input type="text" id="vectfox_cv_doc_name"
-                       placeholder="My Document">
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Renders Wiki source (auto-detected Fandom, MediaWiki, or e621)
- */
-function renderWikiSource(type) {
-    const placeholder = type.sourceOptions?.urlPlaceholder
-        || 'https://bg3.wiki/  ·  https://baldursgate.fandom.com/  ·  https://e621.net/';
-
-    return `
-        <div class="vectfox-cv-wiki-source">
-            <div class="vectfox-cv-wiki-url">
-                <label for="vectfox_cv_wiki_url">Wiki URL</label>
-                <div class="vectfox-cv-wiki-url-row">
-                    <input type="text" id="vectfox_cv_wiki_url"
-                           class="vectfox-input"
-                           placeholder="${placeholder}"
-                           autocomplete="off">
-                    <button id="vectfox_cv_wiki_open_picker" class="vectfox-btn-primary">
-                        <i class="fa-solid fa-magnifying-glass"></i> Search &amp; Pick Pages
-                    </button>
-                </div>
-                <div class="vectfox-cv-hint">
-                    Paste any Fandom, MediaWiki, or e621 URL (even a single article link) — wiki type is detected automatically.
-                </div>
-            </div>
-
-            <!-- Recent wikis pills (populated dynamically from IndexedDB) -->
-            <div class="vectfox-cv-wiki-recent" id="vectfox_cv_wiki_recent" style="display: none;"></div>
-
-            <!-- Inline status / error (rendered strictly via .text()) -->
-            <div class="vectfox-cv-wiki-status" id="vectfox_cv_wiki_status"></div>
-
-            <!-- Selected Pages summary card -->
-            <div class="vectfox-cv-wiki-preview" id="vectfox_cv_wiki_preview" style="display: none;">
-                <div class="vectfox-cv-wiki-preview-header">
-                    <i class="fa-solid fa-check-circle"></i>
-                    <span id="vectfox_cv_wiki_title">Selected pages ready</span>
-                </div>
-                <div class="vectfox-cv-wiki-preview-stats">
-                    <span><strong id="vectfox_cv_wiki_pages">0</strong> pages</span>
-                    <span><strong id="vectfox_cv_wiki_chars">0</strong> characters</span>
-                    <span id="vectfox_cv_wiki_sources_count"></span>
-                </div>
-                <div class="vectfox-cv-wiki-legacy-note" id="vectfox_cv_wiki_legacy_note" style="display: none;"></div>
-                <div class="vectfox-cv-wiki-preview-actions">
-                    <button id="vectfox_cv_wiki_edit_selection" class="vectfox-btn-sm">
-                        <i class="fa-solid fa-pen-to-square"></i> Edit Selection
-                    </button>
-                    <button id="vectfox_cv_wiki_refresh_selection" class="vectfox-btn-sm" title="Re-download selected pages using the latest rendered-HTML parser">
-                        <i class="fa-solid fa-arrows-rotate"></i> Refresh
-                    </button>
-                    <button id="vectfox_cv_wiki_clear_selection" class="vectfox-btn-sm vectfox-btn-danger-outline">
-                        <i class="fa-solid fa-trash"></i> Clear
-                    </button>
-                </div>
-                <details class="vectfox-cv-wiki-pages-details" id="vectfox_cv_wiki_pages_details">
-                    <summary>Show selected page titles</summary>
-                    <ul id="vectfox_cv_wiki_page_list" class="vectfox-cv-wiki-page-list"></ul>
-                </details>
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Renders YouTube source
- */
-function renderYouTubeSource(type) {
-    const options = type.sourceOptions;
-
-    return `
-        <div class="vectfox-cv-youtube-source">
-            <!-- URL Input -->
-            <div class="vectfox-cv-youtube-url">
-                <label>YouTube URL or Video ID</label>
-                <div class="vectfox-cv-youtube-input-row">
-                    <input type="text" id="vectfox_cv_youtube_url"
-                           class="vectfox-input"
-                           placeholder="${options.placeholder}">
-                    <button id="vectfox_cv_fetch_youtube" class="vectfox-btn-primary">
-                        <i class="fa-brands fa-youtube"></i> Fetch
-                    </button>
-                </div>
-            </div>
-
-            <!-- Language (optional) -->
-            <div class="vectfox-cv-youtube-lang">
-                <label>
-                    Language Code
-                    <span class="vectfox-cv-optional">(optional)</span>
-                </label>
-                <input type="text" id="vectfox_cv_youtube_lang"
-                       class="vectfox-input vectfox-input-sm"
-                       placeholder="${options.langPlaceholder}"
-                       maxlength="5"
-                       style="width: 100px;">
-                <div class="vectfox-cv-hint">
-                    ISO 639-1 code (e.g., "en", "es", "ja"). Leave blank for auto-detect.
-                </div>
-            </div>
-
-            <!-- Status/Preview -->
-            <div class="vectfox-cv-youtube-status" id="vectfox_cv_youtube_status"></div>
-            <div class="vectfox-cv-youtube-preview" id="vectfox_cv_youtube_preview" style="display: none;">
-                <div class="vectfox-cv-youtube-preview-header">
-                    <i class="fa-solid fa-check-circle"></i>
-                    <span id="vectfox_cv_youtube_title">Transcript loaded</span>
-                </div>
-                <div class="vectfox-cv-youtube-preview-stats">
-                    <span><strong id="vectfox_cv_youtube_chars">0</strong> characters</span>
-                    <span><strong id="vectfox_cv_youtube_duration">~0</strong> min estimated</span>
-                </div>
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Updates chunking strategy section
- */
 // ============================================================================
 // AUTO-REFORMAT (Document/URL/Wiki/YouTube)
 // ============================================================================
@@ -880,32 +219,14 @@ function renderReformatSection() {
         const selectionDrifted = reformat.selectionHash != null
             && currentBasketSelectionHash != null
             && reformat.selectionHash !== currentBasketSelectionHash;
-        container.html(`
-            ${selectionDrifted ? `
-            <div class="vectfox-cv-reformat-warning">
-                <i class="fa-solid fa-triangle-exclamation"></i>
-                <span>Your page selection changed since this Auto-Reformat was accepted — the reviewed entries no longer match the basket. Re-run Auto-Reformat, or discard it to chunk mechanically.</span>
-            </div>` : ''}
-            <div class="vectfox-cv-reformat-accepted">
-                <i class="fa-solid fa-circle-check"></i>
-                <span>Auto-Reformat accepted. Chunking Strategy below is bypassed — the reviewed entries will be stored as-is.</span>
-            </div>
-            <div class="vectfox-cv-reformat-actions">
-                <button class="vectfox-btn-secondary" id="vectfox_cv_reformat_discard">
-                    <i class="fa-solid fa-rotate-left"></i> Discard &amp; Chunk Manually
-                </button>
-                <button class="vectfox-btn-secondary" id="vectfox_cv_reformat_rerun">
-                    <i class="fa-solid fa-arrows-rotate"></i> Re-run Auto-Reformat
-                </button>
-            </div>
-        `);
+        container.html(reformatAcceptedMarkup(selectionDrifted));
         $('#vectfox_cv_reformat_discard').on('click', () => {
             currentSettings.reformat = null;
             const type = getContentType(currentContentType);
             renderReformatSection();
             updateChunkingSection(type);
         });
-        $('#vectfox_cv_reformat_rerun').on('click', runAutoReformat);
+        $('#vectfox_cv_reformat_rerun').on('click', () => runAutoReformat());
         return;
     }
 
@@ -914,32 +235,8 @@ function renderReformatSection() {
     const autoAcceptClean = currentSettings.reformatAutoAcceptClean ?? Boolean(globalSettings.reformat_auto_accept_clean);
     const selectedDedupCols = new Set(Array.isArray(currentSettings.reformatDedupCollections) ? currentSettings.reformatDedupCollections : []);
 
-    container.html(`
-        <div class="vectfox-cv-reformat-intro">
-            <span>Optional: have an LLM read this content, split it into clean per-entity/per-topic entries, and deduplicate overlapping facts before storing.</span>
-        </div>
-        <div class="vectfox-cv-reformat-options" style="margin: 8px 0; display: flex; flex-direction: column; gap: 6px;">
-            <label class="checkbox_label" style="font-size: 0.9em;">
-                <input type="checkbox" id="vectfox_cv_reformat_dedup_enabled" ${dedupEnabled ? 'checked' : ''} />
-                <span>Deduplicate &amp; merge overlapping entries (vector-gated LLM check)</span>
-            </label>
-            <div id="vectfox_cv_reformat_dedup_scope_wrap" style="margin-left: 20px; ${dedupEnabled ? '' : 'display:none;'}">
-                <label for="vectfox_cv_reformat_dedup_collections" style="display:block; font-size:0.85em; opacity:0.85; margin-bottom:3px;">
-                    Also deduplicate against existing collection(s) (optional, Ctrl/Cmd-click for multiple):
-                </label>
-                <select id="vectfox_cv_reformat_dedup_collections" multiple size="3" class="vectfox-select" style="width:100%; min-height: 62px;">
-                    <option value="" disabled>Loading collections...</option>
-                </select>
-            </div>
-            <label class="checkbox_label" style="font-size: 0.9em;">
-                <input type="checkbox" id="vectfox_cv_reformat_auto_accept" ${autoAcceptClean ? 'checked' : ''} />
-                <span>Auto-accept immediately when 0 warnings/conflicts</span>
-            </label>
-        </div>
-        <button class="vectfox-btn-secondary" id="vectfox_cv_reformat_run">
-            <i class="fa-solid fa-wand-magic-sparkles"></i> Run Auto-Reformat
-        </button>
-    `);
+    container.html(reformatMarkup({ dedup: dedupEnabled, autoAccept: autoAcceptClean }));
+    $('#vectfox_cv_reformat_dedup_scope_wrap').toggle(dedupEnabled);
 
     $('#vectfox_cv_reformat_dedup_enabled').on('change', function() {
         const checked = $(this).is(':checked');
@@ -950,8 +247,7 @@ function renderReformatSection() {
         currentSettings.reformatAutoAcceptClean = $(this).is(':checked');
     });
     $('#vectfox_cv_reformat_dedup_collections').on('change', function() {
-        const vals = $(this).val();
-        currentSettings.reformatDedupCollections = Array.isArray(vals) ? vals.filter(Boolean) : [];
+        currentSettings.reformatDedupCollections = [...this.querySelectorAll(':checked')].map(({ value }) => value);
     });
     $('#vectfox_cv_reformat_run').on('click', () => runAutoReformat());
 
@@ -965,19 +261,10 @@ function renderReformatSection() {
                 // Events are not entries: merging into them would break them.
                 && ![COLLECTION_PREFIXES.VECTFOX_EVENTBASE, COLLECTION_PREFIXES.VECTFOX_ARCHIVE_EVENT].some(prefix => item.collectionId.startsWith(prefix))
             );
-            const sel = $('#vectfox_cv_reformat_dedup_collections');
-            if (!sel.length) return;
-            sel.empty();
-            if (listing.length === 0) {
-                sel.append('<option value="" disabled>(No existing document/wiki/lorebook collections)</option>');
-                return;
-            }
-            for (const item of listing) {
-                const label = `${item.meta?.sourceName || item.collectionId} [${item.meta?.contentType || 'collection'}]`;
-                const opt = $('<option>').val(item.registryKey).text(label);
-                if (selectedDedupCols.has(item.registryKey)) opt.prop('selected', true);
-                sel.append(opt);
-            }
+            $('#vectfox_cv_reformat_dedup_collections').html(dedupCollectionsMarkup(listing.map(item => ({
+                key: item.registryKey, name: item.meta?.sourceName || item.collectionId, type: item.meta?.contentType || 'collection',
+                chosen: selectedDedupCols.has(item.registryKey),
+            }))));
         } catch (err) {
             console.warn('VectFox: Could not populate dedup collection selector:', err);
         }
@@ -1085,7 +372,19 @@ async function _promptResumeCheckpoint(cp) {
  * @param {number[]|null} [opts.onlyBatchIndices] - When set, retries only these failed batch indices against the saved checkpoint ledger
  * @param {object|null} [opts.retryCheckpoint] - Existing ledger/checkpoint to merge retried batches into
  */
-async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null } = {}) {
+async function runAutoReformat(options) {
+    if (isBusy()) return;
+    isReformatting = true;
+    showBusy();
+    try {
+        await _runAutoReformat(options);
+    } finally {
+        isReformatting = false;
+        showBusy();
+    }
+}
+
+async function _runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null } = {}) {
     const source = getSourceData();
     if (!source) {
         toastr.warning('Please select or enter content first');
@@ -1093,14 +392,14 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
     }
 
     const container = $('#vectfox_cv_reformat_content');
-    container.html('<div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Preparing content...</div>');
+    container.html(messageMarkup('Preparing…'));
 
     const abortController = new AbortController();
 
     try {
         const text = await _resolveReformatSourceText(source);
         if (!text.trim()) {
-            container.html('<div class="vectfox-cv-error">Could not load content. Please check your selection.</div>');
+            container.html(messageMarkup('Could not load the content. Check what you chose.', true));
             return;
         }
 
@@ -1150,37 +449,23 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
             }
         }
 
-        // Render live progress + Stop & Keep button
-        container.html(`
-            <div class="vectfox-cv-reformat-running">
-                <div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Running Auto-Reformat...</div>
-                <button class="vectfox-btn-secondary vectfox-cv-reformat-stop" id="vectfox_cv_reformat_stop" style="margin-top:8px;">
-                    <i class="fa-solid fa-stop"></i> Stop &amp; Keep Completed Batches
-                </button>
-            </div>
-        `);
-        $('#vectfox_cv_reformat_stop').on('click', () => {
-            $('#vectfox_cv_reformat_stop').prop('disabled', true).html('<i class="fa-solid fa-spinner fa-spin"></i> Stopping...');
+        container.html(reformatRunningMarkup);
+        $('#vectfox_cv_reformat_stop').on('click', function() {
+            $(this).prop('disabled', true).text('Stopping…');
             abortController.abort();
         });
 
         const { reformatDocument } = await import('../core/reformat-extractor.js');
         let lastCheckpoint = resumeCheckpoint;
         const onProgress = (done, total, phase) => {
-            const label = phase === 'plan'
-                ? 'Running Auto-Reformat — planning canonical entries...'
-                : phase === 'polish'
-                    ? `Running Auto-Reformat — polishing multi-batch entries (${done}/${total})...`
-                    : phase === 'dedup_embed'
-                        ? `Running Auto-Reformat — embedding entries for deduplication (${done}/${total})...`
-                        : phase === 'dedup_scan'
-                            ? `Running Auto-Reformat — scanning similarity (${done}/${total})...`
-                            : phase === 'dedup'
-                                ? `Running Auto-Reformat — checking for duplicates & merging (${done}/${total})...`
-                                : `Running Auto-Reformat — extracting (${done}/${total} batches)...`;
-            container.find('.vectfox-cv-loading').html(
-                `<i class="fa-solid fa-spinner fa-spin"></i> ${label}`
-            );
+            const doing = {
+                plan: 'Planning the entries',
+                polish: `Tidying up long entries (${done} of ${total})`,
+                dedup_embed: `Preparing the comparison (${done} of ${total})`,
+                dedup_scan: `Looking for entries that are alike (${done} of ${total})`,
+                dedup: `Merging duplicates (${done} of ${total})`,
+            }[phase] ?? `Writing entries (part ${done} of ${total})`;
+            $('#vectfox_cv_reformat_status').text(`${doing}…`);
         };
 
         const result = await reformatDocument({
@@ -1206,7 +491,8 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
 
         if (result.chunks.length === 0) {
             const extra = result.warnings.length ? ` ${result.warnings.join(' ')}` : '';
-            container.html(`<div class="vectfox-cv-error">Auto-Reformat produced no entries.${extra}</div>`);
+            renderReformatSection();
+            container.prepend(messageMarkup(`Auto-Reformat wrote no entries.${extra}`, true));
             return;
         }
 
@@ -1314,7 +600,8 @@ async function runAutoReformat({ onlyBatchIndices = null, retryCheckpoint = null
             return;
         }
         console.error('VectFox: Auto-Reformat failed:', e);
-        container.html(`<div class="vectfox-cv-error">Auto-Reformat failed: ${StringUtils.escapeHtml(e.message)}</div>`);
+        renderReformatSection();
+        container.prepend(messageMarkup(`Auto-Reformat failed: ${e.message}`, true));
     }
 }
 
@@ -1449,7 +736,7 @@ function updateChunkingSection(type) {
 
     // Default: ensure section is visible. The chat branch below may hide it for the
     // archive+EventBase route; non-chat types always need it visible.
-    $('.vectfox-cv-chunking-section').show();
+    $('#vectfox_cv_chunking_section').show();
 
     const strategySelect = $('#vectfox_cv_strategy');
     strategySelect.empty();
@@ -1487,17 +774,17 @@ function updateChunkingSection(type) {
     const isReformatActive = isReformatSupportedType() && currentSettings.reformat?.accepted === true;
 
     $('#vectfox_cv_strategy_select_wrapper').toggle(!isChatType && !isReformatActive);
+    $('#vectfox_cv_reformat_note').prop('hidden', !isReformatActive);
     if (isReformatActive) {
-        $('#vectfox_cv_strategy_desc').text('Chunking handled by Auto-Reformat — see the section above.');
         $('#vectfox_cv_size_controls').hide();
-        $('.vectfox-cv-chunking-section').show();
+        $('#vectfox_cv_chunking_section').show();
         $('#vectfox_cv_window_size_row, #vectfox_cv_window_overlap_row, #vectfox_cv_parallel_row').hide();
         return;
     }
     if (isChatType) {
         $('#vectfox_cv_strategy_desc').text('');
         $('#vectfox_cv_size_controls').hide();
-        $('.vectfox-cv-chunking-section').show();
+        $('#vectfox_cv_chunking_section').show();
         const vfSettings = extension_settings?.vectfox || {};
         const winSize = Math.max(2, Math.min(20, Number(vfSettings.eventbase_window_size) || 4));
         const winOverlap = Math.max(0, Math.min(5, Number(vfSettings.eventbase_window_overlap) || 0));
@@ -1534,286 +821,32 @@ function updateSizeControlsVisibility() {
     $('#vectfox_cv_strategy_desc').text(strategy?.description || '');
 }
 
-/**
- * Updates options section based on content type
- */
 function updateOptionsSection(type) {
-    const container = $('#vectfox_cv_options_content');
-    container.empty();
-
-    let html = '';
-
-    // Scope control (for types that support it)
-    if (hasFeature(type.id, 'scopeControl')) {
-        html += renderScopeOptions(type);
-    }
-
-    // Field selection (for character type)
-    if (hasFeature(type.id, 'fieldSelection')) {
-        html += renderFieldSelection();
-    }
-
-    // Text Cleaning settings
-    html += renderTextCleaningOptions();
-
-    // Keyword extraction settings (only for types whose ingestion path reads them —
-    // EventBase chat ingestion does not, so this is hidden for the chat type).
-    if (hasFeature(type.id, 'keywordExtraction')) {
-        html += `
-            <div class="vectfox-cv-option-row vectfox-cv-keyword-settings">
-                <div class="vectfox-cv-keyword-header">
-                    <span>Keyword Extraction</span>
-                </div>
-                <div class="vectfox-cv-keyword-controls">
-                    <div class="vectfox-cv-keyword-level">
-                        <label for="vectfox_cv_keyword_level">Level:</label>
-                        <select id="vectfox_cv_keyword_level" class="vectfox-select">
-                            <option value="off" ${currentSettings.keywordLevel === 'off' ? 'selected' : ''}>
-                                Off - Manual only
-                            </option>
-                            <option value="minimal" ${currentSettings.keywordLevel === 'minimal' ? 'selected' : ''}>
-                                Minimal - Intro section (5 max)
-                            </option>
-                            <option value="balanced" ${currentSettings.keywordLevel === 'balanced' || !currentSettings.keywordLevel ? 'selected' : ''}>
-                                Balanced - Header area (12 max)
-                            </option>
-                            <option value="aggressive" ${currentSettings.keywordLevel === 'aggressive' ? 'selected' : ''}>
-                                Aggressive - Full text (15 max)
-                            </option>
-                        </select>
-                    </div>
-                    <div class="vectfox-cv-keyword-weight">
-                        <label for="vectfox_cv_keyword_weight">Base Weight:</label>
-                        <input type="number" id="vectfox_cv_keyword_weight"
-                               min="0.01" max="3.0" step="0.01"
-                               value="${currentSettings.keywordBaseWeight || 1.5}"
-                               class="vectfox-input-number">
-                        <span class="vectfox-cv-weight-hint">×</span>
-                    </div>
-                </div>
-                <span class="vectfox-cv-option-hint">
-                    ${type.id === 'lorebook'
-                        ? 'WI trigger keys always included. Auto-extraction adds more based on text frequency.'
-                        : 'Higher frequency words get higher weights. Base weight applies to all extracted keywords.'}
-                </span>
-            </div>
-        `;
-    }
-
-    // Lorebook-specific: respect disabled entries
-    if (hasFeature(type.id, 'respectDisabled')) {
-        html += `
-            <div class="vectfox-cv-option-row">
-                <label class="vectfox-cv-toggle-label">
-                    <span>Include Disabled Entries</span>
-                    <label class="vectfox-toggle-switch">
-                        <input type="checkbox" id="vectfox_cv_include_disabled">
-                        <span class="vectfox-toggle-slider"></span>
-                    </label>
-                </label>
-                <span class="vectfox-cv-option-hint">
-                    Vectorize entries even if disabled in World Info
-                </span>
-            </div>
-        `;
-    }
-
-    container.html(html);
-}
-
-/**
- * Renders scope selection options with actual character/chat names
- */
-function renderScopeOptions(type) {
-    const defaultScope = type.defaults?.scope || 'character';
     const context = getContext();
-
-    // Get current character name (if any)
-    const hasCharacter = !!getCharacterLockKey(context);
-    const characterName = context?.name2 || 'No character';
-
-    // Get current chat name (if any)
-    const hasChat = !!context?.chatId;
-    let chatName = 'No chat';
-    if (hasChat) {
-        // Try to get a meaningful chat name
-        if (chat_metadata?.chat_name) {
-            chatName = chat_metadata.chat_name;
-        } else {
-            chatName = `Chat #${context.chatId}`;
-        }
-    }
-
-    const scopeData = [
-        {
-            id: 'character',
-            name: hasCharacter ? characterName : 'Character',
-            desc: hasCharacter ? `Only with ${characterName}` : 'No character selected',
-            icon: 'fa-user',
-            enabled: hasCharacter,
-        },
-        {
-            id: 'chat',
-            name: hasChat ? 'This Chat' : 'Chat',
-            desc: hasChat ? chatName : 'No chat open',
-            icon: 'fa-comment',
-            enabled: hasChat,
-        },
-    ];
-
-    return `
-        <div class="vectfox-cv-scope-select">
-            <label>Scope</label>
-            <div class="vectfox-cv-scope-options">
-                ${scopeData.map(scope => `
-                    <label class="vectfox-cv-scope-option ${scope.id === defaultScope ? 'selected' : ''} ${!scope.enabled ? 'disabled' : ''}">
-                        <input type="radio" name="vectfox_cv_scope" value="${scope.id}"
-                               ${scope.id === defaultScope ? 'checked' : ''}
-                               ${!scope.enabled ? 'disabled' : ''}>
-                        <div class="vectfox-cv-scope-card">
-                            <i class="fa-solid ${scope.icon}"></i>
-                            <span class="vectfox-cv-scope-name">${scope.name}</span>
-                            <span class="vectfox-cv-scope-desc">${scope.desc}</span>
-                        </div>
-                    </label>
-                `).join('')}
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Renders character field selection
- */
-function renderFieldSelection() {
-    const defaults = getContentTypeDefaults('character');
-
-    return `
-        <div class="vectfox-cv-field-select">
-            <label>Fields to Vectorize</label>
-            <div class="vectfox-cv-field-grid">
-                ${CHARACTER_FIELDS.map(field => `
-                    <label class="vectfox-cv-field-option">
-                        <input type="checkbox" name="vectfox_cv_field"
-                               value="${field.id}"
-                               ${defaults.fields?.[field.id] ? 'checked' : ''}>
-                        <span class="vectfox-cv-field-name">${field.name}</span>
-                    </label>
-                `).join('')}
-            </div>
-        </div>
-    `;
-}
-
-/**
- * Renders text cleaning options with preset dropdown and manage button
- */
-function renderTextCleaningOptions() {
-    // Import dynamically to get current settings
-    const presets = [
-        { id: 'none', name: 'None', desc: 'No cleaning applied' },
-        { id: 'html_formatting', name: 'Strip HTML Formatting', desc: 'Removes font, color, bold/italic tags' },
-        { id: 'metadata_blocks', name: 'Strip Metadata Blocks', desc: 'Removes hidden divs, details sections' },
-        { id: 'ai_reasoning', name: 'Strip AI Reasoning Tags', desc: 'Removes thinking, tucao tags' },
-        { id: 'comprehensive', name: 'Comprehensive Clean', desc: 'All formatting + metadata + reasoning' },
-        { id: 'nuclear', name: 'Strip All HTML', desc: 'Plain text only' },
-        { id: 'mvu_game_maker', name: 'MVU Game Maker', desc: 'Strips MVU engine tags + standard formatting' },
-        { id: 'custom', name: 'Custom', desc: 'Your own pattern selection' },
-    ];
-
-    const currentPreset = currentSettings.cleaningPreset || getCleaningSettings().selectedPreset || 'custom';
-
-    return `
-        <div class="vectfox-cv-option-row vectfox-cv-cleaning-settings">
-            <div class="vectfox-cv-cleaning-header">
-                <span>Text Cleaning</span>
-                <button class="vectfox-btn-icon" id="vectfox_cv_manage_cleaning" title="Manage Cleaning Patterns">
-                    <i class="fa-solid fa-gear"></i>
-                </button>
-            </div>
-            <div class="vectfox-cv-cleaning-controls">
-                <div class="vectfox-cv-cleaning-preset">
-                    <label for="vectfox_cv_cleaning_preset">Preset:</label>
-                    <select id="vectfox_cv_cleaning_preset" class="vectfox-select">
-                        ${presets.map(p => `
-                            <option value="${p.id}" ${p.id === currentPreset ? 'selected' : ''}>
-                                ${p.name}
-                            </option>
-                        `).join('')}
-                    </select>
-                </div>
-            </div>
-            <span class="vectfox-cv-option-hint" id="vectfox_cv_cleaning_hint">
-                ${presets.find(p => p.id === currentPreset)?.desc || ''}
-            </span>
-        </div>
-    `;
+    $('#vectfox_cv_options_content').html(optionsMarkup(type, currentSettings, {
+        cleaning: currentSettings.cleaningPreset || getCleaningSettings().selectedPreset || 'custom',
+        character: getCharacterLockKey(context) ? context?.name2 || 'Unknown' : null,
+        chat: context?.chatId ? chat_metadata?.chat_name || String(context.chatId) : null,
+    }));
 }
 
 // ============================================================================
 // EVENT BINDING
 // ============================================================================
 
-/**
- * Binds all event handlers
- */
+/** Binds what stays; bindSourceEvents() binds what each kind of content brings. */
 function bindEvents() {
-    // Close handlers
-    $('#vectfox_cv_close').on('click', closeContentVectorizer);
-    $('#vectfox_cv_cancel').on('click', function() {
-        if (isVectorizing) {
-            stopActiveVectorization();
-            return;
-        }
-        closeContentVectorizer();
+    $(panel).on('click', '.vf-groups [data-type]', function() { selectType(this.dataset.type); });
+    $('#vectfox_cv_stop').on('click', function() {
+        $(this).prop('disabled', true).text('Stopping…');
+        stopActiveVectorization();
     });
-    $('#vectfox_content_vectorizer_modal .vectfox-modal-overlay').on('click', function() {
-        if (!isVectorizing) closeContentVectorizer();
-    });
-
-    // Content type dropdown selection
-    $('#vectfox_cv_type_select').on('change', function() {
-        const type = $(this).val();
-
-        if (!type) {
-            // No selection - hide subsequent sections
-            currentContentType = null;
-            currentSettings = {};
-            $('.vectfox-cv-subsequent').slideUp(200);
-            $('#vectfox_cv_type_hint').text('Select a content type to continue');
-            return;
-        }
-
-        currentContentType = type;
-        currentSettings = { ...getContentTypeDefaults(type) };
-
-        // Show type-specific hint
-        const typeInfo = getContentType(type);
-        $('#vectfox_cv_type_hint').text(typeInfo?.description || '');
-
-        // Show subsequent sections and update UI
-        $('.vectfox-cv-subsequent').slideDown(200);
-        updateUIForContentType();
-    });
-
-    // Clear any previously bound namespaced document handlers before rebinding
-    $(document).off('.vectfoxCv');
 
     // Start From Message input
-    $(document).on('change.vectfoxCv input.vectfoxCv', '#vectfox_cv_startfrom', function() {
+    $(panel).on('change input', '#vectfox_cv_startfrom', function() {
         const v = parseInt($(this).val(), 10);
         startFromMessage = Number.isFinite(v) && v >= 1 ? v : 1;
         $(this).val(startFromMessage);
-    });
-
-    // Collapse toggles
-    $('.vectfox-cv-collapse-btn').on('click', function() {
-        const target = $(this).data('target');
-        const content = $(`#vectfox_cv_${target}_content`);
-        const icon = $(this).find('i');
-
-        content.slideToggle(200);
-        icon.toggleClass('fa-chevron-down fa-chevron-up');
     });
 
     // Strategy change
@@ -1865,19 +898,17 @@ function bindEvents() {
     });
 
     // Scope selection
-    $(document).on('change.vectfoxCv', 'input[name="vectfox_cv_scope"]', function() {
+    $(panel).on('change', 'input[name="vectfox_cv_scope"]', function() {
         currentSettings.scope = $(this).val();
-        $('.vectfox-cv-scope-option').removeClass('selected');
-        $(this).closest('.vectfox-cv-scope-option').addClass('selected');
     });
 
     // Lorebook: Include Disabled Entries toggle
-    $(document).on('change.vectfoxCv', '#vectfox_cv_include_disabled', function() {
+    $(panel).on('change', '#vectfox_cv_include_disabled', function() {
         currentSettings.includeDisabled = $(this).is(':checked');
     });
 
     // Character card: Fields to Vectorize checkboxes
-    $(document).on('change.vectfoxCv', 'input[name="vectfox_cv_field"]', function() {
+    $(panel).on('change', 'input[name="vectfox_cv_field"]', function() {
         const fields = {};
         $('input[name="vectfox_cv_field"]').each(function() {
             fields[$(this).val()] = $(this).is(':checked');
@@ -1885,49 +916,30 @@ function bindEvents() {
         currentSettings.fields = fields;
     });
 
-    // Document upload clear button
-    $(document).on('click.vectfoxCv', '#vectfox_cv_doc_upload_clear', clearUpload);
-
     // Keyword level dropdown
-    $(document).on('change.vectfoxCv', '#vectfox_cv_keyword_level', function() {
+    $(panel).on('change', '#vectfox_cv_keyword_level', function() {
         currentSettings.keywordLevel = $(this).val();
     });
 
     // Keyword base weight
-    $(document).on('change.vectfoxCv', '#vectfox_cv_keyword_weight', function() {
+    $(panel).on('change', '#vectfox_cv_keyword_weight', function() {
         const value = parseFloat($(this).val());
         currentSettings.keywordBaseWeight = isNaN(value) ? 1.5 : Math.min(3.0, Math.max(0.01, value));
         $(this).val(currentSettings.keywordBaseWeight);
     });
 
     // Cleaning preset dropdown
-    $(document).on('change.vectfoxCv', '#vectfox_cv_cleaning_preset', function() {
+    $(panel).on('change', '#vectfox_cv_cleaning_preset', function() {
         const presetId = $(this).val();
         currentSettings.cleaningPreset = presetId;
 
-        // Update hint text
-        const hints = {
-            none: 'No cleaning applied',
-            html_formatting: 'Removes font, color, bold/italic tags',
-            metadata_blocks: 'Removes hidden divs, details sections',
-            ai_reasoning: 'Removes thinking, tucao tags',
-            comprehensive: 'All formatting + metadata + reasoning',
-            nuclear: 'Plain text only',
-            mvu_game_maker: 'Strips MVU engine tags (UpdateVariable, combat_calculation, StoryAnalysis, combat_log) + standard formatting',
-            custom: 'Your own pattern selection',
-        };
-        $('#vectfox_cv_cleaning_hint').text(hints[presetId] || '');
+        $('#vectfox_cv_cleaning_hint').text(cleaningHint(presetId));
 
         // Save to extension settings
         saveCleaningPresetToSettings(presetId);
     });
 
-    // Manage cleaning patterns button - opens the standalone Text Cleaning Manager
-    // Uses modal-scoped delegation since modal has stopPropagation on all clicks
-    $('#vectfox_content_vectorizer_modal').on('click', '#vectfox_cv_manage_cleaning', function(e) {
-        e.preventDefault();
-        openTextCleaningManager();
-    });
+    $(panel).on('click', '#vectfox_cv_manage_cleaning', () => openTextCleaningManager());
 
     // Preview button
     $('#vectfox_cv_preview_btn').on('click', previewChunks);
@@ -1943,39 +955,10 @@ function bindEvents() {
  * Binds source-specific events
  */
 function bindSourceEvents(type) {
-    // Source tabs (skip disabled tabs)
-    $('.vectfox-cv-source-tab:not([disabled])').on('click', function() {
-        if ($(this).prop('disabled')) return;
-        const source = $(this).data('source');
-        $('.vectfox-cv-source-tab').removeClass('active');
-        $(this).addClass('active');
-        $('.vectfox-cv-source-panel').hide();
-        $(`.vectfox-cv-source-panel[data-panel="${source}"]`).show();
-
-        // Clear sourceData when switching tabs
-        sourceData = null;
-
-        // Always hide chunking for chat uploads — EventBase uses its own window/overlap settings
-        if (currentContentType === 'chat') {
-            const hideChunking = source === 'upload';
-            $('.vectfox-cv-chunking-section').toggle(!hideChunking);
-        }
-    });
-
-    // Input method tabs (for document type)
-    $('.vectfox-cv-input-tab').on('click', function() {
-        const method = $(this).data('method');
-        $('.vectfox-cv-input-tab').removeClass('active');
-        $(this).addClass('active');
-        $('.vectfox-cv-input-panel').hide();
-        $(`.vectfox-cv-input-panel[data-panel="${method}"]`).show();
-    });
-
-    // Upload zone click (all upload zones)
-    $('#vectfox_cv_upload_zone, #vectfox_cv_doc_upload_zone, #vectfox_cv_chat_upload_zone').on('click', function(e) {
-        // Don't trigger if clicking the input itself
-        if (e.target.tagName === 'INPUT') return;
-        $(this).find('input[type="file"]').trigger('click');
+    $('[name="vectfox_cv_way"]').on('change', function() {
+        for (const part of panel.querySelectorAll('[data-way]')) part.hidden = part.dataset.way !== this.value;
+        // EventBase reads uploaded chats with its own settings.
+        if (currentContentType === 'chat') $('#vectfox_cv_chunking_section').toggle(this.value !== 'upload');
     });
 
     // Upload zone drag and drop
@@ -1983,17 +966,17 @@ function bindSourceEvents(type) {
         .on('dragover', function(e) {
             e.preventDefault();
             e.stopPropagation();
-            $(this).addClass('dragover');
+            $(this).addClass('vf-over');
         })
         .on('dragleave', function(e) {
             e.preventDefault();
             e.stopPropagation();
-            $(this).removeClass('dragover');
+            $(this).removeClass('vf-over');
         })
         .on('drop', function(e) {
             e.preventDefault();
             e.stopPropagation();
-            $(this).removeClass('dragover');
+            $(this).removeClass('vf-over');
 
             const files = e.originalEvent.dataTransfer.files;
             if (files.length > 0) {
@@ -2015,7 +998,7 @@ function bindSourceEvents(type) {
     $('#vectfox_cv_chat_file_input').on('change', handleChatFileUpload);
 
     // Clear upload
-    $('#vectfox_cv_upload_clear').on('click', clearUpload);
+    $('#vectfox_cv_upload_clear, #vectfox_cv_doc_upload_clear').on('click', clearUpload);
     $('#vectfox_cv_chat_upload_clear').on('click', clearChatUpload);
 
     // Fetch URL
@@ -2050,7 +1033,7 @@ function bindSourceEvents(type) {
  */
 async function loadSourceStats(contentType, sourceId) {
     const statsContainer = $('#vectfox_cv_source_stats');
-    statsContainer.show().html('<div class="vectfox-cv-stats-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading info...</div>');
+    statsContainer.show().html(messageMarkup('Loading…'));
 
     try {
         if (contentType === 'lorebook') {
@@ -2065,30 +1048,14 @@ async function loadSourceStats(contentType, sourceId) {
                 const emptyEntries = entries.filter(e => !e || typeof e.content !== 'string' || !e.content.trim());
                 const totalChars = entries.reduce((sum, e) => sum + (e.content?.length || 0), 0);
 
-                statsContainer.html(`
-                    <div class="vectfox-cv-stats-grid">
-                        <div class="vectfox-cv-stat">
-                            <span class="vectfox-cv-stat-value">${entries.length}</span>
-                            <span class="vectfox-cv-stat-label">Total Entries</span>
-                        </div>
-                        <div class="vectfox-cv-stat">
-                            <span class="vectfox-cv-stat-value">${enabledEntries.length}</span>
-                            <span class="vectfox-cv-stat-label">Enabled</span>
-                        </div>
-                        ${emptyEntries.length > 0 ? `
-                        <div class="vectfox-cv-stat" title="Entries with empty content will be skipped during vectorization">
-                            <span class="vectfox-cv-stat-value">${emptyEntries.length}</span>
-                            <span class="vectfox-cv-stat-label">Empty (skipped)</span>
-                        </div>
-                        ` : ''}
-                        <div class="vectfox-cv-stat">
-                            <span class="vectfox-cv-stat-value">${(totalChars / 1000).toFixed(1)}k</span>
-                            <span class="vectfox-cv-stat-label">Characters</span>
-                        </div>
-                    </div>
-                `);
+                statsContainer.html(statsMarkup([
+                    [entries.length, 'Entries'],
+                    [enabledEntries.length, 'Enabled'],
+                    ...(emptyEntries.length > 0 ? [[emptyEntries.length, 'Empty, left out']] : []),
+                    [totalChars.toLocaleString(), 'Characters'],
+                ]));
             } else {
-                statsContainer.html('<div class="vectfox-cv-stats-info">Lorebook selected</div>');
+                statsContainer.hide();
             }
 
         } else if (contentType === 'character') {
@@ -2101,25 +1068,17 @@ async function loadSourceStats(contentType, sourceId) {
                 const filledFields = fields.filter(f => character[f]?.trim());
                 const totalChars = fields.reduce((sum, f) => sum + (character[f]?.length || 0), 0);
 
-                statsContainer.html(`
-                    <div class="vectfox-cv-stats-grid">
-                        <div class="vectfox-cv-stat">
-                            <span class="vectfox-cv-stat-value">${filledFields.length}/${fields.length}</span>
-                            <span class="vectfox-cv-stat-label">Fields Used</span>
-                        </div>
-                        <div class="vectfox-cv-stat">
-                            <span class="vectfox-cv-stat-value">${(totalChars / 1000).toFixed(1)}k</span>
-                            <span class="vectfox-cv-stat-label">Characters</span>
-                        </div>
-                    </div>
-                `);
+                statsContainer.html(statsMarkup([
+                    [`${filledFields.length} of ${fields.length}`, 'Parts in use'],
+                    [totalChars.toLocaleString(), 'Characters'],
+                ]));
             } else {
-                statsContainer.html('<div class="vectfox-cv-stats-info">Character selected</div>');
+                statsContainer.hide();
             }
         }
     } catch (e) {
         console.error('VectFox: Failed to load source stats:', e);
-        statsContainer.html('<div class="vectfox-cv-stats-info">Selected</div>');
+        statsContainer.hide();
     }
 }
 
@@ -2128,7 +1087,7 @@ async function loadSourceStats(contentType, sourceId) {
  */
 async function populateSourceSelect(type) {
     const select = $('#vectfox_cv_source_select');
-    select.empty().append('<option value="">-- Select --</option>');
+    select.empty().append('<option value="">Choose one</option>');
 
     try {
         if (type.id === 'lorebook') {
@@ -2162,7 +1121,7 @@ async function populateSourceSelect(type) {
                 if (currentAvatar) {
                     const currentChar = characters.find(c => c.avatar === currentAvatar);
                     if (currentChar) {
-                        select.append(`<option value="${StringUtils.escapeHtml(currentChar.avatar)}" selected>📌 ${StringUtils.escapeHtml(currentChar.name)} (current)</option>`);
+                        select.append(`<option value="${StringUtils.escapeHtml(currentChar.avatar)}" selected>${StringUtils.escapeHtml(currentChar.name)} (current)</option>`);
                     }
                 }
 
@@ -2434,7 +1393,7 @@ async function fetchUrl() {
 
     const status = $('#vectfox_cv_url_status');
     const preview = $('#vectfox_cv_url_preview');
-    status.html('<i class="fa-solid fa-spinner fa-spin"></i> Fetching...');
+    status.text('Fetching…').removeClass('vf-warning');
     preview.hide();
 
     try {
@@ -2471,7 +1430,7 @@ async function fetchUrl() {
             title: article?.title || doc.title || url,
         };
 
-        status.html('');
+        status.text('');
 
         // Show preview
         $('#vectfox_cv_url_title').text(sourceData.title);
@@ -2482,7 +1441,7 @@ async function fetchUrl() {
 
     } catch (e) {
         console.error('VectFox: URL fetch failed:', e);
-        status.html(`<i class="fa-solid fa-times" style="color: var(--vectfox-danger);"></i> ${e.message}`);
+        status.text(e.message).addClass('vf-warning');
         toastr.error('Failed to fetch URL: ' + e.message);
     }
 }
@@ -2514,20 +1473,16 @@ function showWikiPreview(basket) {
     const legacyCount = basket.legacyKeys?.length ?? 0;
 
     $("#vectfox_cv_wiki_title").text(`${pages.length} page${pages.length === 1 ? "" : "s"} ready`);
-    $("#vectfox_cv_wiki_pages").text(pages.length.toLocaleString());
     $("#vectfox_cv_wiki_chars").text(combinedContent.length.toLocaleString());
     $("#vectfox_cv_wiki_sources_count").text(
         wikiCount > 0 ? `from ${wikiCount} wiki${wikiCount === 1 ? "" : "s"}` : "",
     );
 
     const legacyNote = $("#vectfox_cv_wiki_legacy_note");
-    const refreshBtn = $("#vectfox_cv_wiki_refresh_selection");
     if (legacyCount > 0) {
-        legacyNote.text(`${legacyCount} page${legacyCount === 1 ? "" : "s"} cached with the older parser — click Refresh for full infoboxes & tables.`).show();
-        refreshBtn.addClass("vectfox-btn-primary").removeClass("vectfox-btn-sm");
+        legacyNote.text(`${legacyCount} page${legacyCount === 1 ? "" : "s"} cached with the older parser — use Download again for full infoboxes and tables.`).show();
     } else {
         legacyNote.hide().text("");
-        refreshBtn.removeClass("vectfox-btn-primary").addClass("vectfox-btn-sm");
     }
 
     const pageList = $("#vectfox_cv_wiki_page_list").empty();
@@ -2548,10 +1503,10 @@ async function renderRecentWikiPills() {
         container.hide();
         return;
     }
-    container.append($("<span class=\"vectfox-cv-wiki-recent-label\">").text("Recent:"));
+    container.append($("<span class=\"vf-note\">").text("Recent:"));
     for (const lib of libraries.slice(0, 6)) {
         container.append(
-            $("<button type=\"button\" class=\"vectfox-cv-wiki-pill\">")
+            $("<button type=\"button\" class=\"vf-btn\">")
                 .text(lib.name)
                 .attr("title", lib.apiUrl || lib.name)
                 .on("click", async () => {
@@ -2569,7 +1524,7 @@ async function renderRecentWikiPills() {
 async function handleOpenWikiPickerFromUrl() {
     const urlInput = $("#vectfox_cv_wiki_url");
     const url = urlInput.val()?.trim() ?? "";
-    const status = $("#vectfox_cv_wiki_status").removeClass("is-error").empty();
+    const status = $("#vectfox_cv_wiki_status").removeClass("vf-warning").empty();
 
     if (!url) {
         const { openWikiPicker } = await import("./wiki-library.js");
@@ -2578,7 +1533,7 @@ async function handleOpenWikiPickerFromUrl() {
     }
 
     const btn = $("#vectfox_cv_wiki_open_picker");
-    btn.prop("disabled", true).html("<i class=\"fa-solid fa-spinner fa-spin\"></i> Connecting…");
+    btn.prop("disabled", true).text("Connecting…");
     try {
         const { library, suggestedTitle } = await wikiLibrary.connectWiki(url);
         urlInput.val("");
@@ -2586,10 +1541,10 @@ async function handleOpenWikiPickerFromUrl() {
         const { openWikiPicker } = await import("./wiki-library.js");
         await openWikiPicker({ libraryId: library.id, suggestedTitle, onUse: useBasketAsWikiSource });
     } catch (err) {
-        status.addClass("is-error").empty().append($("<span>").text(err?.message || "Could not connect to this wiki."));
+        status.addClass("vf-warning").empty().append($("<span>").text(err?.message || "Could not connect to this wiki."));
         if (err instanceof WikiScrapeError && err.suggestion) {
             status.append(
-                $("<button type=\"button\" class=\"vectfox-cv-wiki-suggestion-btn\">")
+                $("<button type=\"button\" class=\"vf-btn\">")
                     .text(`Use ${err.suggestion}`)
                     .on("click", () => {
                         urlInput.val(err.suggestion);
@@ -2598,7 +1553,7 @@ async function handleOpenWikiPickerFromUrl() {
             );
         }
     } finally {
-        btn.prop("disabled", false).html("<i class=\"fa-solid fa-magnifying-glass\"></i> Search &amp; Pick Pages");
+        btn.prop("disabled", false).text("Choose pages");
     }
 }
 
@@ -2613,8 +1568,7 @@ async function handleRefreshSelectedWikiPages() {
     const rows = await wikiLibrary.getBasket();
     if (rows.length === 0) return;
 
-    const status = $("#vectfox_cv_wiki_status").removeClass("is-error")
-        .html("<i class=\"fa-solid fa-spinner fa-spin\"></i> Refreshing selected pages…");
+    const status = $("#vectfox_cv_wiki_status").removeClass("vf-warning").text("Downloading the pages again…");
     const btn = $("#vectfox_cv_wiki_refresh_selection").prop("disabled", true);
     try {
         const result = await wikiLibrary.fetchContentForKeys(rows.map(r => r.pageKey), { forceRefresh: true });
@@ -2622,7 +1576,7 @@ async function handleRefreshSelectedWikiPages() {
         toastr.success(`Refreshed ${result.fetched} page(s)`, "VectFox");
         await applyBasketAsSource({ promptForUnfetched: false, quiet: true });
     } catch (err) {
-        status.addClass("is-error").text(err?.message || "Refresh failed.");
+        status.addClass("vf-warning").text(err?.message || "Refresh failed.");
         toastr.error(`Refresh failed: ${err?.message || err}`, "VectFox");
     } finally {
         btn.prop("disabled", false);
@@ -2688,7 +1642,7 @@ async function applyBasketAsSource({ promptForUnfetched = true, quiet = false } 
 
     if (basket.pageCount === 0 && basket.unfetchedKeys.length === 0) {
         if (!quiet) {
-            toastr.info("No wiki pages selected yet — click \"Search & Pick Pages\" first.", "VectFox");
+            toastr.info("No wiki pages selected yet — use \"Choose pages\" first.", "VectFox");
         }
         sourceData = null;
         currentBasketSelectionHash = null;
@@ -2749,12 +1703,8 @@ async function applyBasketAsSource({ promptForUnfetched = true, quiet = false } 
  * Entry point called by the Wiki Picker modal's "Continue with N pages" button.
  */
 export async function useBasketAsWikiSource() {
-    if ($("#vectfox_content_vectorizer_modal").length === 0) {
-        openContentVectorizer("wiki");
-    } else if (currentContentType !== "wiki") {
-        $("#vectfox_content_vectorizer_modal").remove();
-        openContentVectorizer("wiki");
-    }
+    openContentVectorizer("wiki");
+    if (currentContentType !== "wiki") return; // Something else is still running.
     await applyBasketAsSource({ promptForUnfetched: false });
 }
 
@@ -2784,7 +1734,7 @@ async function fetchYouTubeTranscript() {
     const preview = $('#vectfox_cv_youtube_preview');
     const fetchBtn = $('#vectfox_cv_fetch_youtube');
 
-    status.html('<i class="fa-solid fa-spinner fa-spin"></i> Fetching transcript...');
+    status.text('Fetching…').removeClass('vf-warning');
     preview.hide();
     fetchBtn.prop('disabled', true);
 
@@ -2815,7 +1765,7 @@ async function fetchYouTubeTranscript() {
             name: `YouTube-${videoId}`,
         };
 
-        status.html('');
+        status.text('');
         fetchBtn.prop('disabled', false);
 
         // Show preview with estimated duration (assuming ~150 words/min speaking rate, ~5 chars/word)
@@ -2829,7 +1779,7 @@ async function fetchYouTubeTranscript() {
 
     } catch (e) {
         console.error('VectFox: YouTube fetch failed:', e);
-        status.html(`<i class="fa-solid fa-times" style="color: var(--vectfox-danger);"></i> ${e.message}`);
+        status.text(e.message).addClass('vf-warning');
         fetchBtn.prop('disabled', false);
         toastr.error('Failed to fetch transcript: ' + e.message);
     }
@@ -3027,25 +1977,10 @@ async function handleChatFileUpload(e) {
 
         // Show stats
         const totalChars = messages.reduce((sum, m) => sum + (m.mes?.length || 0), 0);
-        const userCount = messages.filter(m => m.is_user).length;
-        const charCount = messages.filter(m => !m.is_user).length;
 
-        $('#vectfox_cv_chat_upload_stats').show().html(`
-            <div class="vectfox-cv-stats-grid">
-                <div class="vectfox-cv-stat">
-                    <span class="vectfox-cv-stat-value">${messages.length}</span>
-                    <span class="vectfox-cv-stat-label">Messages</span>
-                </div>
-                <div class="vectfox-cv-stat">
-                    <span class="vectfox-cv-stat-value">${characterName}</span>
-                    <span class="vectfox-cv-stat-label">Character</span>
-                </div>
-                <div class="vectfox-cv-stat">
-                    <span class="vectfox-cv-stat-value">${(totalChars / 1000).toFixed(1)}k</span>
-                    <span class="vectfox-cv-stat-label">Characters</span>
-                </div>
-            </div>
-        `);
+        $('#vectfox_cv_chat_upload_stats').show().html(statsMarkup([
+            [messages.length.toLocaleString(), 'Messages'], [characterName, 'Character'], [totalChars.toLocaleString(), 'Characters'],
+        ]));
 
         toastr.success(`Loaded ${messages.length} messages from ${file.name}`, 'VectFox');
     };
@@ -3085,14 +2020,8 @@ async function previewChunks() {
     // so there's nothing meaningful to preview. Mirrors the production gate
     // at startVectorization() so chat never reaches the chunk-prepare path.
     if (currentContentType === 'chat') {
-        $('.vectfox-cv-preview-section').show();
-        $('#vectfox_cv_preview_content').html(
-            '<div class="vectfox-cv-info">' +
-            'Chat content is processed by EventBase (LLM event extraction) ' +
-            'rather than chunked. Click <strong>Vectorize</strong> to run extraction — ' +
-            'there is no synchronous chunk preview for chat.' +
-            '</div>'
-        );
+        $('#vectfox_cv_preview_section').prop('hidden', false);
+        $('#vectfox_cv_preview_content').html(messageMarkup('A chat has no preview: the AI reads it and writes down what happened. Vectorize starts that.'));
         return;
     }
 
@@ -3100,48 +2029,29 @@ async function previewChunks() {
     // to mechanically re-chunk. Show the frozen result instead of running
     // chunkText(), mirroring the chat/EventBase special case above.
     if (isReformatSupportedType() && currentSettings.reformat?.accepted) {
-        $('.vectfox-cv-preview-section').show();
+        $('#vectfox_cv_preview_section').prop('hidden', false);
         const reformatContainer = $('#vectfox_cv_preview_content');
-        reformatContainer.html('<div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Loading Auto-Reformat result...</div>');
+        reformatContainer.html(messageMarkup('Loading…'));
         try {
             const { getReformatCache } = await import('../core/reformat-store.js');
             const frozen = getReformatCache(currentSettings.reformat.sourceHash);
             const chunks = frozen?.chunks || [];
             if (chunks.length === 0) {
-                reformatContainer.html('<div class="vectfox-cv-error">No frozen Auto-Reformat chunks found — try Re-running Auto-Reformat above.</div>');
+                reformatContainer.html(messageMarkup('The accepted entries are gone. Run Auto-Reformat again.', true));
                 return;
             }
-            const totalChars = chunks.reduce((sum, c) => sum + (c.text?.length || 0), 0);
-            const avgChars = Math.round(totalChars / chunks.length);
-            reformatContainer.html(`
-                <div class="vectfox-cv-preview-stats">
-                    <span><strong>${chunks.length}</strong> chunks (Auto-Reformat)</span>
-                    <span>~<strong>${avgChars}</strong> chars avg</span>
-                </div>
-                <div class="vectfox-cv-preview-list">
-                    ${chunks.slice(0, 10).map((chunk, i) => {
-                        const label = `[${chunk.metadata?.entry_type || 'entry'}] ${chunk.metadata?.name || ''}: `;
-                        return `
-                        <div class="vectfox-cv-preview-chunk">
-                            <span class="vectfox-cv-preview-num">#${i + 1}</span>
-                            <span class="vectfox-cv-preview-text">${StringUtils.escapeHtml(label)}${StringUtils.escapeHtml(chunk.text.substring(0, 120))}${chunk.text.length > 120 ? '...' : ''}</span>
-                            <span class="vectfox-cv-preview-size">${chunk.text.length} chars</span>
-                        </div>
-                    `}).join('')}
-                    ${chunks.length > 10 ? `<div class="vectfox-cv-preview-more">...and ${chunks.length - 10} more</div>` : ''}
-                </div>
-            `);
+            reformatContainer.html(previewMarkup(chunks.map(({ text, metadata }) => ({ text, title: metadata?.name }))));
         } catch (e) {
             console.error('VectFox: Auto-Reformat preview failed:', e);
-            reformatContainer.html(`<div class="vectfox-cv-error">Preview failed: ${e.message}</div>`);
+            reformatContainer.html(messageMarkup(`The preview failed: ${e.message}`, true));
         }
         return;
     }
 
     // Show preview section
-    $('.vectfox-cv-preview-section').show();
+    $('#vectfox_cv_preview_section').prop('hidden', false);
     const container = $('#vectfox_cv_preview_content');
-    container.html('<div class="vectfox-cv-loading"><i class="fa-solid fa-spinner fa-spin"></i> Generating preview...</div>');
+    container.html(messageMarkup('Preparing…'));
 
     try {
         // Import modules for content resolution and chunking
@@ -3153,7 +2063,7 @@ async function previewChunks() {
         const contentText = prepared.text;
 
         if (!contentText || (Array.isArray(contentText) && contentText.length === 0)) {
-            container.html('<div class="vectfox-cv-error">Could not load content. Please check your selection.</div>');
+            container.html(messageMarkup('Could not load the content. Check what you chose.', true));
             return;
         }
 
@@ -3165,7 +2075,7 @@ async function previewChunks() {
 
         // Handle empty or undefined chunks
         if (!chunks || chunks.length === 0) {
-            container.html('<div class="vectfox-cv-error">No chunks generated. Content may be too short or empty.</div>');
+            container.html(messageMarkup('This gives no entries. The content may be empty or too short.', true));
             return;
         }
 
@@ -3173,30 +2083,11 @@ async function previewChunks() {
         const totalChars = Array.isArray(contentText)
             ? contentText.reduce((sum, t) => sum + (t?.length || 0), 0)
             : contentText.length;
-        const avgChars = Math.round(totalChars / chunks.length);
-
-        container.html(`
-            <div class="vectfox-cv-preview-stats">
-                <span><strong>${chunks.length}</strong> chunks</span>
-                <span>~<strong>${avgChars}</strong> chars avg</span>
-            </div>
-            <div class="vectfox-cv-preview-list">
-                ${chunks.slice(0, 10).map((chunk, i) => {
-                    const chunkText = chunk.text || chunk;
-                    return `
-                    <div class="vectfox-cv-preview-chunk">
-                        <span class="vectfox-cv-preview-num">#${i + 1}</span>
-                        <span class="vectfox-cv-preview-text">${StringUtils.escapeHtml(chunkText.substring(0, 150))}${chunkText.length > 150 ? '...' : ''}</span>
-                        <span class="vectfox-cv-preview-size">${chunkText.length} chars</span>
-                    </div>
-                `}).join('')}
-                ${chunks.length > 10 ? `<div class="vectfox-cv-preview-more">...and ${chunks.length - 10} more</div>` : ''}
-            </div>
-        `);
+        container.html(previewMarkup(chunks.map(chunk => ({ text: chunk.text || chunk })), totalChars));
 
     } catch (e) {
         console.error('VectFox: Preview failed:', e);
-        container.html(`<div class="vectfox-cv-error">Preview failed: ${e.message}</div>`);
+        container.html(messageMarkup(`The preview failed: ${e.message}`, true));
     }
 }
 
@@ -3206,15 +2097,15 @@ async function previewChunks() {
 function getSourceData() {
     const type = getContentType(currentContentType);
 
-    // If we already have sourceData from file upload or URL fetch, use it
-    if (sourceData) {
+    // A file, a fetched page or chosen wiki pages. Not a file when the user went back to another way.
+    const way = chosenWay();
+    if (sourceData && (!way || way === 'upload')) {
         return sourceData;
     }
 
     switch (type.id) {
         case 'document': {
-            // Check for paste content
-            const pasteContent = $('#vectfox_cv_paste_text').val()?.trim();
+            const pasteContent = way === 'paste' && $('#vectfox_cv_paste_text').val().trim();
             if (pasteContent) {
                 return {
                     type: 'paste',
@@ -3227,7 +2118,7 @@ function getSourceData() {
 
         case 'lorebook': {
             const selectVal = $('#vectfox_cv_source_select').val();
-            if (selectVal) {
+            if (selectVal && way === 'existing') {
                 return {
                     type: 'select',
                     id: selectVal,
@@ -3239,7 +2130,7 @@ function getSourceData() {
 
         case 'character': {
             const selectVal = $('#vectfox_cv_source_select').val();
-            if (selectVal) {
+            if (selectVal && way === 'existing') {
                 const context = getContext();
                 const char = context?.characters?.find(c => c.avatar === selectVal);
                 return {
@@ -3252,10 +2143,7 @@ function getSourceData() {
         }
 
         case 'chat': {
-            // Check which tab is active
-            const activeTab = $('.vectfox-cv-chat-source .vectfox-cv-source-tab.active').data('source');
-
-            if (activeTab === 'current') {
+            if (way === 'current') {
                 // Use current chat
                 const context = getContext();
                 if (context?.chatId && context?.chat?.length > 0) {
@@ -3286,7 +2174,7 @@ function getSourceData() {
             // Wiki type should have sourceData set by scraping/selecting pages
             const wikiUrl = $('#vectfox_cv_wiki_url').val()?.trim();
             if (wikiUrl) {
-                toastr.warning('Please click "Search & Pick Pages" to select wiki pages first');
+                toastr.warning('Please use "Choose pages" first');
             }
             break;
         }
@@ -3309,7 +2197,7 @@ function getSourceData() {
  * Everything else: insert the chunks that a stopped or failed run left out.
  */
 async function startContinueVectorization() {
-    if (isVectorizing) return;
+    if (isBusy()) return;
 
     syncStartFromMessageFromUI();
 
@@ -3344,11 +2232,11 @@ async function startContinueVectorization() {
         return;
     }
 
+    let finishAfterwards = false;
     isVectorizing = true;
     activeVectorizeAbortController = new AbortController();
-    updateVectorizeButtonState(true);
+    showBusy();
     progressTracker.setCancelHandler(() => stopActiveVectorization());
-    hideVectorizerForProgress();
 
     try {
         const result = await continueVectorization(unfinished, {
@@ -3362,7 +2250,7 @@ async function startContinueVectorization() {
         } else {
             toastr.success(`Inserted ${result.chunkCount} new chunks`, 'VectFox');
         }
-        closeContentVectorizer();
+        finishAfterwards = true;
     } catch (e) {
         const isStopped = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('stopped by user');
         if (isStopped) {
@@ -3376,7 +2264,8 @@ async function startContinueVectorization() {
         isVectorizing = false;
         activeVectorizeAbortController = null;
         announceNewContent();
-        updateVectorizeButtonState(false);
+        showBusy();
+        if (finishAfterwards) finishRun();
     }
 }
 
@@ -3385,30 +2274,17 @@ async function startContinueVectorization() {
  * Called by startVectorization / continueVectorization for all chat content types.
  */
 async function _runEventBaseBackfill({ resetCaches = false } = {}) {
-    if (isVectorizing) return;
+    if (isBusy()) return;
 
     syncStartFromMessageFromUI();
 
     console.log(`[EventBase] _runEventBaseBackfill: starting... (resetCaches=${resetCaches})`);
 
+    let finishAfterwards = false;
     isVectorizing = true;
     activeVectorizeAbortController = new AbortController();
-    updateVectorizeButtonState(true);
+    showBusy();
     progressTracker.setCancelHandler(() => stopActiveVectorization());
-
-    // Touch devices only — desktop behavior is left exactly as it was. On mobile the
-    // vectorizer is a full-screen modal that covers the progress panel, and the
-    // workflow's own show() runs deep inside runEventBaseIngestion (after cache checks
-    // and several early-return paths). So here we show the panel upfront and fade the
-    // modal out: the bottom-sheet appears immediately and the Action-tab "Progress"
-    // button always has a panel to reopen, even on the workflow's quick-exit paths
-    // (no messages / last window already extracted). On desktop none of this runs —
-    // the panel is shown by the workflow exactly as before, in the corner, with the
-    // modal left open. (hideVectorizerForProgress() is itself touch-gated.)
-    if (window.matchMedia('(hover: none) and (pointer: coarse)').matches) {
-        progressTracker.show('EventBase Extraction', 0, 'Windows');
-    }
-    hideVectorizerForProgress();
 
     try {
         const { runEventBaseIngestion } = await import('../core/eventbase-workflow.js');
@@ -3480,7 +2356,7 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
             } else {
                 progressTracker.complete(true, `EventBase: extracted ${result.eventsExtracted} events from ${result.windowsProcessed} windows`);
                 toastr.success(`EventBase: extracted ${result.eventsExtracted} events across ${result.windowsProcessed} windows`, 'VectFox');
-                closeContentVectorizer();
+                finishAfterwards = true;
             }
         } else {
             // Live chat route — delegate entirely to vectorizeAll (same path as Sync Chat button)
@@ -3544,7 +2420,7 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
             });
 
             if (!activeVectorizeAbortController?.signal?.aborted) {
-                closeContentVectorizer();
+                finishAfterwards = true;
             }
         }
     } catch (e) {
@@ -3603,7 +2479,8 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
         isVectorizing = false;
         activeVectorizeAbortController = null;
         announceNewContent();
-        updateVectorizeButtonState(false);
+        showBusy();
+        if (finishAfterwards) finishRun();
     }
 }
 
@@ -3611,7 +2488,7 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
  * Starts the vectorization process
  */
 async function startVectorization() {
-    if (isVectorizing) return;
+    if (isBusy()) return;
 
     syncStartFromMessageFromUI();
 
@@ -3780,11 +2657,11 @@ async function startVectorization() {
         }
     }
 
+    let finishAfterwards = false;
     isVectorizing = true;
     activeVectorizeAbortController = new AbortController();
-    updateVectorizeButtonState(true);
+    showBusy();
     progressTracker.setCancelHandler(() => stopActiveVectorization());
-    hideVectorizerForProgress();
 
     try {
         // Import the appropriate handler
@@ -3811,7 +2688,7 @@ async function startVectorization() {
         } else {
             toastr.success(`Vectorized ${result.chunkCount} chunks`, 'VectFox');
         }
-        closeContentVectorizer();
+        finishAfterwards = true;
     } catch (e) {
         const isStopped = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('stopped by user');
 
@@ -3839,7 +2716,8 @@ async function startVectorization() {
         isVectorizing = false;
         activeVectorizeAbortController = null;
         announceNewContent();
-        updateVectorizeButtonState(false);
+        showBusy();
+        if (finishAfterwards) finishRun();
     }
 }
 
