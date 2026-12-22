@@ -28,6 +28,11 @@ test('entries are edited together, saved, and undone', async ({ page }) => {
     await expect(entry('Odd')).toContainText('<b>Odd</b> name');
     await expect(save).toBeDisabled();
 
+    // Tab stays inside, also past the closed "Storage", which holds fields.
+    await editor.locator('summary').last().focus();
+    await page.keyboard.press('Tab');
+    await expect(editor.getByRole('button', { name: 'Close' })).toBeFocused();
+
     await entry('The inn').click();
     await page.locator('#VectFox_chunk_context').fill('A promise');
     await page.locator('#VectFox_keyword_input').fill('road:1x');

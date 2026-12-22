@@ -4,7 +4,7 @@ import { log } from '../../../core/log.js';
 import StringUtils from '../../../utils/string-utils.js';
 import {
     buildHighlightedSnippet, collectionsInScope, extractResultTags, formatMatchScore, highlightEscapedText,
-    matchesKeywordFilters, resolveSearchFloor, searchEntries,
+    matchesKeywordFilters, resolveSearchFloor, searchEntries, wordsToHighlight,
 } from '../../db-search.js';
 import { confirmDialog } from '../../popup-dialogs.js';
 import { applyDeletion, readEntries } from './entries.js';
@@ -112,7 +112,7 @@ export function resultsHeader() {
 }
 
 function resultMarkup({ key, hash, mode, metadata, name }, rank, showCollection) {
-    const terms = search.query.toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = wordsToHighlight(search.query, mode);
     const expanded = search.expanded.has(`${key} ${hash}`);
     const { snippetHtml, fullHtml, needsExpand } = buildHighlightedSnippet(metadata.text || `[Entry ${hash}]`, terms, SNIPPET_LENGTH);
     const title = entryTitle(metadata);

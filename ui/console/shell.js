@@ -6,7 +6,8 @@ const FOCUSABLE = 'button, input, select, textarea, summary, a[href], [tabindex=
 /** The open windows, the topmost last. @type {{ element: HTMLElement, returnFocusTo: Element, beforeClose?: () => boolean|Promise<boolean>, onClose?: () => void }[]} */
 const open = [];
 
-const isVisible = el => el.getClientRects().length > 0;
+/** Also false for what a closed <details> holds, which still has a size. */
+const isVisible = el => el.checkVisibility?.() ?? el.getClientRects().length > 0;
 const find = id => open.find(({ element }) => element.id === id);
 
 /** The window that gets the keys, or undefined. */

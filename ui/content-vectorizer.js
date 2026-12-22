@@ -25,7 +25,7 @@ import { getOpenRouterApiKey } from '../core/api-keys.js';
 import StringUtils from '../utils/string-utils.js';
 import { getCharacterLockKey } from '../core/collection-metadata.js';
 import { resolveEffectiveSettings, findUnfinishedCollection, continueVectorization } from '../core/content-vectorization.js';
-import { buildArchiveEventCollectionId, COLLECTION_PREFIXES } from '../core/collection-ids.js';
+import { buildArchiveEventCollectionId, COLLECTION_PREFIXES, parseCollectionId } from '../core/collection-ids.js';
 import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
 import { openTextCleaningManager } from './text-cleaning-manager.js';
 import { getCleaningSettings } from '../core/text-cleaning.js';
@@ -35,6 +35,7 @@ import {
     addMarkup, cleaningHint, dedupCollectionsMarkup, messageMarkup, optionsMarkup, previewMarkup, reformatAcceptedMarkup,
     reformatMarkup, reformatRunningMarkup, sourceMarkup, statsMarkup,
 } from './console/add/markup.js';
+import { typeName } from './console/archive/list.js';
 import { WikiScrapeError } from '../core/wiki-scraper.js';
 import * as wikiLibrary from '../core/wiki-library-service.js';
 
@@ -254,19 +255,20 @@ function renderReformatSection() {
     // Populate existing non-chat collections asynchronously for cross-source dedup
     (async () => {
         try {
-            const { getCollectionListing } = await import('../core/collection-loader.js');
+            const { getCollectionDisplayName, getCollectionListing } = await import('../core/collection-loader.js');
             const merged = resolveEffectiveSettings(currentSettings);
             const listing = (getCollectionListing(merged) || []).filter(item =>
                 item?.collectionId && item.meta?.contentType !== 'chat'
                 // Events are not entries: merging into them would break them.
                 && ![COLLECTION_PREFIXES.VECTFOX_EVENTBASE, COLLECTION_PREFIXES.VECTFOX_ARCHIVE_EVENT].some(prefix => item.collectionId.startsWith(prefix))
             );
-            $('#vectfox_cv_reformat_dedup_collections').html(dedupCollectionsMarkup(listing.map(item => ({
-                key: item.registryKey, name: item.meta?.sourceName || item.collectionId, type: item.meta?.contentType || 'collection',
-                chosen: selectedDedupCols.has(item.registryKey),
-            }))));
+            $('#vectfox_cv_reformat_dedup_collections').html(dedupCollectionsMarkup(listing.map(({ collectionId, registryKey, meta }) => {
+                const parsed = parseCollectionId(collectionId);
+                return { key: registryKey, name: getCollectionDisplayName(collectionId, parsed, registryKey), type: typeName(meta?.contentType ?? parsed.type), chosen: selectedDedupCols.has(registryKey) };
+            })));
         } catch (err) {
             console.warn('VectFox: Could not populate dedup collection selector:', err);
+            $('#vectfox_cv_reformat_dedup_collections').text('Your collections could not be listed.');
         }
     })();
 }

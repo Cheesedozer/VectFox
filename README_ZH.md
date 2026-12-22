@@ -8,6 +8,8 @@
 
 ![](assets/20260514_163417_vectfox.jpg)
 
+![檔案庫（Archive）：每個集合都環繞著狐狸](assets/archive.webp)
+
 ---
 
 ## 🎯 VectFox 是什麼？
@@ -148,7 +150,7 @@ EventBase 並沒有*強迫*你使用 Qdrant——A1/A2 輕量路徑可以跑在 
 - AgentMode 需要 Qdrant——在標準後端會完全跳過（記錄 `mode=SKIPPED reason=requires_qdrant_backend`）並直接返回預搜尋結果。沒有優雅退化，這是設計上的決定。
 - Qdrant 的 payload 過濾器（`characters_any`、`locations_any`、`factions_any`、`items_any`、`concepts_any`、`event_type_any`、`importance_gte`）讓規劃師能精準縮小每次搜尋範圍——標準後端沒這個功能。
 
-**成本與延遲**：使用 GPT-4o-mini 或 Haiku 等小模型作為規劃師，每輪約 $0.0002，並增加約 2–5 秒。它是**純加法**——絕不取代正常搜尋，且任何失敗都會乾淨地回退到標準流程。可在專屬的 **AgentMode** 頁籤設定；預設為關閉。
+**成本與延遲**：使用 GPT-4o-mini 或 Haiku 等小模型作為規劃師，每輪約 $0.0002，並增加約 2–5 秒。它是**純加法**——絕不取代正常搜尋，且任何失敗都會乾淨地回退到標準流程。可在 **Settings → Search → Agent Mode** 設定；預設為關閉。
 
 > 💡 Agent Mode 最適合用在**反思型問題**（「為什麼……」「還記得……嗎？」）、**模糊回憶**（「那次關於我父親的事」），以及**因果鏈查詢**——也就是字面訊息不含搜尋錨點的情況。如果你的訊息本身已經帶有正確的關鍵字，標準預搜尋通常就足夠了，這時 Agent Mode 是錦上添花。
 
@@ -298,12 +300,12 @@ open_threads:  [夏爾試煉的準備]
 ### 🤖 Agent Mode —— 由 LLM 規劃的多角度檢索（僅限 Qdrant / A3）
 一個小型規劃師 LLM 會讀你最近的聊天紀錄與前段預搜尋的候選結果，然後輸出 1–4 個後續 Qdrant 查詢，每個查詢都瞄準你問題的不同角度。結果並行擷取後合併，再透過同一個 4 權重重新排序器計算分數——**純加法，絕不取代正常搜尋**。任何失敗都會乾淨地回退到標準流程。最適合用在**反思型問題、模糊回憶、與因果鏈查詢**這些字面訊息不含搜尋錨點的場景。
 
-- **提供者/模型繼承** —— AgentMode 頁籤的欄位若留空，就會自動繼承摘要器設定；也可以另外指定更便宜的模型（例如 Haiku 4.5、GPT-4o-mini）以節省規劃師成本。
+- **提供者/模型繼承** —— 若不另外指定，就會使用 **Main AI model**；也可以另外指定更便宜的模型（例如 Haiku 4.5、GPT-4o-mini）以節省規劃師成本。
 - **語言匹配的提示詞** —— 規劃師會以聊天語言輸出查詢（中文、日文、韓文、拉丁語系、英文皆可），同時保留專有名詞原始形式。不會跨語言污染。
 - **可調整滑桿** —— 送進規劃師的歷史輪數（1–10）、給規劃師看的候選數量（5–20）、最大查詢數（1–4）、逾時時間（1–60 秒）、除錯日誌。
 - **實際成本** —— 用小型快速模型約每輪 $0.0002，多花 2–5 秒延遲。預設關閉——需要長篇回憶能力時再開啟。
 
-請參考設定中的 **AgentMode** 頁籤，或上方「它是怎麼運作的 → Agent Mode」章節了解完整架構。
+請參考 **Settings → Search → Agent Mode**，或上方「它是怎麼運作的 → Agent Mode」章節了解完整架構。
 
 ### 🌏 多語言支援
 
@@ -330,7 +332,7 @@ VectFox 可對任何語言進行分詞與索引——BM25/關鍵字處理完全�
 
 長篇故事 × 糟糕的連線，正是樸素向量化工具陣亡的地方：一次卡住的嵌入呼叫、一次飄忽的逾時，就能讓 2,000 則訊息的匯入在半途崩潰。VectFox 的設計讓向量化**永遠向前推進、永遠能夠復原**——三道各自獨立的安全網，分別封住一種不同的故障模式。
 
-- **請求對沖（hedge）** — 當一次嵌入呼叫超過門檻（預設 15 秒）仍無聲無息時，VectFox 不會傻等，而是在一條全新的連線上發出一份*複製*請求。最多 3 個對沖與原始請求賽跑，最先回應者勝出，落後者直接丟棄。單一卡住的 SiliconFlow 工作節點、或單一糟糕的 OpenRouter 路由決策，都不再凍結整個流程——新連線會直接繞過它。（本機 GPU 端點會跳過此機制，因為新連線仍會落到同一台伺服器上。）
+- **請求對沖（hedge）** — 當一次嵌入呼叫超過門檻（預設 20 秒）仍無聲無息時，VectFox 不會傻等，而是在一條全新的連線上發出一份*複製*請求。最多 3 個對沖與原始請求賽跑，最先回應者勝出，落後者直接丟棄。單一卡住的 SiliconFlow 工作節點、或單一糟糕的 OpenRouter 路由決策，都不再凍結整個流程——新連線會直接繞過它。（本機 GPU 端點會跳過此機制，因為新連線仍會落到同一台伺服器上。）
 
 - **並行拆分嵌入** — 不再用一個巨大的批次 POST（*單一*卡住的項目就能拖垮全部——我們實測到 555 秒的怪獸批次），VectFox 會把批次拆成單項目請求，以最多 16 個並行的波次發出。任何壞項目的波及範圍剛好就是那一個項目——它獨自重試的同時，其餘全部順利通過。
 
@@ -341,25 +343,27 @@ VectFox 可對任何語言進行分詞與索引——BM25/關鍵字處理完全�
 ### 🔍 原生稀疏向量混合搜尋（Qdrant）
 也就是上面提到的 A3 路徑——伺服器端 RRF 加上全域準確的 BM25 IDF。每次查詢只需要一次往返。
 
-### 📝 儲存前先摘要
-強制在向量儲存前先進行 LLM 摘要。支援 OpenRouter 與本地 vLLM 相容端點。提示詞範本可自行設定。
-
 ### ⏯️ 更好的向量化控制
 提供停止按鈕、暫停/恢復，以及即使 Chrome 在執行中重啟也能保留下來的指紋快取。
 
 ### 🔒 以每個聊天為範圍的集合
-新集合會自動為目前聊天啟用。「為當前聊天啟用」核取方塊會控制聊天鎖定。資料庫瀏覽器中的鎖定按鈕會顯示鎖定是針對*這個*聊天，還是針對另一個聊天。
+新集合會自動用於目前的聊天。在 **Archive** 分頁中，每個集合都有一個開關：開啟表示這個聊天正在使用它。**Settings and locks** 可以把集合鎖定到聊天或角色。
 
 ### 📡 更聰明的狀態指示器
-Auto-Sync 卡片會顯示目前聊天是否已向量化，以及有多少事件。World Info 卡片會以名稱顯示已向量化的世界書。如果有缺漏，兩者都會連結到正確的向量化器。
+擴充元件面板中的 VectFox 卡片會顯示目前聊天是否已儲存，並可直接開關 Auto-Sync。
 
-### 🗂️ 分頁介面
-設定分為 **Core**（後端、嵌入、混合）、**EventBase**（聊天歷史/封存 .jsonl 聊天檔）、**ChunkBase**（世界書/文件/URL/wiki）、**Action**（診斷、開發工具）。
+### 🗂️ 單一視窗，三個分頁
+在卡片上點擊 **Open VectFox** 即可開啟：
+- **Archive**：以 3D 地圖和清單顯示所有集合；可以搜尋、閱讀、編輯、匯出與刪除。
+- **Add content**：儲存聊天、世界書、角色卡、網頁、文件、wiki 與 YouTube 字幕。
+- **Settings**：**Essentials** 只顯示常用設定，**Everything** 顯示全部，**Changed** 顯示你改過的設定。也可以用 **Find any setting** 搜尋。
+
+在 **Settings → Look and alerts** 可以選擇 VectFox 的配色或 **Match SillyTavern**，以及動畫的多寡。
 
 ### ⚡ 平行視窗 — 加速向量化
 向量化一段長聊天時，通常會一次處理一個視窗：把視窗 1 送給 LLM → 等待 → 嵌入 → 送視窗 2 → 等待 → 嵌入 → …對於 2000 則訊息的聊天來說，這會產生大量串列等待時間。
 
-**平行視窗**滑桿（Vectorize Content 內的 Chunking Strategy 區段）最多可以讓你同時啟動 **8 個 LLM 萃取 + 嵌入呼叫**。當視窗 1 正在萃取時，視窗 2–8 也能同時進行，大幅縮短總攝取時間。
+**Requests at the same time** 滑桿（**Add content → Chat History**）最多可以讓你同時啟動 **8 個 LLM 萃取 + 嵌入呼叫**。當視窗 1 正在萃取時，視窗 2–8 也能同時進行，大幅縮短總攝取時間。
 
 | 滑桿值 | 行為 |
 |---|---|
@@ -431,7 +435,7 @@ CJK 的單字元過濾更完善，並針對高訊號的單字 RPG/日常生活/�
 | 嵌入與向量化 | ✅ 正常運作 | ✅ 正常運作 | ✅ 正常運作 |
 | 關鍵字儲存於 DB（提升搜尋） | ❌ 僅儲存於本機設定 | ✅ 儲存於向量 DB | ✅ 儲存於向量 DB |
 | 事件重要性分數 | ❌ 遺失（原生 API 會捨棄元資料） | ⚠️ 已儲存，但未用於重新排序 | ✅ 已儲存並用於重新排序 |
-| 在資料庫瀏覽器中檢視區塊 | ❌ 不支援 | ✅ 支援 | ✅ 支援 |
+| 在 Archive 中檢視條目 | ❌ 不支援 | ✅ 支援 | ✅ 支援 |
 | 編輯個別區塊 | ❌ 不支援 | ✅ 支援 | ✅ 支援 |
 | 搜尋演算法 | A1/A2 混合 | A1/A2 混合 | **A3 混合（準確度最佳）** |
 | 擴展至大型資料集 | ⚠️ 長篇故事下效能下降 | ⚠️ 長篇故事下效能下降 | ✅ 1 萬+ 訊息仍保持快速 |
@@ -445,8 +449,6 @@ CJK 的單字元過濾更完善，並針對高訊號的單字 RPG/日常生活/�
 在 Windows 上開啟命令提示字元，或在 Linux/Mac 上開啟終端機；如果你是在 docker 上，請進入 Console
 cd SillyTavern/plugins
 git clone -b Similharity-Plugin https://github.com/Cheesedozer/VectFox.git similharity
-cd similharity
-npm install
 ```
 
 在 `config.yaml` 中搜尋以下鍵並改為 true：（Windows 通常會在 SillyTavern\config.yaml，而 Linux/Mac 應該在 SillyTavern\config\config.yaml）
@@ -456,20 +458,19 @@ enableServerPlugins: true
 重啟 SillyTavern。
 
 ### 步驟 3：設定 VectFox
-1. 開啟 **VectFox Settings**（擴充元件面板中的 Core 分頁）。
-2. 選擇你的向量儲存（Standard 或 Qdrant）。
-3. 選擇你的嵌入供應商 (Transformers, vLLM, Ollama, OpenRouter, etc.).
-   - 💡 **推薦：** 透過 **OpenRouter** 使用 `qwen/qwen3-embedding-8b`。這個模型非常便宜，多語支援優秀（CJK 與拉丁語系都好），對 VectFox 這種規模的語料庫能產出高品質的密集向量。
-4. 選擇你的摘要 LLM（OpenRouter 或 vLLM）—— 向量化時 EventBase 萃取會用到。
-   - 💡 **推薦的 OpenRouter 模型：** 如果想要便宜又快速的萃取路徑，使用 `openai/gpt-4o-mini` 或 `google/gemini-3.1-flash-lite`——兩者都能把成本與向量化延遲維持在低點。如果你想要更高的萃取品質且不介意多付一些費用，`x-ai/grok-4.3` 是更強但更貴的選擇。如果 OpenRouter 對較舊的模型 ID（例如 `x-ai/grok-4.1-fast`）回傳 404 或棄用錯誤，請避免使用它；模型可用性會隨時間改變，因此在長時間向量化之前，請先在 OpenRouter 確認確切的模型 ID。**Agent Mode LLM**（在 AgentMode 分頁另外設定）也適用同樣的推薦——如果你把 AgentMode 的模型欄位留空，它會自動繼承這個摘要器設定。
-5. 如果使用雲端供應商（OpenRouter / vLLM ），請設定 API 金鑰。
-6. 在 **Keyword Extraction** 中選擇你故事使用的語言。
-7. 大多數設定維持預設值即可，但你也可以依需求調整。
-8. 在 SillyTavern 中進入你的聊天，然後再次點擊 VectFox 擴充元件圖示。你**必須**點擊 "Vectorize Content"，並選擇 **Chat History** 來向量化你的第一個 DB。
-9. 如有需要，請在 **AutoSync** 分頁啟用 Auto-Sync；頻率則由 EventBase 分頁下的 *Extraction > Window Size* 控制。
-10. 如有需要，請在 **WorldInfo** 分頁向量化你的世界書/World Info。
-11. （選用）在其他設定都正常後，可以到 **AgentMode** 分頁開啟 **Agent Mode**。把 provider / model / API key 留空就會自動繼承你的摘要器設定，這樣步驟 4 中那個便宜快速的模型也會用來驅動規劃師。完整功能說明請見上方「它是怎麼運作的 → Agent Mode」章節。
-
+1. 開啟擴充元件面板，在 VectFox 卡片上點擊 **Open VectFox**。
+2. 在 **Settings → Connections** 選擇 **Storage**（Standard 或 Qdrant）。
+3. 選擇 **Embedding model**。
+   - 💡 **推薦：** 透過 **OpenRouter** 使用 `google/gemini-embedding-2`（品質最佳），或非常便宜且多語支援優秀的 `qwen/qwen3-embedding-8b`。
+4. 選擇 **Main AI model**。它負責閱讀聊天並寫下記憶；除非另外指定，Agent Mode 與 Auto-Reformat 也會使用它。
+   - 💡 **推薦：** 透過 **OpenRouter** 使用 `anthropic/claude-haiku-5.5`。更便宜的選擇是 `google/gemini-3.1-flash-lite` 或 `openai/gpt-4o-mini`。模型 ID 會隨時間改變，請先在 OpenRouter 確認。
+5. 如果使用雲端供應商，請在 **Keys** 輸入 API 金鑰。只需輸入一次。
+6. 在 **Settings → Basics** 選擇預設組合（推薦 **Balanced RP**），並把 **Story language** 設為你故事的語言。
+   > ⚠️ 請在儲存聊天**之前**選好語言與嵌入模型。
+7. 開啟你的聊天，然後在 **Add content** 分頁選擇 **Chat History**，點擊 **Vectorize**。
+8. 在 VectFox 卡片上開啟 **Auto-Sync this chat**，之後的新事件就會自動儲存。
+9. （選用）在 **Add content → Lorebook / World Info** 儲存世界書，並在 **Settings → Lorebooks and documents** 開啟 **Find lorebook entries by meaning**。
+10. （選用）在 **Settings → Search** 開啟 **Agent Mode**（需要 Qdrant）。
 
 ---
 
@@ -503,7 +504,7 @@ Qdrant 後端需要將 enableServerPlugin 設為 true。
 請在開始向量化聊天**之前**就選好分詞器模式，並且之後都不要更改。這裡沒有原地遷移——稀疏向量是用原始模式分詞出來的，所以和不同分詞器的輸出不相容。也請在開始向量化聊天**之前**選好你的嵌入模型，並且之後固定使用同一個模型。
 
 **我可以在中文/日文/韓文聊天中使用觸發詞/情緒條件嗎？**
-不可靠。關鍵字字典只支援英文，而且 regex 的 `\b` 詞邊界不會在 CJK 字元之間觸發。請改用「為當前聊天啟用」/ 角色鎖定，或使用數值型的 Message Count / Turn Count 條件。
+不可靠。關鍵字字典只支援英文，而且 regex 的 `\b` 詞邊界不會在 CJK 字元之間觸發。請改用 **Use in this chat** 或角色鎖定。
 
 **為什麼找不到「scene」設定？原本的 VectHare 有這個功能**
 Scene 支援已被移除（那是基於切塊聊天時代的功能，而現在聊天會透過 EventBase 處理）。把事件硬聚合在一起不太合理，所以這個功能被移除了。
@@ -522,39 +523,39 @@ VectFox + Similharity 是為**個人使用設計的** — 適合在自己的機�
 請注意：SillyTavern 本身支援透過 `enableUserAccounts = true` 達到使用者層級的資料隔離——這個功能會把 ST 自己的資料（聊天記錄、設定、角色）按使用者分開儲存，但並不延伸到共用的 Qdrant 伺服器。
 
 **向量化時總是遇到長時間逾時或「500」錯誤，怎麼辦？**
-試試**取消勾選「Group embedding calls（合併嵌入呼叫）」**（Core 分頁 → Embedding 區段）。
+試試關閉 **Group embedding calls**（**Settings → Connections**，選擇 **Everything**）。
 
 預設情況下，VectFox 會把一整批文字打包成**一個**請求送給嵌入提供者——在一切正常時這樣更快也更省。但如果提供者或它前面的閘道（OpenRouter、雲端中繼等）狀態不佳，這一個大請求就可能卡住或回傳 `500`，於是**整批一起失敗**。
 
-取消勾選後，VectFox 會切換為**每筆一個請求**。這樣即使某一筆撞上卡住的伺服器工作程序，受影響的也只有那一筆，其餘的照常通過。這會多一點網路往返，但能**繞開**不穩定的上游，而不是和它一起沉沒。
+關閉後，VectFox 會切換為**每筆一個請求**。這樣即使某一筆撞上卡住的伺服器工作程序，受影響的也只有那一筆，其餘的照常通過。這會多一點網路往返，但能**繞開**不穩定的上游，而不是和它一起沉沒。
 
-> 💡 平時請**保持勾選**。一旦開始出現整批逾時或 `500`，就**取消勾選**作為應急處理並重試。
+> 💡 平時請**保持開啟**。一旦開始出現整批逾時或 `500`，就**關閉**它作為應急處理並重試。
 
-**「Hedge slow embedding calls（對慢速嵌入呼叫進行對沖）」是做什麼的？我需要它嗎？**
-它是針對**卡住**的嵌入請求的自動安全網。**預設開啟（15 秒）**，大多數人無需改動。
+**「Retry slow embedding calls early」是做什麼的？我需要它嗎？**
+它是針對**卡住**的嵌入請求的自動安全網。**預設開啟（20 秒）**，大多數人無需改動。
 
 它解決的問題是：有時候發給雲端嵌入提供者的請求並不會失敗——它只是**卡住**。連線被路由到一個卡死的工作程序上，什麼也不做地乾等著，往往要到 SillyTavern 大約 2 分鐘後最終放棄為止。這一個卡住的請求會無緣無故地拖住整個向量化流程。
 
-對沖（Hedge）解決了這個問題。如果一個請求在時限（15 秒）內沒有回應，VectFox 會在**不取消第一個請求**的前提下，悄悄用**一條新連線發出第二個完全相同的請求**。哪個先回傳就用哪個，輸的那個被丟棄。新連線通常會被路由到*健康*的工作程序，所以你能在幾秒內恢復，而不必乾等整個逾時。（把同一段文字發兩次是無害的——重複只會用相同的資料覆寫資料庫裡的同一筆記錄。）
+對沖（Hedge）解決了這個問題。如果一個請求在時限（20 秒）內沒有回應，VectFox 會在**不取消第一個請求**的前提下，悄悄用**一條新連線發出第二個完全相同的請求**。哪個先回傳就用哪個，輸的那個被丟棄。新連線通常會被路由到*健康*的工作程序，所以你能在幾秒內恢復，而不必乾等整個逾時。（把同一段文字發兩次是無害的——重複只會用相同的資料覆寫資料庫裡的同一筆記錄。）
 
-> 💡 保持開啟即可。它只在事情已經出問題時才會觸發，能大幅減輕不穩定雲端提供者帶來的痛苦。對於**本機**模型（Ollama、Transformers、llama.cpp、KoboldCpp）會自動跳過（新建連線也改變不了路由）。設為 `0` 可關閉。
+> 💡 保持開啟即可。它只在事情已經出問題時才會觸發，能大幅減輕不穩定雲端提供者帶來的痛苦。對於**本機**模型（Ollama、Transformers、llama.cpp、KoboldCpp）會自動跳過（新建連線也改變不了路由）。可在 **Settings → Connections** 關閉。
 
 ---
 
 ## 🐛 疑難排解
 
-**"No embeddings available"** — 點擊Vectorize Content 圖標, 在 ST 主要設定中啟用 Vectors 擴充元件，選擇一個嵌入供應商，必要時加入 API 金鑰，然後執行 Diagnostics。
+**"No embeddings available"** — 在 **Settings → Connections** 選擇嵌入模型並輸入金鑰，然後在 **Settings → Maintenance** 執行 **Diagnostics**。
 
 **事件/片段沒有被檢索到** — 確保您已經在聊天室內，而不是在 Sillytavern 的大廳。
-點擊 Database Browser 圖示 → 點擊該聊天的 collection → 確認該 collection 已顯示為 "Active for current chat"。
+開啟 **Archive**，確認該集合的開關已開啟。如果仍然沒有，請查看該集合的 **Settings and locks**：上方會說明原因。
 
-**「這條訊息 AI 到底會召回什麼？」** — 使用 Actions 分頁中的 **Debug Query** 按鈕進行「假設情境」測試。輸入任意文字即可直接查詢正式資料庫，看到哪些事件會被檢索到及其分數，無需發送真實的聊天訊息。非常適合用來調整門檻，以及確認重要事件是否已正確建立索引。
+**「這條訊息 AI 到底會召回什麼？」** — 使用 **Settings → Maintenance → Test a search**（選擇 **Everything**）進行「假設情境」測試。輸入任意文字即可直接查詢正式資料庫，看到哪些事件會被檢索到及其分數，無需發送真實的聊天訊息。非常適合用來調整門檻，以及確認重要事件是否已正確建立索引。
 
 **"Backend health check failed"** — 如果使用 Qdrant，請確認 Qdrant 伺服器正在執行，且已安裝 Similharity 插件。
 
 **效能緩慢** — 切換到 Qdrant + A3（單次往返、伺服器端融合）。降低 EventBase Top K。使用 API 嵌入供應商（可平行）而不是本地 GPU（通常是串列）。
 
-**大型聊天記錄的向量化速度緩慢** — VectFox 預設套用 API 速率限制（每 60 秒 60 次呼叫），以保護免費層後端。加快向量化速度：**設定 → Core 標籤 → Embedding → API Rate Limiting → 將「Max Calls」設為 0 以停用**。若要使用生產環境 Qdrant，可根據伺服器容量增加到 100+ 次呼叫/分鐘。
+**大型聊天記錄的向量化速度緩慢** — VectFox 預設套用 API 速率限制（每 60 秒 60 次呼叫），以保護免費層後端。加快向量化速度：**Settings → Connections → Most calls per interval 設為 0 以停用**（選擇 **Everything**）。若要使用生產環境 Qdrant，可根據伺服器容量增加到 100+ 次呼叫/分鐘。
 
 ---
 

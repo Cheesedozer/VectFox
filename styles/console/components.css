@@ -33,7 +33,7 @@
 .vf-ui output { min-width: 3.6em; font: 600 .94em var(--vf-mono); text-align: right; }
 
 /* On/off switch: <button role="switch" aria-checked><i></i></button>, or a checkbox with the class */
-.vf-ui input.vf-switch { position: relative; flex: none; width: 44px !important; /* styles/mobile.css sizes checkboxes */ height: 22px; margin: 11px 0; border: 0; border-radius: 4px; appearance: none; background: var(--vf-soft); box-shadow: none; filter: none; transform: none; cursor: pointer; }
+.vf-ui input.vf-switch { position: relative; flex: none; width: 44px; height: 22px; margin: 11px 0; border: 0; border-radius: 4px; appearance: none; background: var(--vf-soft); box-shadow: none; filter: none; transform: none; cursor: pointer; }
 .vf-ui input.vf-switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 3px; background: var(--vf-dim); box-shadow: none; clip-path: none; transform: none; transition: transform .12s steps(3); }
 .vf-ui input.vf-switch:checked { background: var(--vf-hi); }
 .vf-ui input.vf-switch:checked::before { transform: translateX(22px); background: var(--vf-hi-ink); }
@@ -54,7 +54,7 @@
 
 /* A setting: name and explanation on the left, its control on the right. */
 .vf-ui .vf-option { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 320px); gap: 6px 26px; align-items: center; padding: 12px 0; border-top: 1px solid var(--vf-soft); }
-.vf-ui .vf-option label:not(.vf-segment label), .vf-ui .vf-option b { display: block; margin: 0; font-weight: 600; }
+.vf-ui .vf-option label:not(.vf-segment label, .vf-checks label), .vf-ui .vf-option b { display: block; margin: 0; font-weight: 600; }
 .vf-ui .vf-option:is([data-type='switch'], [data-type='action']) { grid-template-columns: minmax(0, 1fr) auto; }
 .vf-ui .vf-option:is([data-type='area'], [data-type='note']) { grid-template-columns: minmax(0, 1fr); }
 .vf-ui .vf-control { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; }
@@ -66,6 +66,11 @@
 .vf-ui .vf-warning, .vf-ui .vf-changed { color: var(--vf-hi); }
 .vf-ui .vf-changed { display: block; font: 600 .86em var(--vf-mono); }
 .vf-ui .vf-link { min-height: 0; padding: 4px 6px; color: inherit; text-decoration: underline; }
+
+@media (max-width: 960px) {
+    /* iPhones zoom in on a field with smaller text. */
+    .vf-ui :is(.vf-field, textarea) { font-size: max(16px, .94em); }
+}
 
 @media (max-width: 600px) {
     .vf-ui .vf-option:not([data-type='switch'], [data-type='action']) { grid-template-columns: minmax(0, 1fr); }

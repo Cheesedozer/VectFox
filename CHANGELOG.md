@@ -1,5 +1,30 @@
 # Changelog
 
+## 5.0.0
+
+VectFox has a new interface. Your settings, collections and keys stay as they are.
+
+### The new window
+
+- **One window with three tabs: Archive, Add content and Settings.** Open it from the VectFox card in the Extensions panel, which also shows the state of the open chat and its Auto-Sync switch.
+- **The Archive replaces the Database Browser.** Your collections circle a 3D fox as planets: the pattern shows what they are, the size how much they hold, and the colour whether this chat uses them. The list beside it does everything the browser did. Without a graphics card, a flat drawing takes the map's place.
+- **Settings are sorted by what they are for.** *Essentials* shows what most people need, *Everything* shows the rest, and *Changed* lists what differs from your preset, each with an Undo. *Find any setting* also knows the old names. Each setting and each key now exists only once.
+- **Add content is a tab.** What you typed stays while you look elsewhere.
+- **All other windows are redesigned too,** and those with unsaved work ask before they close.
+- **Choose the look and the motion.** Use VectFox's own colours or *Match SillyTavern*, with *Full*, *Reduced* or *Off* motion. It works on phones and with the keyboard alone.
+
+### Fixed
+
+- **Searching by meaning works in the Archive.** In the Database Browser it never found anything.
+- **Auto-Reformat's check against existing collections works.** It had never found a duplicate. New facts now go into the stored entry after you review them, and are kept as an entry of their own if that fails or you decline.
+- **Picking a preset updates every setting on screen.** Three kept showing the old value. "Reset weights" no longer sets outdated weights.
+- **"Repair all" in Diagnostics only runs and counts real repairs.**
+- **Text cleaning rules change only when you save,** and a rule that can't work is pointed out first. Imported rules are still saved at once.
+- **Discard in the entry editor also undoes changes to rules.**
+- **A collection that couldn't be read keeps its name, locks and rules.** Metadata of missing collections is now deleted only when you refresh the list, not on every load, when Qdrant might just be off.
+- **Names in chats and error messages are no longer read as HTML.**
+- **VectFox no longer changes the size of SillyTavern's own fields and checkboxes on phones.**
+
 ## 4.8.0
 
 - **Lorebook entry conditions now work.** Activation rules set on lorebook entries in the Entry Viewer were silently ignored during semantic lorebook retrieval; they now decide whether an entry is injected, including activation limits and cooldowns. Entries with rules that don't match will stop appearing.

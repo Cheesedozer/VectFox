@@ -1,6 +1,6 @@
 {
   "name": "vectfox-tests",
-  "version": "4.8.0",
+  "version": "5.0.0",
   "description": "Automated tests for VectFox RAG extension",
   "type": "module",
   "scripts": {

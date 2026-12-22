@@ -10,6 +10,7 @@ import {
   getActiveEmbeddingModel,
 } from "../core/presets.js";
 import { log } from "../core/log.js";
+import { DEFAULT_STOP_WORD_SET } from "../core/stop-words.js";
 import StringUtils from "../utils/string-utils.js";
 
 // ============================================================================
@@ -237,6 +238,19 @@ export function filterAndRankExactItems(items, query, filterKeywords = [], topK 
  */
 function _escapeRegex(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The words of a query to mark in the results. A search by meaning is often a whole sentence, so
+ * punctuation and words such as "the" don't count there.
+ * @param {string} query
+ * @param {'semantic'|'exact'} mode
+ * @returns {string[]}
+ */
+export function wordsToHighlight(query, mode) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (mode === "exact") return words;
+  return words.map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter((word) => word && !DEFAULT_STOP_WORD_SET.has(word));
 }
 
 /**

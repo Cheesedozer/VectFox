@@ -86,7 +86,7 @@
     .vf-ui.vf-window h2 { font-size: 1.5em; }
     .vf-window-body, .vf-detail { padding: 14px 16px 20px; }
     .vf-sheet > footer p { flex-basis: 100%; }
-    .vf-sheet > footer .vf-btn { flex: 1; }
+    .vf-ui .vf-sheet > footer .vf-btn { flex: 1 1 auto; min-width: 0; padding: 0 12px; }
     .vf-split { grid-template-columns: minmax(0, 1fr); }
     .vf-split[data-show='list'] > .vf-detail, .vf-split[data-show='detail'] > .vf-side { display: none; }
     .vf-side { border-right: 0; }

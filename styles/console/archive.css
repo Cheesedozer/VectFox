@@ -48,7 +48,7 @@
 .vf-notice { border-bottom: 1px solid var(--vf-soft); }
 .vf-pad p + :is(.vf-btn, .vf-buttons) { margin-top: 10px; }
 .vf-ui .vf-list .vf-btn:disabled { opacity: .45; cursor: default; }
-#VectFox_console .vf-nothing h3 { padding: 0; border: 0; background: none; font-size: 1.25em; }
+#VectFox_console #VectFox_panel_archive .vf-nothing h3 { padding: 0; border: 0; background: none; font-size: 1.25em; }
 .vf-list .vf-nothing { padding: 24px 20px; }
 .vf-list .vf-nothing p { margin-top: 8px; color: var(--vf-dim); }
 .vf-list .vf-nothing .vf-buttons { margin-top: 16px; }
@@ -84,7 +84,7 @@
 .vf-meter i { display: block; height: 100%; background: repeating-linear-gradient(90deg, var(--vf-hi) 0 7px, var(--vf-panel) 7px 9px); }
 .vf-links { display: flex; gap: 8px; padding: 4px 0 8px; }
 .vf-ui .vf-links .vf-link { min-height: 40px; padding: 0 10px 0 0; color: var(--vf-hi); font-weight: 600; }
-#VectFox_console .vf-list .vf-group { margin: 0; padding: 18px 20px 8px; border: 0; background: none; color: var(--vf-hi); font-size: 1.1em; }
+#VectFox_console #VectFox_panel_archive .vf-group { margin: 0; padding: 18px 20px 8px; border: 0; background: none; color: var(--vf-hi); font-size: 1.1em; }
 .vf-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 20px; border-bottom: 1px solid var(--vf-soft); }
 .vf-ui .vf-tags button { min-height: 36px; padding: 0 10px; border-radius: 5px; background: var(--vf-raise); font-size: .9em; }
 .vf-ui .vf-tags button:hover { background: var(--vf-soft); }
@@ -97,6 +97,8 @@
     /* The field and Options, then the way to search and Search. */
     .vf-ui .vf-find > .vf-field { flex: 1 1 60%; }
     .vf-find > .vf-segment { order: 1; flex: 1; }
+    .vf-ui .vf-find > .vf-segment label { padding: 0 6px; }
+    .vf-ui .vf-find > .vf-btn { padding: 0 12px; }
     .vf-find > [type='submit'], #VectFox_search_options { order: 1; }
     #VectFox_search_options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     #VectFox_search_options label:first-child { grid-column: 1 / -1; }

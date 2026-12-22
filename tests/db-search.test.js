@@ -21,6 +21,7 @@ import {
     collectionsInScope,
     resolveSearchFloor,
     searchEntries,
+    wordsToHighlight,
 } from '../ui/db-search.js';
 import { embedQueryOnce, queryCollection } from '../core/core-vector-api.js';
 
@@ -183,5 +184,16 @@ describe('runWithConcurrency', () => {
         });
         expect(maxInFlight).toBeLessThanOrEqual(3);
         expect(out).toEqual(inputs.map((n) => n * 2));
+    });
+});
+
+describe('wordsToHighlight', () => {
+    it('leaves out punctuation and stop words when searching by meaning', () => {
+        expect(wordsToHighlight('Who has the "Keys"?', 'semantic')).toEqual(['keys']);
+        expect(wordsToHighlight('港の鍵？', 'semantic')).toEqual(['港の鍵']);
+        expect(wordsToHighlight('the?', 'semantic')).toEqual([]);
+    });
+    it('keeps every word as typed when searching for exact words', () => {
+        expect(wordsToHighlight('The keys?', 'exact')).toEqual(['the', 'keys?']);
     });
 });

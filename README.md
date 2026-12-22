@@ -1,12 +1,14 @@
 # 🦊 VectFox — Long-Term Memory & RAG for SillyTavern and SillyBunny
 
-> *Persistent memory for long-running roleplay stories.* VectFox combines LLM-extracted story events, native Qdrant hybrid search, a built-in Wiki Picker & Auto-Reformat pipeline, and a fast unified Database Browser.
+> *Persistent memory for long-running roleplay stories.* VectFox combines LLM-extracted story events, native Qdrant hybrid search, a built-in Wiki Picker & Auto-Reformat pipeline, and an Archive where you can find, read and edit everything it remembers.
 
-![Version](https://img.shields.io/badge/version-4.8.0-orange) ![License](https://img.shields.io/badge/license-GPLv3-blue) ![Status](https://img.shields.io/badge/status-Active-brightgreen)
+![Version](https://img.shields.io/badge/version-5.0.0-orange) ![License](https://img.shields.io/badge/license-GPLv3-blue) ![Status](https://img.shields.io/badge/status-Active-brightgreen)
 
 **Languages:** **English** | [繁體中文](README_ZH.md) | [日本語](README_JP.md) | [한국어](README_KR.md) *(translations reflect an earlier release and may lag behind English)*
 
 ![](assets/20260514_163417_vectfox.jpg)
+
+![The Archive: every collection circles the fox](assets/archive.webp)
 
 ---
 
@@ -93,7 +95,7 @@ New to VectFox? Follow these 5 steps to go from install to working long-term mem
 | Embedding & vectorization | ✅ Works | ✅ Works | ✅ Works |
 | Keywords stored in DB | ❌ Local settings only | ✅ Stored in DB | ✅ Stored in DB |
 | Event importance in re-rank | ❌ Not available | ⚠️ Stored, not re-ranked | ✅ Stored & used in re-rank |
-| View & edit entries in Database Browser | ❌ Not available | ✅ Available | ✅ Available |
+| View & edit entries in the Archive | ❌ Not available | ✅ Available | ✅ Available |
 | Search algorithm | A1/A2 hybrid | A1/A2 hybrid | **A3 hybrid (full-corpus sparse + dense)** |
 | Scale ceiling | Hundreds of events | Hundreds of events | **10,000+ messages, stays fast** |
 
@@ -101,90 +103,95 @@ New to VectFox? Follow these 5 steps to go from install to working long-term mem
 
 ---
 
-### Step 3: Connect Your Backend & API Keys
+### Step 3: Connect Your Storage & API Keys
 
-1. Open the **Extensions** panel → expand **VectFox - Advanced RAG**.
-2. Click **Advanced Settings (All Tabs & Fine-Tuning)** and open the **Core** tab.
+1. Open the **Extensions** panel and click **Open VectFox** on its card.
+2. Open the **Settings** tab, then **Connections**.
 3. **If using Qdrant Cloud:**
-   - Sign up for a free cluster at [qdrant.tech](https://qdrant.tech/) and copy your **Cluster URL** and **API Key**.
-   - Under **Vector Backend**, select **Qdrant**, enable **Qdrant Cloud**, and paste your **URL** and **API Key**.
-   - *(If using Local Qdrant instead, leave Qdrant Cloud unchecked — default `localhost:6333` works out of the box. See [Doc/Qdrant_install.md](Doc/Qdrant_install.md).)*
-4. **Add your API key** under **Embedding Provider** / **Main LLM** (for example, an **OpenRouter** API key — SillyTavern stores it securely in its server-side secrets store, never in plain text).
-5. Collapse **Advanced Settings** — you won't need it again for day-to-day use.
+   - Sign up for a free cluster at [qdrant.tech](https://qdrant.tech/) and copy its **URL** and **API key**.
+   - Set **Storage** to **Qdrant**, turn on **Use Qdrant Cloud**, and paste both.
+   - *(For Local Qdrant, leave **Use Qdrant Cloud** off. The default `localhost:6333` works out of the box. See [Doc/Qdrant_install.md](Doc/Qdrant_install.md).)*
+4. Choose the **Embedding model** and the **Main AI model**, and enter your key under **Keys** (for example, an **OpenRouter** key). You enter it once and every feature uses it. SillyTavern keeps it with its other keys, never in plain text.
+   - **Recommended (best quality, calibrated out of the box):**
+     - **Embedding model:** `google/gemini-embedding-2` (via OpenRouter)
+     - **Main AI model:** `anthropic/claude-haiku-5.5` (via OpenRouter)
+   - **Budget alternatives:**
+     - **Embedding model:** `qwen/qwen3-embedding-8b` (via OpenRouter: very cheap, strong multilingual/CJK), or a local Ollama / Transformers model
+     - **Main AI model:** `google/gemini-3.1-flash-lite` or `openai/gpt-4o-mini` (via OpenRouter: very low cost and fast)
+   - *(Model IDs on OpenRouter can change. You can also choose from the list next to the field.)*
 
 ---
 
-### Step 4: Pick a Preset & Models in Simple View
+### Step 4: Pick a Preset
 
-At the top of VectFox settings is **Simple View**, which gives you everything you need without touching sliders:
+In **Settings → Basics**:
 
-1. **Choose a Preset Profile:**
-   - **Balanced RP (Recommended):** Great starting point for long roleplay chats with wikis and lorebooks — clean chronological memories, low token cost, fast turns.
-   - **Deep Recall:** Pulls deeper history and lore and turns on gated **Agent Mode** for mysteries, investigations, or lore-heavy campaigns.
-   - **Fast & Lean:** Minimum prompt tokens and fastest replies.
+1. **Choose a preset:**
+   - **Balanced RP (recommended):** A good starting point for long roleplay chats with wikis and lorebooks.
+   - **Deep Recall:** Looks further back and turns on **Agent Mode**, for mysteries, investigations and lore-heavy campaigns.
+   - **Fast & Lean:** The fewest prompt tokens and the fastest replies.
 
-   > 💡 Presets automatically calibrate your similarity floor for your active embedding model and **never overwrite** your API keys, endpoints, or model choices.
+   > 💡 Presets set the similarity limit for your embedding model and **never change** your keys, addresses or models.
 
-2. **Choose your Embedding Model & Extraction LLM:**
-   - **Recommended v4.5 defaults (best quality, calibrated out of the box):**
-     - **Embedding:** `google/gemini-embedding-2` (via OpenRouter)
-     - **Extraction / Auto-Reformat LLM:** `anthropic/claude-haiku-5.5` (via OpenRouter)
-   - **Great budget alternatives:**
-     - **Embedding:** `qwen/qwen3-embedding-8b` (via OpenRouter — very cheap, strong multilingual/CJK, auto-calibrated by presets) or local Ollama / Transformers models
-     - **Extraction / Auto-Reformat LLM:** `google/gemini-3.1-flash-lite` or `openai/gpt-4o-mini` (via OpenRouter — very low cost and fast)
-   - *(Model IDs on OpenRouter can change over time; click the model browser button under **Advanced Settings → Core** if you want to verify exact IDs.)*
-
-3. **Set Story Language** to match your chat (`Auto / English / Mixed`, `Simplified Chinese`, `Traditional Chinese`, or `Japanese`).
-   > ⚠️ Pick your **Story Language** and **Embedding Model** *before* vectorizing a chat — both are locked per Qdrant collection once created.
+2. **Set Story language** to match your chat.
+   > ⚠️ Pick your **Story language** and **Embedding model** *before* you save a chat. On Qdrant, both are fixed for each collection once it exists.
 
 ---
 
-### Step 5: Verify Setup & Vectorize Your First Chat
+### Step 5: Check the Setup & Save Your First Chat
 
-1. Click **Diagnostics** in Simple View and confirm the health checks pass (Similharity plugin detected, Qdrant reachable, embedding provider ready).
-2. **Open an active chat** in SillyTavern (don't stay on the welcome screen).
-3. In Simple View, click **Vectorize Content** → choose **Chat History** → click **Vectorize**.
-   - VectFox extracts structured events from your existing messages and automatically activates the collection for this chat.
-4. Check **Auto-Sync Chat** in Simple View. From now on, VectFox automatically extracts and saves new events as you chat!
+1. In **Settings → Maintenance**, click **Run a check** next to **Diagnostics**, and make sure everything passes.
+2. **Open a chat** in SillyTavern (don't stay on the welcome screen).
+3. Open the **Add content** tab, choose **Chat History** and click **Vectorize**.
+   - VectFox saves the events from your existing messages and uses them in this chat from then on.
+4. Turn on **Auto-Sync this chat** on VectFox's card in the Extensions panel. New events are now saved as you chat.
 
 ---
 
 ## 📘 Everyday Guide
 
-Once you're set up, nearly everything happens from three buttons at the top of VectFox: **Vectorize Content**, **Database Browser**, and **Diagnostics**.
+VectFox has one window with three tabs: **Archive** (what it remembers), **Add content** and **Settings**.
 
 ### Adding Wikis, Documents, Lorebooks & Character Cards
 
-Click **Vectorize Content** and choose a source type:
+Open **Add content** and choose a kind:
 
-- **Wiki Page (Built-in Wiki Picker — no extra plugin needed):**
-  1. Paste any **Fandom**, **MediaWiki**, or **e621/e926** URL (even a direct article link or localized wiki like `/es/`).
-  2. Click **Search & Pick Pages** to search live page titles and browse categories.
-  3. Tick the pages you want into the **Selected** pane and click **Continue**.
-  4. VectFox downloads only uncached pages using MediaWiki's rendered HTML API — preserving infoboxes, tables, tabbers, `Trivia`, and `Quotes` while stripping navboxes, galleries, refs, and boilerplate — and saves them to a persistent browser **Cache** tab so you never have to re-scrape. *(Optional local title-only indexing for `/regex/` searches is available under the picker's **Advanced** tab.)*
-- **Documents, URLs & YouTube Transcripts + Optional Auto-Reformat:**
-  - Upload `.txt`/`.md`/documents, paste a URL, or pull a transcript.
-  - For messy or long sources (like a 100-page wiki or world bible), click **Run Auto-Reformat** before vectorizing. An LLM reorganizes the source into clean per-entity/per-topic entries, deduplicates overlaps using vectors, checkpoints every batch to browser IndexedDB (so you can **Cancel & Resume** safely if anything interrupts), and shows a hands-off **Flagged / Merged / All** review screen so you only check items that need attention.
-- **Lorebooks / Semantic World Info:**
-  - Turn on **Semantic World Info** in Simple View (or open **Advanced Settings → WorldInfo**) to vectorize your lorebooks so entries trigger by *meaning* as well as keywords.
+- **Wiki Page** (no extra plugin needed):
+  1. Paste a link to any **Fandom** or **MediaWiki** wiki, or to **e621/e926**. A link to a single article works too.
+  2. Click **Choose pages**, then search the page titles or browse the categories.
+  3. Tick the pages you want. They stay listed beside your search.
+  4. Click **Download and continue**. Only pages you don't have yet are downloaded, and they stay in your browser under **Saved pages**. Infoboxes, tables, tabs, trivia and quotes are kept. Navigation boxes, galleries and references are left out.
+- **Custom Document, URL / Webpage, YouTube Transcript:**
+  - Paste text, choose a file, or enter an address.
+  - For messy or long sources, such as a world bible, click **Run Auto-Reformat** first. An AI rewrites the text as clean entries, one for each person, place or topic, and merges duplicates. It saves its progress after every step, so you can stop and resume. You then review the result: **To check** lists the entries that need a look.
+- **Lorebook / World Info:**
+  - Saves a lorebook so that its entries can be found by *meaning*, not only by their keys. Also turn on **Find lorebook entries by meaning** in **Settings → Lorebooks and documents**.
+- **Chat History** and **Character Card** work the same way.
 
-### Finding, Editing & Managing Entries in the Database Browser
+**Continue** finishes a run that was stopped or failed.
 
-Click **Database Browser** to inspect everything VectFox has stored:
+### Finding, Editing & Managing Entries in the Archive
 
-- **Find any entry fast:** The search bar sits right at the top.
-  - Type a character, place, or phrase and press **Enter** for an instant, free **Exact Text** search (matched words highlighted, title matches ranked above casual mentions).
-  - Click **AI Search** when you only remember roughly what happened and want meaning-based search.
-  - **Topic tags** appear automatically from your results — click any tag to narrow down without re-querying. Use `↑`/`↓` and `Enter` to jump straight into an entry.
-- **See what's active at a glance:** Use the single filter bar (**All / Active here / Paused**, Type, Sort, **Show other personas**) to narrow the list. Every card shows clear status/warning pills (**Active here**, **Empty**, **Wrong embedding model**, **Paused**).
-- **One-click everyday controls on each card:**
-  - **Use here / Active here** — toggle whether this collection is active in your current chat.
-  - **View Entries** — opens the **Entry Viewer** where you can filter, read, edit text in a clean `<textarea>`, and click **Save Changes** (or **Discard**). Edits and deletes sync immediately back to open search results.
-  - **Settings & Locks** — opens one unified panel with a plain-English **Status Check** (explaining *why* a collection is or isn't retrieving, plus a one-click **Re-embed now** fix for Qdrant model mismatches), inline **Chat** and **Character** locks, and activation rules.
-  - **`⋯` menu** — holds less frequent actions: **Pause/Enable**, **Rename**, **Export JSON**, **Export PNG**, **Switch Model**, **Re-embed**, and **Delete**.
-- **Bulk actions & tools:**
-  - Click **Select** in the filter bar to tick multiple collections and **Enable**, **Pause**, or **Delete** them together (one confirmation prompt).
-  - Header buttons give you **Refresh**, **+ Import** (JSON/PNG backups), and **Tools ▾** (**Entry Size Check** to spot oversized chunks and **Clear Saved Source Copies** to free browser storage from old Auto-Reformat originals).
+![Searching the Archive](assets/search.webp)
+
+- **Find an entry:** Type in the search field and press **Enter**.
+  - **By meaning** finds what you only roughly remember. **Exact words** is instant and free.
+  - Click a tag above the results to narrow them down.
+- **See what this chat uses:** Every collection has a switch: on means this chat uses it. In the 3D map, those are the brighter planets, and paused ones are broken up. Click a planet or a name to open a collection.
+- **In an open collection:**
+  - **Use in this chat / Stop using here**, and **Pause everywhere**.
+  - **Edit entries** opens the entry editor. Nothing changes until you click **Save**.
+  - **Settings and locks** explains *why* a collection is or isn't used in this chat, and holds the locks to chats and characters, keywords and rules. It also offers **Re-embed entries** when a Qdrant collection doesn't fit your embedding model.
+  - **Rename**, **Export as JSON**, **Export as PNG** and **Delete**.
+- **Several at once:** **Select** lets you turn on, pause, export or delete several collections.
+- **More** holds **Import**, a check for overlong entries, and a way to clear the source texts that Auto-Reformat kept.
+
+### Making It Yours
+
+In **Settings → Look and alerts**:
+
+- **Look:** VectFox's own colours, or **Match SillyTavern** to follow your theme.
+- **Motion:** **Full**, **Reduced** or **Off**. It starts as Off if your device asks for less motion.
 
 ---
 
@@ -236,12 +243,12 @@ Later, asking *"armor for the dungeon"* matches via `concepts`/`open_threads`, w
 
 Plain vector search only searches for what you literally typed. Ask *"Do you remember why I paid your ransom?"* and the full answer might involve the kidnapping, the negotiation, and a promise made afterward — none of which literally contain the word "ransom."
 
-When enabled (via the **Deep Recall** preset or **Advanced Settings → AgentMode**):
+When enabled (with the **Deep Recall** preset or in **Settings → Search → Agent Mode**):
 
 - **Multi-angle planning:** A small planner LLM reads recent turns plus initial pre-search hits and fans out 1–4 parallel Qdrant queries with structured entity filters (`characters_any`, `locations_any`, `concepts_any`, `importance_gte`, etc.).
 - **Cross-pipeline lore search:** The planner can also emit `0–2` `lore_queries` that fan out in parallel into your active ChunkBase wikis and lorebooks.
 - **Smart Turn Gate (on by default):** Automatically skips the planner on short or routine messages when the normal pre-search already found strong hits — saving both latency and API cost.
-- **Purely additive & safe:** If the planner times out or fails, VectFox falls back seamlessly to the standard pre-search results. Leave provider/model blank in the **AgentMode** tab to inherit your main LLM.
+- **Purely additive & safe:** If the planner times out or fails, VectFox falls back seamlessly to the standard pre-search results. Unless you choose another model there, it uses your **Main AI model**.
 
 ---
 
@@ -283,18 +290,19 @@ Searches your **entire collection** with both dense vectors (meaning) and sparse
 
 ## ✨ Key Features & Settings
 
-### 🎛️ Simple View + 8 Advanced Tabs
+### 🎛️ Settings You Can Find
 
-Everything most users need sits in **Simple View** (Actions, Presets, Auto-Sync & Semantic World Info toggles, Backend/Language/Models, Memory Amount, Relevance Strictness, Injection Placement). Expand **Advanced Settings** whenever you want full control across 8 two-way-synced tabs:
+![The Settings tab](assets/settings.webp)
 
-- **Action** — Vectorize Content, Sync Chat, Database Browser, Diagnostics, Debug Query (Query Tester), Last Search (why lorebook entries and document chunks were or weren't injected), Text Cleaning, Progress, Purge / Cleanup Corrupted, Console verbosity.
-- **Core** — Vector backend (Qdrant Cloud / Local / Standard Basic Mode), embedding provider & API keys, Main LLM, Auto-Reformat LLM, rate limiting, batch grouping & hedging, Story Language / tokenizer.
-- **EventBase** — Retrieval Top-K, min similarity floor, injection format (`compact` / `densetext` / `jsonarray`), soft token budget, Last-N chronological turn injection, 4-weight re-ranker sliders, anchor boost, extraction prompt.
-- **ChunkBase** — Chunk retrieval Top-K, max injected chunks, soft token budget, keyword boost & scoring options.
-- **AutoSync** — Enable/disable Auto-Sync, independent **Auto-Sync Window** (in turns, default `1` turn = 2 messages), silent vs progress modal popups. *(Bulk backfill window size & overlap live inside the **Vectorize Content** modal.)*
-- **WorldInfo** — Semantic World Info toggle, per-lorebook Top-K, similarity threshold, soft token budget, auto-reindex on lorebook edits.
-- **RAG** — Global injection placement, depth, XML wrapper tag (`<VectFoxMemory>`), and prompt context.
-- **AgentMode** — Master toggle, Smart Turn Gate, planner LLM override (or inherit the main LLM), chat depth, max queries, timeout, and structured filter toggle.
+**Essentials** shows what most people need. **Everything** adds the fine-tuning, and **Changed** lists what differs from your preset, each with **Undo**. **Find any setting** searches them all, and also knows the names they had before 5.0.
+
+- **Basics:** presets, memory amount, relevance, story language, and where memories go in the prompt.
+- **Connections:** storage (Standard, Qdrant Cloud or local Qdrant), embedding model, main AI model, keys and call limits.
+- **Chat memories:** Auto-Sync, what gets saved, which memories come back, how they are ranked and how they are written.
+- **Lorebooks and documents:** finding lorebook entries by meaning, limits, text cleaning and Auto-Reformat.
+- **Search:** how many messages to search with, keyword settings and Agent Mode.
+- **Look and alerts:** look, motion and notifications.
+- **Maintenance:** Diagnostics, storage status, **Last search** (why each lorebook entry or document entry was or wasn't used), **Test a search**, clean-up and logs.
 
 ### 🌏 Multi-Language Support
 
@@ -314,24 +322,24 @@ VectFox tokenizes and indexes any language out of the box, with per-mode stop-wo
 Long chats and big wikis shouldn't stall out on flaky cloud providers:
 
 - **Request hedging (on by default, 20s):** If a cloud embedding call hangs past 20 seconds, VectFox races a duplicate request on a fresh connection (up to 3 hedges, first reply wins) and skips hedging automatically on local providers (Ollama / Transformers).
-- **Group embedding calls (on by default):** Packs batches into a single embedding POST for speed and lower overhead; uncheck it under **Advanced Settings → Core** to switch to one-item-per-request parallel waves if an upstream gateway starts throwing batch-wide `500` errors.
+- **Group embedding calls (on by default):** Packs batches into a single embedding POST for speed and lower overhead; turn it off in **Settings → Connections** (under **Everything**) to switch to one-item-per-request parallel waves if an upstream gateway starts throwing batch-wide `500` errors.
 - **Pipelined extract → insert & resume cache:** Overlaps LLM extraction of the next batch with vector insertion of the current batch (~35% faster), with a fingerprint cache that survives browser restarts so interrupted runs pick up where they left off.
-- **Parallel Windows (1–8):** In the **Vectorize Content** modal, raise Parallel Windows to run multiple chat extraction windows concurrently (`1` for strict free tiers / single local GPU, `2–4` balanced, `5–8` for high-rate-limit cloud providers).
+- **Requests at the same time (1–8):** For **Chat History** in **Add content**, raise it to read several parts of a chat at once (`1` for strict free tiers / single local GPU, `2–4` balanced, `5–8` for high-rate-limit cloud providers).
 - **Shared per-turn query embedding:** EventBase, ChunkBase, and Semantic World Info run in parallel and share a single dense query embedding per turn via Similharity `/get-embedding` (cutting per-turn embedding calls by ~70–85%).
 
 ---
 
 ## 🎭 Activation Rules & Locks
 
-Open **Settings & Locks** on any collection card in the **Database Browser** to inspect or change when it activates. Priority order:
+Open a collection in the **Archive** and click **Settings and locks** to see or change when it is used. Priority order:
 
-1. **Paused** (`⋯` → Pause) → never queries
-2. **Activation Triggers** → keywords match recent messages → activates
-3. **Advanced Conditions** → pattern, speaker, emotion, message/turn count, group chat, time of day, random chance (AND/OR) → activates
-4. **Chat lock (`Use here` / `Active here`) or Character lock** → always active in that chat or with that character
+1. **Paused** (**Pause everywhere**) → never used
+2. **Keywords** → keywords match recent messages → activates
+3. **Rules** → pattern, speaker, emotion, message/turn count, group chat, time of day, random chance (AND/OR) → activates
+4. **Lock to a chat (Use in this chat) or to a character** → always active in that chat or with that character
 5. **Nothing matched** → does not activate
 
-> 💡 **Recommended approach:** Use **Use here / Active here** (chat lock) or **Character lock** rather than keyword triggers. Vector search already decides what's relevant — locking collections to the chat/character lets retrieval work across the full collection. Keyword triggers and emotion conditions are also English-only (`\b` regex boundaries do not fire between CJK characters).
+> 💡 **Recommended approach:** Use **Use in this chat** or a character lock rather than keywords. Vector search already decides what's relevant — locking collections to the chat/character lets retrieval work across the full collection. Keyword triggers and emotion conditions are also English-only (`\b` regex boundaries do not fire between CJK characters).
 
 ---
 
@@ -350,11 +358,11 @@ If you also use the **Similharity** server plugin, update it occasionally by run
 - **ChunkBase** handles everything else: lorebooks, wikis, documents, URLs, character cards, and YouTube transcripts.
 Keeping them separate ensures a chat message can't be retrieved twice and gives each type the storage format it fits best.
 
-**Can I change Story Language (CJK Tokenizer Mode) or my Embedding Model mid-chat?**
-Pick both *before* vectorizing. On Qdrant, the tokenizer mode and embedding model are recorded per collection. Switching models later triggers a **Wrong embedding model** warning in the Database Browser (where Qdrant users can run **Re-embed now** under **Settings & Locks** → **Status Check**). Switching CJK tokenizer modes requires reverting or re-vectorizing the collection so sparse vectors stay compatible.
+**Can I change the Story language or my Embedding model mid-chat?**
+Pick both *before* vectorizing. On Qdrant, the tokenizer mode and embedding model are recorded per collection. If you switch models later, the Archive warns you, and Qdrant users can click **Re-embed entries** in the collection's **Settings and locks**. After switching the story language, you have to switch back or save the collection again, so sparse vectors stay compatible.
 
 **How do I delete a collection safely?**
-Always delete collections inside VectFox's **Database Browser** — click **`⋯` → Delete** on a single card, or click **Select** in the filter bar to delete several at once. Never delete collections directly from Qdrant's web dashboard or by hand-editing `settings.json`, as that leaves orphaned metadata.
+Always delete collections in VectFox's **Archive**: open one and click **Delete**, or click **Select** to delete several at once. Never delete collections directly from Qdrant's web dashboard or by hand-editing `settings.json`, as that leaves orphaned metadata.
 
 **Why aren't "Scenes" in VectFox (from the original VectHare)?**
 Scene grouping was a raw-chat-chunking feature from VectHare. Because chat history now runs through structured EventBase extraction, scene grouping was removed.
@@ -363,23 +371,23 @@ Scene grouping was a raw-chat-chunking feature from VectHare. Because chat histo
 VectFox + Similharity is designed for **personal use on your own machine or a trusted private LAN**, not shared public multi-user deployments. Default Qdrant and Similharity installations do not enforce per-user ACLs across collections; if you need strict multi-user isolation, run a separate Qdrant instance and SillyTavern instance per user.
 
 **I keep getting timeouts or `500` errors while vectorizing — what should I do?**
-Open **Advanced Settings → Core → Embedding** and **uncheck "Group embedding calls"**. By default VectFox batches items into one POST (faster when the provider is healthy). Unchecking it switches to one request per item so a single stuck upstream worker can't fail an entire batch. Leave **Hedge slow embedding calls** on (default **20 seconds**) — it automatically races a fresh connection when a cloud provider hangs, and skips local models automatically.
+Open **Settings → Connections**, choose **Everything**, and turn off **Group embedding calls**. By default VectFox batches items into one POST (faster when the provider is healthy). Turning it off switches to one request per item so a single stuck upstream worker can't fail an entire batch. Leave **Retry slow embedding calls early** on (default **20 seconds**) — it automatically races a fresh connection when a cloud provider hangs, and skips local models automatically.
 
 ---
 
 ## 🐛 Troubleshooting
 
-- **"No embeddings available" / setup check:** Click **Diagnostics** in Simple View to see exactly which check failed (plugin, Qdrant, embedding provider, or API key).
+- **"No embeddings available" / setup check:** Run **Diagnostics** in **Settings → Maintenance** to see exactly which check failed (plugin, Qdrant, embedding provider, or API key).
 - **Memories or lorebooks aren't showing up in chat:**
   1. Make sure you are inside an active chat (not the welcome screen).
-  2. Open **Database Browser** and confirm the collection shows the green **Active here** badge (or click **Use here**).
-  3. Still missing? Click **Settings & Locks** on that card and check the **Status Check** banner at the top — it tells you plainly if the collection is paused, empty, locked to another chat, or using a different embedding model.
-- **"What would VectFox retrieve for this message?"** Open **Advanced Settings → Action → Debug Query** to run a live test query against your database and inspect retrieved entries and scores without sending a chat message.
-- **"Backend health check failed":** Verify Qdrant is running (or your Qdrant Cloud URL/API key is set under **Advanced Settings → Core**) and that the Similharity plugin is installed with `enableServerPlugins: true` followed by a SillyTavern restart.
+  2. Open the **Archive** and check that the collection's switch is on.
+  3. Still missing? Open the collection and click **Settings and locks**. The box at the top tells you plainly if the collection is paused, empty, locked to another chat, or using a different embedding model.
+- **"What would VectFox retrieve for this message?"** Open **Settings → Maintenance → Test a search** (under **Everything**) to run a live test against your database and inspect retrieved entries and scores without sending a chat message.
+- **"Backend health check failed":** Verify Qdrant is running (or your Qdrant Cloud address and key are set in **Settings → Connections**) and that the Similharity plugin is installed with `enableServerPlugins: true` followed by a SillyTavern restart.
 - **Vectorization feels slow on large chats:**
-  - VectFox applies API rate limiting by default (60 calls per 60 seconds) to protect free tiers. Under **Advanced Settings → Core → Embedding → API Rate Limiting**, set **Max Calls** to `0` (unlimited) or a higher value if your provider allows it.
-  - Increase **Parallel Windows** inside the **Vectorize Content** modal (`2–4` for moderate speed, `5–8` for paid cloud APIs).
-- **Slow retrieval during chat:** Switch from Standard (Basic Mode) to **Qdrant (A3)** for single-round-trip server-side search, and use the **Balanced RP** or **Fast & Lean** preset in Simple View.
+  - VectFox applies API rate limiting by default (60 calls per 60 seconds) to protect free tiers. In **Settings → Connections** (under **Everything**), set **Most calls per interval** to `0` (no limit) or a higher value if your provider allows it.
+  - Increase **Requests at the same time** for **Chat History** in **Add content** (`2–4` for moderate speed, `5–8` for paid cloud APIs).
+- **Slow retrieval during chat:** Switch from Standard (Basic Mode) to **Qdrant (A3)** for single-round-trip server-side search, and use the **Balanced RP** or **Fast & Lean** preset.
 
 ---
 

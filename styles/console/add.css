@@ -2,7 +2,7 @@
 .vf-add { grid-template: minmax(0, 1fr) auto / 270px minmax(0, 820px); padding-top: 16px; }
 .vf-add .vf-panel { padding-bottom: 20px; }
 .vf-add .vf-pages { grid-column: 2; margin-bottom: 12px; padding-bottom: 0; outline: 0; }
-#VectFox_console .vf-add h3 { margin: 0 0 8px; padding: 0; border: 0; background: none; line-height: 1.2; color: var(--vf-hi); font-size: 1.25em; }
+#VectFox_console #VectFox_panel_add h3 { margin: 0 0 8px; padding: 0; border: 0; background: none; line-height: 1.2; color: var(--vf-hi); font-size: 1.25em; }
 .vf-add h3 + .vf-option, .vf-add #vectfox_cv_options_content > :first-child { border-top: 0; }
 .vf-add > footer { grid-column: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-bottom: 16px; padding: 10px; border-radius: 10px; background: var(--vf-bar); }
 .vf-add [inert] { opacity: .5; }
@@ -49,7 +49,7 @@
 .vf-progress { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: 2147483647; box-sizing: border-box; display: flex; align-items: flex-end; justify-content: flex-end; padding: 20px; pointer-events: none; }
 .vf-ui.vf-progress .vf-panel { box-sizing: border-box; width: 400px; max-width: 100%; max-height: 70%; padding: 16px 18px 18px; border: 2px solid var(--vf-hi); overflow-y: auto; pointer-events: auto; }
 .vf-progress header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-.vf-ui.vf-progress h3 { flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; background: none; overflow-wrap: anywhere; color: var(--vf-ink); font-size: 1.2em; }
+#VectFox_progress_panel #VectFox_progress_title { flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; background: none; overflow-wrap: anywhere; color: var(--vf-ink); font-size: 1.2em; }
 .vf-progress p { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
 .vf-progress p > span { min-width: 0; }
 .vf-bar { height: 18px; margin: 8px 0; background: repeating-linear-gradient(90deg, var(--vf-soft) 0 9px, transparent 9px 12px); }

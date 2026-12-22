@@ -157,12 +157,17 @@ Restyle in order of use, one commit each:
 work ask before they close. Yes/no questions still use the host's own popup. The old style files are no
 longer used and go in stage 7, `styles/mobile.css` first: it also changes the host's own fields on phones.
 
-## Stage 7: Finish and release
+## Stage 7: Finish and release (built, waiting for your trial)
 
-- Delete unused styles. Today there are about 13,000 lines of CSS, with 436 `!important` lines.
+- Delete unused styles. There were about 13,000 lines of CSS, with 436 `!important` lines.
 - Check keyboard use, contrast, phones, both hosts, both themes and all motion levels.
 - Update the four READMEs, the screenshots, `CHANGELOG.md` and `CLAUDE.md`.
 - You use the branch in your own SillyTavern for a while. Then it merges to `main` as 5.0.
+
+**Result so far:** everything but the trial. About 650 lines of CSS are left. An automated check (axe-core) of
+every tab and window found no contrast or labelling problems, in both hosts and both themes, at 1280 and 360
+pixels wide. "Match SillyTavern" was only checked with the hosts' default themes. The translated READMEs describe
+the new interface, but the rest of their text is still older than the English one.
 
 ## Main risks
 

@@ -36,6 +36,8 @@ test('every kind of content has its own form', async ({ page }) => {
         for (const control of controls) await expect(page.locator(control).first(), `${name}: ${control}`).toBeVisible();
         await expect(page.locator('#vectfox_cv_startfrom_section')).toBeVisible({ visible: name === 'Chat History' });
     }
+    await kind(page, 'Custom Document').click();
+    await expect(page.locator('#vectfox_cv_reformat_dedup_collections label').filter({ hasText: 'Lantern Road' })).toHaveText(/^Lantern Road\s+Document$/);
     expect(errors).toEqual([]);
 });
 
