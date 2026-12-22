@@ -162,8 +162,8 @@ const defaultSettings = {
     // respectively. Keeping them here would cause the same Object.assign
     // re-introduction loop documented above on the embedding-side keys.
     // Readers: core/api-keys.js helpers.
-    summarize_model: '',              // Model ID for summarization (e.g. 'anthropic/claude-haiku-5.5')
-    summarize_vllm_url: '',           // vLLM base URL for summarization (e.g. 'http://localhost:8000')
+    summarize_model: '',              // Shared LLM model ID (e.g. 'anthropic/claude-haiku-5.5')
+    summarize_vllm_url: '',           // Shared vLLM base URL (e.g. 'http://localhost:8000')
 
     // Hybrid Search fusion settings.
     // A1 (BM25 re-rank, Vectra) reads hybrid_fusion_method/weights when invoked via A2 client-side hybrid.

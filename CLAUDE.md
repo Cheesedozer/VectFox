@@ -36,14 +36,10 @@ Three rules still apply:
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
   (`.github/workflows/tests.yml`) runs both; SillyBunny staging only warns.
-- **Three different "is this CJK?" tests.** `core/summarizer.js:~176` divides
-  by `text.length` (> 0.1); `core/eventbase-extractor.js` `_detectScript`
+- **Two different "is this CJK?" tests.** `core/eventbase-extractor.js` `_detectScript`
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
   from `core/script-segmentation.js` too (§3.2). Low impact for
   English-majority content.
-- **`core/summarizer.js` `_callOpenRouter` / `_callVLLM`** take `timeoutMs`
-  that no caller passes (30 s default is unconditional) and an
-  `originalLength` argument that is never read.
 - **14 empty `catch {}` blocks** in `core/`, mostly around `toastr.*` calls:
   `content-vectorization.js`, `eventbase-workflow.js`,
   `world-info-integration.js`, `model-config-notifier.js`,
@@ -56,8 +52,6 @@ Three rules still apply:
   outside tests, although its comment says to call it after a migration or
   purge. The cached tokenizer mode may therefore be stale until the page is
   reloaded. Not confirmed in a running host.
-- **`core/keyword-boost.js:~82`** — comment *"for some reason, bigger value
-  speed up retrival"* above `= 5000`; the constant's rationale is unknown.
 - **Auto-Reformat v2 architecture (`core/reformat-idb.js`,
   `core/reformat-store.js`, `core/reformat-dedup.js`, `ui/reformat-review.js`):**
   Batches run in sequence against a **28,000-character hard-bounded ledger**
@@ -151,9 +145,9 @@ receives plugin backend names (no remap needed); the `String()` coercions in
 `window.VectFoxEmotionClassifier`, an external API used by the Cotton-Tales
 extension. Do not delete it as unused.
 
-`core/summarizer.js`: only `validateLLMConfig` is used at runtime. The rest
-serves the summarize-before-store pipeline that is commented out in
-`core/content-vectorization.js` and kept on purpose for possible re-use.
+The `summarize_*` settings are the shared LLM config (EventBase, Agent Mode,
+Auto-Reformat). The summarizer they were named after is gone; do not remove or
+rename them without a settings migration.
 
 `deleteContentCollection` and `_purgeCollectionFolderForTestCleanup` are used
 only by the manual Playwright file `tests/Eventbase-test.spec.js`. `putPages`,
@@ -167,9 +161,9 @@ settings migration).
 
 ## 3. Duplication left in place
 
-### 3.1 The four LLM feature modules
+### 3.1 The three LLM feature modules
 
-`summarizer.js`, `eventbase-extractor.js`, `reformat-extractor.js` and
+`eventbase-extractor.js`, `reformat-extractor.js` and
 `agentic-retrieval.js` share `core/llm-transport.js` but keep separate error
 classes, config resolvers and JSON-repair parsers by design ("this feature must
 stand on its own…" — `core/reformat-schema.js`). `_parseJsonArray` and
@@ -179,7 +173,7 @@ trade of isolation for less code.
 ### 3.2 CJK ranges
 
 `core/script-segmentation.js` is the widest definition; `keyword-boost.js`
-declares its own `CJK_CHAR_RE` (no Hangul); summarizer/eventbase-extractor use
+declares its own `CJK_CHAR_RE` (no Hangul); eventbase-extractor uses
 a third set. Unifying changes tokenisation and scoring — needs a retrieval
 before/after comparison.
 
@@ -200,7 +194,7 @@ the exports `collection-ids.js` imports.
   sites, 81 direct `extension_settings.vectfox` reads, `/api/plugins/similharity/`
   string-built in many places, the `/chunks/list` envelope built 4+ times.
 - `DEFAULT_MAX_TOKENS` / `DEFAULT_TIMEOUT_MS` mean different values in
-  summarizer / eventbase-extractor / reformat-extractor.
+  eventbase-extractor / reformat-extractor.
 - Collection prefix literals bypass `COLLECTION_PREFIXES` in
   `world-info-integration.js`, `lorebook-invalidation.js`,
   `eventbase-workflow.js`, `ui/ui-manager.js`.

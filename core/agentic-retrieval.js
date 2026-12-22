@@ -520,11 +520,11 @@ export function _resolveAgenticLLMConfig(settings = {}) {
 async function _callPlanner({ systemPrompt, userMessage, llmCfg, timeoutMs }) {
     // llmCfg.apiKey is the MASKED presence indicator, never sent over the wire —
     // ST's proxy reads the real key server-side from SECRET_KEYS.OPENROUTER or
-    // SECRET_KEYS.CUSTOM. See summarizer._callOpenRouter for the full rationale.
+    // SECRET_KEYS.CUSTOM. See getOpenRouterApiKey in api-keys.js.
     //
     // Note there is deliberately NO 401/403 branch below: an auth failure falls
     // through to the generic error and the caller degrades to pre-search, unlike
-    // the summarizer/EventBase/Auto-Reformat paths which treat it as fatal.
+    // the EventBase/Auto-Reformat paths which treat it as fatal.
     const result = await callChatCompletion({
         provider: llmCfg.provider,
         model: llmCfg.model,

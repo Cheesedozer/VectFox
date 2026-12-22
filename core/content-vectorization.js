@@ -269,69 +269,6 @@ export async function vectorizeContent({ contentType, source, settings, abortSig
         // straight into the vector store without LLM summarization — those sources are
         // typically short enough that the embedding model can index them directly.
         // Chat content never reaches this function (EventBase intercepts it upstream).
-        //
-        // The summarize-before-store pipeline below is intentionally preserved (commented out)
-        // in case we want to re-enable per-chunk LLM summarization later.
-        /* ----- BEGIN: summarize-before-store pipeline (DISABLED, kept for future use) -----
-        if (contentType === 'chat') {
-            progressTracker.updateProgress(3, `Summarizing and inserting ${finalChunks.length} chunks...`);
-            log.lifecycle(`[VectFox Summarizer] Pipelining ${finalChunks.length} chat chunks via ${VectFoxSettings.summarize_provider}...`);
-
-            // Pre-init backend once before pipeline starts
-            try {
-                await getBackend(VectFoxSettings);
-            } catch (e) {
-                log.warn('VectFox: Backend init failed before pipeline insert, will still attempt:', e.message);
-            }
-
-            let pipelined = 0;
-            const keywordLevel = VectFoxSettings?.keywordLevel || 'balanced';
-
-            {
-                for (const chunk of finalChunks) {
-                    throwIfAborted();
-
-                    let summaryText;
-                    try {
-                        summaryText = await summarizeText(chunk.text, VectFoxSettings);
-                    } catch (err) {
-                        if (isSummarizationFatalError(err)) {
-                            const providerLabel = (VectFoxSettings?.summarize_provider || 'summarizer').toUpperCase();
-                            const msg = `Summarization is enabled but misconfigured: ${err.message}`;
-                            try { toastr.error(msg, `${providerLabel} configuration error`); } catch (_) {}
-                            throw new Error(msg);
-                        }
-                        throw err;
-                    }
-                    const summaryKeywords = keywordLevel !== 'off'
-                        ? extractBM25Keywords(summaryText, {
-                            level: keywordLevel,
-                            baseWeight: VectFoxSettings?.keywordBaseWeight || 1.5,
-                            settings: VectFoxSettings,
-                        })
-                        : [];
-                    const summarizedChunk = { ...chunk, text: summaryText, keywords: summaryKeywords };
-
-                    try {
-                        throwIfAborted();
-                        await insertVectorItems(collectionId, [summarizedChunk], VectFoxSettings, null, abortSignal);
-                    } catch (insertErr) {
-                        if (insertErr?.name === 'AbortError') throw insertErr;
-                        log.error('VectFox: Pipeline insert failed for chunk, skipping:', insertErr.message);
-                        progressTracker.addError(`Chunk ${pipelined + 1}: ${insertErr.message}`);
-                    }
-
-                    pipelined++;
-                    progressTracker.updateProgress(3, `Summarizing + inserting... ${pipelined}/${finalChunks.length}`);
-                    progressTracker.updateEmbeddingProgress(pipelined, finalChunks.length);
-                }
-            }
-
-            log.lifecycle(`[VectFox Summarizer] Pipeline complete: ${pipelined} chunks processed`);
-
-        }
-        ----- END: summarize-before-store pipeline ----- */
-
         {
             // Direct insert path — embed and store chunks as-is.
             progressTracker.updateProgress(4, 'Processing chunks...');

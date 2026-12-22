@@ -5,7 +5,7 @@
  * Shared UX for "the configured model is no longer valid" failures — the errors
  * tagged with `code === 'invalid_model_config'` by core/model-http-errors.js.
  *
- * Every model path can hit this (EventBase extraction, summarizer, agent mode,
+ * Every model path can hit this (EventBase extraction, agent mode,
  * embedding), so the user-facing toast and the auto-sync pause live here once
  * instead of being re-implemented at each catch site.
  * ============================================================================

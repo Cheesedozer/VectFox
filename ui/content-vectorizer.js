@@ -22,7 +22,7 @@ import { extension_settings, getContext } from '../../../../extensions.js';
 import { saveSettingsDebounced, getRequestHeaders, chat_metadata } from '../../../../../script.js';
 import { Readability } from '../../../../../lib.js';
 import { getChatUUID, vectorizeAll } from '../core/chat-vectorization.js';
-import { validateLLMConfig } from '../core/summarizer.js';
+import { validateLLMConfig } from '../core/llm-config.js';
 import { getOpenRouterApiKey } from '../core/api-keys.js';
 import StringUtils from '../utils/string-utils.js';
 import { getCharacterLockKey } from '../core/collection-metadata.js';

@@ -6,14 +6,13 @@
  * envelope, POST it through SillyTavern's chat-completions proxy, and hand the
  * caller back either the parsed body or the failure status + text.
  *
- * Shared by summarizer.js, eventbase-extractor.js, reformat-extractor.js and
- * agentic-retrieval.js, which previously carried four near-verbatim copies of
- * this fetch.
+ * Shared by eventbase-extractor.js, reformat-extractor.js and
+ * agentic-retrieval.js.
  *
  * WHAT THIS MODULE DELIBERATELY DOES NOT DO
  * -----------------------------------------
  * It never throws a domain error and never classifies a failure. Each feature
- * owns its own error class (SummarizationFatalError / EventBaseFatalError /
+ * owns its own error class (EventBaseFatalError /
  * ReformatFatalError / a plain Error tagged `invalid_model_config`), its own
  * message wording, and its own policy on what counts as fatal vs. skippable —
  * agentic-retrieval, for instance, intentionally has no 401/403 branch at all.

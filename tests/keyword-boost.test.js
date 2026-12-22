@@ -218,6 +218,12 @@ describe('extractLorebookKeywords', () => {
 // ============================================================================
 
 describe('extractTextKeywords', () => {
+    it('returns nothing for an unknown extraction level instead of throwing', () => {
+        const options = { level: 'no-such-level' };
+        expect(extractTextKeywords('Dragons guard the castle', options)).toEqual([]);
+        expect(extractBM25Keywords('Dragons guard the castle', options)).toEqual([]);
+    });
+
     it('should return empty array for null/undefined/empty text', () => {
         expect(extractTextKeywords(null)).toEqual([]);
         expect(extractTextKeywords(undefined)).toEqual([]);

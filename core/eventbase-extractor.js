@@ -33,7 +33,7 @@ const DEFAULT_TEMPERATURE = 0.2;
 const DEFAULT_TIMEOUT_MS = 60000;
 
 // ---------------------------------------------------------------------------
-// Key resolution (mirrors summarizer.js pattern)
+// Key resolution
 // ---------------------------------------------------------------------------
 
 /**
@@ -372,8 +372,7 @@ function _inferLanguageHint(text) {
 // ---------------------------------------------------------------------------
 
 async function _callOpenRouter(prompt, settings, windowIndex) {
-    // Presence-only check: see summarizer._callOpenRouter for the full rationale.
-    // Short version: getOpenRouterApiKey() returns ST's MASKED value, so we route
+    // Presence-only check: getOpenRouterApiKey() returns ST's MASKED value, so we route
     // through /api/backends/chat-completions/generate which reads the real key
     // server-side via readSecret(SECRET_KEYS.OPENROUTER).
     const apiKey = _getOpenRouterApiKey();
@@ -441,7 +440,7 @@ async function _callOpenRouter(prompt, settings, windowIndex) {
 async function _callVLLM(prompt, settings, windowIndex) {
     // Routes through ST's chat-completions proxy with `chat_completion_source:
     // 'custom'` — server reads key from SECRET_KEYS.CUSTOM, forwards to
-    // settings.summarize_vllm_url. Same pattern as summarizer.js::_callVLLM.
+    // settings.summarize_vllm_url.
     const baseUrl = (settings.summarize_vllm_url || '').trim();
     if (!baseUrl) {
         throw new EventBaseFatalError(

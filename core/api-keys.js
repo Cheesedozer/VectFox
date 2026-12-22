@@ -163,7 +163,7 @@ function _readSecretValue(slot) {
  * route OpenRouter requests through ST's `/api/backends/chat-completions/generate`
  * proxy with `chat_completion_source: 'openrouter'`; the server reads the
  * real key via `readSecret(SECRET_KEYS.OPENROUTER)` and forwards correctly.
- * See `core/summarizer.js::_callOpenRouter` for the canonical call pattern.
+ * See `callChatCompletion` in `core/llm-transport.js`.
  *
  * @returns {string} masked value (presence indicator) or empty string
  */
