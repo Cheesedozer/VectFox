@@ -578,7 +578,7 @@ export function renderSettings(containerId, settings, callbacks) {
                                 <label for="VectFox_deduplication_depth" style="margin-top: 12px;">
                                     <small>Skip Already-Visible Events: <span id="VectFox_deduplication_depth_value">0</span> messages</small>
                                 </label>
-                                <input type="range" id="VectFox_deduplication_depth" class="vectfox-slider" min="0" max="500" step="10" />
+                                <input type="range" id="VectFox_deduplication_depth" class="vectfox-slider" min="0" max="500" step="2" />
                                 <small class="VectFox_hint">Drop candidate events whose source window is in the last N messages of the chat (assumption: the LLM can already see them in raw context). <b>0 = OFF (recommended)</b> — never skip on this basis. Real raw-context visibility is usually only ~3-6 messages (depends on context budget), so larger values tend to over-filter. Independent from "Dedup Window Gap" below, which is about removing near-duplicate events from the candidate pool.</small>
 
                                 <label for="VectFox_eventbase_dedup_window_gap" style="margin-top: 12px;">
@@ -795,7 +795,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             <label for="VectFox_insert_batch_size">
                                 <small>Insert Batch Size: <span id="VectFox_insert_batch_size_value">50</span></small>
                             </label>
-                            <input type="range" id="VectFox_insert_batch_size" class="vectfox-slider" min="10" max="100" step="10" />
+                            <input type="range" id="VectFox_insert_batch_size" class="vectfox-slider" min="10" max="100" step="2" />
                             <small class="VectFox_hint">Chunks per insert batch (50-100 recommended for faster bulk operations)</small>
 
                             <label class="checkbox_label" for="VectFox_document_glossary_injection" style="margin-top:12px;">

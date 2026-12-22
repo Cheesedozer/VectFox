@@ -47,6 +47,19 @@ test('the settings hold exactly the listed controls', async ({ page }) => {
     expect(found.repeated).toEqual([]);
 });
 
+test('every slider can show its default', async ({ page }) => {
+    await prepare(page);
+    await openHostFresh(page);
+    const off = await page.evaluate(sliders => {
+        const settings = globalThis.SillyTavern.getContext().extensionSettings.vectfox;
+        return sliders
+            .map(([id, key]) => ({ id, el: document.getElementById(id), stored: settings[key] }))
+            .filter(({ el, stored }) => el.type === 'range' && typeof stored === 'number' && Number(el.value) !== stored)
+            .map(({ id, el, stored }) => `${id} shows ${el.value}, stored is ${stored}`);
+    }, Object.entries(FIELDS).map(([id, field]) => [id, field.saves]));
+    expect(off).toEqual([]);
+});
+
 // Two groups: Simple View has second controls for some of the same keys, so its
 // changes would hide what a reload shows for the first ones.
 for (const [group, fields] of Object.entries(LIST.fields)) {

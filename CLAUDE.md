@@ -90,12 +90,6 @@ Three rules still apply:
   that list. Keys, buttons and controls that need a collection are listed but
   only checked for presence. `smoke/windows.smoke.js` opens and closes every
   window. The smoke tests run one at a time because they share a settings file.
-- **Closing the Database Browser while it loads opens it again**
-  (`openDatabaseBrowser`): the window shows before its list has loaded, and the
-  `fadeIn` after the load doesn't check `isOpen`.
-- **Two sliders can't show their default:** Skip Already-Visible Events (6) and
-  Insert Batch Size (32) move in steps of 10. The label is right, the handle
-  isn't, and the default can't be chosen again by hand.
 - **Two different "is this CJK?" tests.** `core/eventbase-extractor.js` `_detectScript`
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
   from `core/script-segmentation.js` too (§3.2). Low impact for

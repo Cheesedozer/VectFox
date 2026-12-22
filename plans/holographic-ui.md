@@ -97,7 +97,7 @@ are the duplicates removed here.
   import, delete, the size check, clearing source copies and the missing-plugin warning. The mockup
   leaves these out.
 - The entry editor and Settings & Locks still open as today's windows.
-- Closing during the first load must keep it closed. Today it opens again.
+- Closing during the first load must keep it closed.
 
 **Done when** every action in today's browser works in the tab, with none only in the 3D view.
 

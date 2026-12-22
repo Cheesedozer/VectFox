@@ -29,7 +29,7 @@ const WINDOWS = [
     ['Vectorize Content', press('VectFox_vectorize_content'), '#vectfox_content_vectorizer_modal', '#vectfox_cv_close'],
     ['Database Browser', async page => {
         await press('VectFox_database_browser')(page);
-        // It shows before its list has loaded, and closing it before then brings it back (CLAUDE.md §1).
+        // It shows before its list has loaded.
         await expect(page.locator('#vectfox_unified_search')).toBeFocused();
     }, '#vectfox_database_browser_modal', '#vectfox_browser_close'],
     ['Diagnostics', press('VectFox_run_diagnostics'), '#VectFox_diagnostics_modal', '#VectFox_diagnostics_close'],
@@ -72,6 +72,22 @@ test('every window opens and closes', async ({ page }) => {
             expect(errors, name).toEqual([]);
         });
     }
+});
+
+test('the Database Browser stays closed when closed while it loads', async ({ page }) => {
+    await prepare(page);
+    await openHost(page);
+    const display = await page.evaluate(async () => {
+        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const { openDatabaseBrowser, closeDatabaseBrowser } = await import('/scripts/extensions/third-party/VectFox/ui/database-browser.js');
+        const opening = openDatabaseBrowser();
+        while (!document.getElementById('vectfox_database_browser_modal')) await sleep(5);
+        closeDatabaseBrowser();
+        await opening;
+        await sleep(600);
+        return getComputedStyle(document.getElementById('vectfox_database_browser_modal')).display;
+    });
+    expect(display).toBe('none');
 });
 
 test('the chat window size and overlap are saved', async ({ page }) => {

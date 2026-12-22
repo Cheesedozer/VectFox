@@ -184,6 +184,7 @@ export async function openDatabaseBrowser(options = {}) {
     updatePluginWarningBanner();
 
     await refreshCollections(true);
+    if (!browserState.isOpen) return; // Closed while the list was loading.
 
     _getSearchController().bindSearchEvents();
 
