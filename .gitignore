@@ -10,7 +10,8 @@ node_modules/
 .playwright-auth.json
 docs/
 .claude/
-.github/
+.github/*
+!.github/workflows/
 npm-debug.log*
 yarn-debug.log**
 yarn-error.log*

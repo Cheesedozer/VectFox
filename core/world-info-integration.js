@@ -17,6 +17,7 @@ import { getCollectionListing, getCollectionRegistry } from './collection-loader
 import { getCollectionMeta, isCollectionEnabled, shouldCollectionActivate, getCharacterLockKey } from './collection-metadata.js';
 import { LOREBOOK_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';
 import { stripKeywordTail } from './chunk-assembly.js';
+import { applyChunkConditions, trackChunkActivation } from './chunk-conditions.js';
 import { extractChatKeywords, matchChunkKeywords } from './keyword-boost.js';
 import { detectLorebookRenames, showLorebookRenameModal, openDatabaseBrowserForRename } from './lorebook-rename-detector.js';
 // Lorebook collection ID lookup uses registry scan (see _findLorebookRegistryEntry below);
@@ -133,7 +134,10 @@ function _capPerCollection(entries, topK) {
  * @param {string|null} keywordQuery - Focused last-user-message query for dual-query mode
  * @param {Array|null} preloadedCollections - Pre-fetched lorebook collections, if already fetched by the caller
  * @param {object|null} debugData - Optional SearchDebugData (ui/search-debug.js) to populate for the Search Debug modal
- * @param {object} [options] - Optional retrieval controls ({ overfetchForLiveFilter?: boolean })
+ * @param {object} [options] - Optional retrieval controls
+ * @param {boolean} [options.overfetchForLiveFilter] - Fetch 2x topK so disabled entries don't use up the budget
+ * @param {object[]} [options.conditionChat] - Messages that entry conditions are checked against (default: the open chat)
+ * @param {string} [options.generationType] - Generation type for entry conditions (default: 'normal')
  * @returns {Promise<object[]>} Array of WI entries to activate { uid, key, content, score }
  */
 export async function getSemanticWorldInfoEntries(recentMessages, activeEntries, settings, keywordQuery = null, preloadedCollections = null, debugData = null, options = {}) {
@@ -170,7 +174,7 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
         ? Math.min(topK * 2, 40)
         : topK;
 
-    // Use pre-fetched collections if provided (avoids double call from handleGenerationStarted)
+    // Use pre-fetched collections if provided (avoids double call from injectSemanticLorebook)
     const lorebookCollections = preloadedCollections ?? await getEnabledLorebookCollections(settings, recentMessages);
 
     if (debugData) {
@@ -300,19 +304,15 @@ export async function getSemanticWorldInfoEntries(recentMessages, activeEntries,
     });
 
     // Respect chunk-level conditional activation rules authored in Entry Editor
-    const hasConditionalEntries = uniqueEntries.some(
-        e => e.metadata?.conditions?.enabled && e.metadata.conditions.rules?.length > 0
-    );
-    if (hasConditionalEntries) {
+    if (uniqueEntries.length > 0) {
         try {
-            const { applyChunkConditions } = await import('./conditional-activation.js');
-            if (typeof applyChunkConditions === 'function') {
-                const ctx = getContext();
-                const chatMessages = Array.isArray(ctx?.chat) && ctx.chat.length > 0
-                    ? ctx.chat
-                    : recentMessages.map(m => ({ mes: m }));
-                uniqueEntries = await applyChunkConditions(uniqueEntries, chatMessages, settings);
-            }
+            const openChat = options?.conditionChat ?? getContext()?.chat;
+            const conditionChat = Array.isArray(openChat) && openChat.length > 0
+                ? openChat
+                : recentMessages.map(m => ({ mes: m }));
+            uniqueEntries = await applyChunkConditions(uniqueEntries, conditionChat, settings, {
+                generationType: options?.generationType,
+            });
         } catch (err) {
             log.warn('VectFox WI: Chunk condition evaluation failed, continuing unfiltered:', err?.message || err);
         }
@@ -774,10 +774,19 @@ function handleWorldInfoActivated(activeEntries) {
     }
 }
 
-async function handleGenerationStarted(type, options, dryRun) {
-    if (dryRun) return;
+/**
+ * Retrieve lorebook entries for this turn and stage them in the prompt.
+ *
+ * Must run from the generate interceptor. Earlier events (GENERATION_STARTED,
+ * GENERATION_AFTER_COMMANDS in SillyTavern) fire before the message being sent
+ * is in the chat, which makes retrieval lag one message behind.
+ *
+ * @param {string} type - Generation type ('normal', 'swipe', ...)
+ * @returns {Promise<boolean>} True when the user chose to stop the generation
+ */
+export async function injectSemanticLorebook(type) {
     const settings = extension_settings.vectfox;
-    if (!settings?.enabled_world_info) return;
+    if (!settings?.enabled_world_info) return false;
 
     _stagedSemanticWI = null;
     // Always clear the previous lorebook injection first
@@ -794,7 +803,7 @@ async function handleGenerationStarted(type, options, dryRun) {
             .slice(-depth)
             .map(m => substituteParams((m.mes || '').toString()));
 
-        if (!recentMessages.length) return;
+        if (!recentMessages.length) return false;
 
         // Dual query: focused user-message query for precision (with macros substituted)
         const lastUserMessage = [...chat].reverse().find(m => !m.is_system && m.is_user);
@@ -810,14 +819,8 @@ async function handleGenerationStarted(type, options, dryRun) {
             log.warn(`VectFox: Lorebook rename detected — ${mismatches.map(m => m.sourceName).join(', ')}`);
             const choice = await showLorebookRenameModal(mismatches);
             if (choice === 'open_browser') {
-                try {
-                    const { stopGeneration } = await import('../../../../../script.js');
-                    stopGeneration();
-                } catch (e) {
-                    log.warn('[LorebookRename] stopGeneration() failed:', e?.message);
-                }
                 openDatabaseBrowserForRename(); // async fade-wait + open; don't await here
-                return;
+                return true;
             }
             // 'continue' — user acknowledged stale content, proceed
         }
@@ -831,6 +834,8 @@ async function handleGenerationStarted(type, options, dryRun) {
             semanticEntries = await AsyncUtils.timeout(
                 getSemanticWorldInfoEntries(recentMessages, [], settings, keywordQuery, lorebookCollections, debugData, {
                     overfetchForLiveFilter: true,
+                    conditionChat: chat,
+                    generationType: type,
                 }),
                 RETRIEVAL_TIMEOUT_MS,
                 'Lorebook WI retrieval timed out',
@@ -839,12 +844,12 @@ async function handleGenerationStarted(type, options, dryRun) {
             log.error('VectFox: Lorebook WI retrieval error (non-fatal, message sends without lorebook memory):', error.message || error);
             addTrace(debugData, 'vector_search', 'Retrieval failed or timed out', { error: error.message || String(error) });
             setLastSearchDebug(debugData);
-            return;
+            return false;
         }
 
         if (!semanticEntries.length) {
             setLastSearchDebug(debugData);
-            return;
+            return false;
         }
 
         // Swap vector-snapshot text for live lorebook content; drop deleted/disabled entries,
@@ -853,7 +858,7 @@ async function handleGenerationStarted(type, options, dryRun) {
         const liveEntries = _capPerCollection(resolvedLive, topK);
         if (!liveEntries.length) {
             setLastSearchDebug(debugData);
-            return;
+            return false;
         }
 
         // Stage for same-turn deduplication if ST fires WORLD_INFO_ACTIVATED
@@ -863,7 +868,12 @@ async function handleGenerationStarted(type, options, dryRun) {
         if (!count) {
             _stagedSemanticWI = null;
             setLastSearchDebug(debugData);
-            return;
+            return false;
+        }
+
+        // Count activations only for entries that were really injected (same rule as ChunkBase)
+        for (const entry of keptEntries) {
+            if (entry.conditions?.enabled) trackChunkActivation(entry.hash, chat.length);
         }
 
         const xmlTag = settings.lorebook_xml_tag || 'VectFoxLorebook';
@@ -896,12 +906,13 @@ async function handleGenerationStarted(type, options, dryRun) {
     } catch (err) {
         log.warn('VectFox: Lorebook WI injection failed', err.message || err);
     }
+    return false;
 }
 
 /**
  * Dry-run the Lorebook WI pipeline for the query tester.
  * Reuses getEnabledLorebookCollections + getSemanticWorldInfoEntries — same path as
- * handleGenerationStarted, but skips rename detection and setExtensionPrompt.
+ * injectSemanticLorebook, but skips rename detection and setExtensionPrompt.
  *
  * @param {{ chat: object[], testMessage: string|null, settings: object }} opts
  * @returns {Promise<{ injectionText: string|null, entryCount: number, disabled?: boolean, noCollections?: boolean }>}
@@ -930,6 +941,9 @@ export async function runLorebookWIDryRun({ chat, testMessage, settings }) {
         semanticEntries = await AsyncUtils.timeout(
             getSemanticWorldInfoEntries(queryMessages, [], settings, trimmedTest || null, lorebookCollections, null, {
                 overfetchForLiveFilter: true,
+                conditionChat: trimmedTest
+                    ? [...(chat || []), { mes: trimmedTest, is_user: true, name: getContext()?.name1 || 'User' }]
+                    : chat,
             }),
             RETRIEVAL_TIMEOUT_MS,
             'Lorebook WI retrieval timed out',
@@ -968,7 +982,6 @@ export function initializeWorldInfoIntegration() {
         enhanceEntriesUI: enhanceWorldInfoEntriesUI
     };
 
-    eventSource.on(event_types.GENERATION_STARTED, handleGenerationStarted);
     if (event_types?.WORLD_INFO_ACTIVATED) {
         eventSource.on(event_types.WORLD_INFO_ACTIVATED, handleWorldInfoActivated);
     }

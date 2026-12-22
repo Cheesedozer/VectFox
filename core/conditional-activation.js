@@ -287,13 +287,21 @@ function evaluateMessageCountCondition(rule, context) {
     const operator = settings.operator || 'gte';
     const upperBound = settings.upperBound || 0;
 
+    // The collection settings editor saves 'eq'/'gte'/'lte'/'between'; the Entry Editor saves symbols.
     switch (operator) {
         case 'eq':
+        case '==':
             return context.messageCount === count;
         case 'gte':
+        case '>=':
             return context.messageCount >= count;
         case 'lte':
+        case '<=':
             return context.messageCount <= count;
+        case '>':
+            return context.messageCount > count;
+        case '<':
+            return context.messageCount < count;
         case 'between':
             return context.messageCount >= count && context.messageCount <= upperBound;
         default:
@@ -660,9 +668,9 @@ function evaluateCharacterPresentCondition(rule, context) {
  */
 function evaluateRandomChanceCondition(rule, context) {
     const settings = rule.settings || { probability: parseInt(rule.value) || 50 };
-    const chance = settings.probability || 50;
+    const chance = settings.probability ?? 50; // 0 is a valid choice: never activate
     const roll = Math.random() * 100;
-    return roll <= chance;
+    return roll < chance;
 }
 
 /**
@@ -756,7 +764,8 @@ function evaluateLorebookActiveCondition(rule, context) {
  */
 function evaluateIsGroupChatCondition(rule, context) {
     const settings = rule.settings || { isGroup: rule.value === 'true' || rule.value === true };
-    const expectGroupChat = settings.isGroup !== false;
+    // The collection settings editor saves `isGroup`; the Entry Editor saves `expected`.
+    const expectGroupChat = (settings.isGroup ?? settings.expected) !== false;
     const isGroup = context.isGroupChat || false;
     return isGroup === expectGroupChat;
 }

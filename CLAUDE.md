@@ -27,6 +27,15 @@ Three rules still apply:
 
 ## 1. Known defects & active design notes
 
+- **Semantic lorebook retrieval must run from the generate interceptor**
+  (`injectSemanticLorebook`, called by `vectfox_rearrangeChat`).
+  `GENERATION_STARTED` fires before the message being sent is in the chat, in
+  both SillyTavern and SillyBunny, and so does SillyTavern's
+  `GENERATION_AFTER_COMMANDS`; using them makes retrieval lag one message.
+- **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
+  tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
+  checkout> npm run test:smoke` loads VectFox in that host. CI
+  (`.github/workflows/tests.yml`) runs both; SillyBunny staging only warns.
 - **Three different "is this CJK?" tests.** `core/summarizer.js:~176` divides
   by `text.length` (> 0.1); `core/eventbase-extractor.js` `_detectScript`
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
