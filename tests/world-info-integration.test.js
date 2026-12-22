@@ -110,10 +110,6 @@ import { buildSearchContext } from '../core/conditional-activation.js';
 
 import {
     getSemanticWorldInfoEntries,
-    isLorebookVectorized,
-    getLorebooksVectorizationStatus,
-    getLorebookVectorStats,
-    enhanceWorldInfoEntriesUI,
     initializeWorldInfoIntegration,
 } from '../core/world-info-integration.js';
 
@@ -499,230 +495,6 @@ describe('getSemanticWorldInfoEntries', () => {
 });
 
 // ============================================================================
-// isLorebookVectorized Tests
-// ============================================================================
-
-describe('isLorebookVectorized', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
-    it('should return true when lorebook is in registry', () => {
-        // Note: _findLorebookRegistryEntry uses prefix+substring search, not
-        // buildLorebookCollectionId, because collection IDs include backend+handle+
-        // timestamp segments that can't be reconstructed from the name alone.
-        const settings = {
-            vectfox_collection_registry: ['vf_lorebook_global_testbook_T0', 'other_collection'],
-        };
-
-        const result = isLorebookVectorized('testbook', settings);
-
-        expect(result).toBe(true);
-    });
-
-    it('should return false when lorebook is not in registry', () => {
-        buildLorebookCollectionId.mockReturnValue('vf_lorebook_global_missing_T0');
-        const settings = {
-            vectfox_collection_registry: ['vf_lorebook_global_other_T0'],
-        };
-
-        const result = isLorebookVectorized('missing', settings);
-
-        expect(result).toBe(false);
-    });
-
-    it('should return false when registry is empty', () => {
-        buildLorebookCollectionId.mockReturnValue('vf_lorebook_global_test_T0');
-        const settings = {
-            vectfox_collection_registry: [],
-        };
-
-        const result = isLorebookVectorized('test', settings);
-
-        expect(result).toBe(false);
-    });
-
-    it('should return false when registry is undefined', () => {
-        buildLorebookCollectionId.mockReturnValue('vf_lorebook_global_test_T0');
-        const settings = {};
-
-        const result = isLorebookVectorized('test', settings);
-
-        expect(result).toBe(false);
-    });
-});
-
-// ============================================================================
-// getLorebooksVectorizationStatus Tests
-// ============================================================================
-
-describe('getLorebooksVectorizationStatus', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
-    it('should return Map with status for each lorebook', () => {
-        buildLorebookCollectionId.mockImplementation((name) => `vf_lorebook_global_${name}`);
-        const settings = {
-            vectfox_collection_registry: ['vf_lorebook_global_book1_T0', 'vf_lorebook_global_book3_T0'],
-        };
-
-        const result = getLorebooksVectorizationStatus(['book1', 'book2', 'book3'], settings);
-
-        expect(result).toBeInstanceOf(Map);
-        expect(result.get('book1')).toBe(true);
-        expect(result.get('book2')).toBe(false);
-        expect(result.get('book3')).toBe(true);
-    });
-
-    it('should return empty Map for empty input', () => {
-        const settings = { vectfox_collection_registry: [] };
-        const result = getLorebooksVectorizationStatus([], settings);
-
-        expect(result).toBeInstanceOf(Map);
-        expect(result.size).toBe(0);
-    });
-
-    it('should handle all false when registry is empty', () => {
-        buildLorebookCollectionId.mockImplementation((name) => `vf_lorebook_global_${name}`);
-        const settings = { vectfox_collection_registry: [] };
-
-        const result = getLorebooksVectorizationStatus(['book1', 'book2'], settings);
-
-        expect(result.get('book1')).toBe(false);
-        expect(result.get('book2')).toBe(false);
-    });
-});
-
-// ============================================================================
-// getLorebookVectorStats Tests
-// ============================================================================
-
-describe('getLorebookVectorStats', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
-    it('should return null when lorebook is not vectorized', async () => {
-        buildLorebookCollectionId.mockReturnValue('vf_lorebook_global_missing_T0');
-        getCollectionMeta.mockReturnValue(null);
-
-        const result = await getLorebookVectorStats('missing', {});
-
-        expect(result).toBeNull();
-    });
-
-    it('should return stats when lorebook is vectorized', async () => {
-        getCollectionMeta.mockReturnValue({
-            sourceName: 'Test Lorebook',
-            chunkCount: 42,
-            createdAt: '2024-01-01',
-            scope: 'global',
-            settings: { strategy: 'per_entry' },
-        });
-        isCollectionEnabled.mockReturnValue(true);
-
-        // Pass registry in settings (source now honors caller-supplied registry)
-        const settings = { vectfox_collection_registry: ['vf_lorebook_global_test_T0'] };
-        const result = await getLorebookVectorStats('test', settings);
-
-        expect(result).toEqual({
-            collectionId: 'vf_lorebook_global_test_T0',
-            sourceName: 'Test Lorebook',
-            chunkCount: 42,
-            createdAt: '2024-01-01',
-            enabled: true,
-            strategy: 'per_entry',
-            scope: 'global',
-        });
-    });
-
-    it('should use default values for missing fields', async () => {
-        getCollectionMeta.mockReturnValue({
-            sourceName: 'Test',
-        });
-        isCollectionEnabled.mockReturnValue(false);
-
-        const settings = { vectfox_collection_registry: ['vf_lorebook_global_test_T0'] };
-        const result = await getLorebookVectorStats('test', settings);
-
-        expect(result.chunkCount).toBe(0);
-        expect(result.strategy).toBe('per_entry');
-        // Source defaults scope to 'character' when meta.scope is missing
-        // (see core/world-info-integration.js:339). Test originally expected
-        // 'global' — source semantic changed and test was not updated.
-        expect(result.scope).toBe('character');
-        expect(result.enabled).toBe(false);
-    });
-});
-
-// ============================================================================
-// enhanceWorldInfoEntriesUI Tests
-// ============================================================================
-
-describe('enhanceWorldInfoEntriesUI', () => {
-    beforeEach(() => {
-        vi.clearAllMocks();
-    });
-
-    it('should return entries unchanged when lorebook is not vectorized', () => {
-        buildLorebookCollectionId.mockReturnValue('vf_lorebook_global_test_T0');
-        const settings = { vectfox_collection_registry: [] };
-        const entries = [
-            { uid: 1, content: 'Entry 1' },
-            { uid: 2, content: 'Entry 2' },
-        ];
-
-        const result = enhanceWorldInfoEntriesUI('test', entries, settings);
-
-        expect(result).toEqual(entries);
-        expect(result[0].vectorized).toBeUndefined();
-    });
-
-    it('should add vector status when lorebook is vectorized', () => {
-        buildLorebookCollectionId.mockReturnValue('vf_lorebook_global_test_T0');
-        const settings = { vectfox_collection_registry: ['vf_lorebook_global_test_T0'] };
-        const entries = [
-            { uid: 1, content: 'Entry 1' },
-            { uid: 2, content: 'Entry 2' },
-        ];
-
-        const result = enhanceWorldInfoEntriesUI('test', entries, settings);
-
-        expect(result[0].vectorized).toBe(true);
-        expect(result[0].vectorStatus).toEqual({
-            isVectorized: true,
-            canUseSemanticActivation: true,
-            lorebookVectorized: true,
-        });
-        expect(result[1].vectorized).toBe(true);
-    });
-
-    it('should preserve original entry properties', () => {
-        buildLorebookCollectionId.mockReturnValue('vf_lorebook_global_test_T0');
-        const settings = { vectfox_collection_registry: ['vf_lorebook_global_test_T0'] };
-        const entries = [
-            { uid: 1, content: 'Entry 1', customField: 'custom' },
-        ];
-
-        const result = enhanceWorldInfoEntriesUI('test', entries, settings);
-
-        expect(result[0].uid).toBe(1);
-        expect(result[0].content).toBe('Entry 1');
-        expect(result[0].customField).toBe('custom');
-    });
-
-    it('should handle empty entries array', () => {
-        buildLorebookCollectionId.mockReturnValue('vf_lorebook_global_test_T0');
-        const settings = { vectfox_collection_registry: ['vf_lorebook_global_test_T0'] };
-
-        const result = enhanceWorldInfoEntriesUI('test', [], settings);
-
-        expect(result).toEqual([]);
-    });
-});
-
-// ============================================================================
 // initializeWorldInfoIntegration Tests
 // ============================================================================
 
@@ -743,10 +515,8 @@ describe('initializeWorldInfoIntegration', () => {
 
         expect(window.VectFox_WorldInfo).toBeDefined();
         expect(window.VectFox_WorldInfo.getSemanticEntries).toBe(getSemanticWorldInfoEntries);
-        expect(window.VectFox_WorldInfo.isLorebookVectorized).toBe(isLorebookVectorized);
-        expect(window.VectFox_WorldInfo.getVectorizationStatus).toBe(getLorebooksVectorizationStatus);
-        expect(window.VectFox_WorldInfo.getVectorStats).toBe(getLorebookVectorStats);
-        expect(window.VectFox_WorldInfo.enhanceEntriesUI).toBe(enhanceWorldInfoEntriesUI);
+        // The helpers nothing called were removed on purpose.
+        expect(Object.keys(window.VectFox_WorldInfo)).toEqual(['getSemanticEntries']);
     });
 });
 
@@ -939,4 +709,3 @@ describe('Edge Cases', () => {
         expect(result[0].uid).toBe(43);
     });
 });
-

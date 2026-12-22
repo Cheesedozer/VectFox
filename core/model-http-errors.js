@@ -22,7 +22,7 @@ function _upstreamSnippet(text) {
  * instead of being silently dropped or treated as a transient per-window skip.
  *
  * Shared by every VectFox path that calls a configured model: EventBase extraction,
- * the summarizer, agent-mode planning, and embedding inserts/queries. Each caller
+ * agent-mode planning, and embedding inserts/queries. Each caller
  * passes its own contextLabel so the message reads e.g. "EventBase: …" / "Embedding: …".
  *
  * @param {object} failure
@@ -54,7 +54,7 @@ export function getModelConfigErrorMessage({ contextLabel = 'VectFox', provider,
  * return without throwing, so the caller can fall through to its own error handling.
  *
  * Convenience wrapper for paths that don't already have a typed fatal-error class
- * (e.g. embedding insert/query). Paths that DO have one (EventBase, summarizer)
+ * (e.g. embedding insert/query). Paths that DO have one (EventBase, Auto-Reformat)
  * call getModelConfigErrorMessage directly and throw their own error type.
  *
  * @param {object} failure - Same shape as getModelConfigErrorMessage's argument.

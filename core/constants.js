@@ -6,7 +6,6 @@
  * Change these values here instead of hunting through the codebase.
  *
  * @author Kritblade
- * @version 4.0.0
  * ============================================================================
  */
 

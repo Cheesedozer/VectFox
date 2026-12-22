@@ -75,17 +75,6 @@ export const EXTRACTION_LEVELS = {
 };
 ```
 
-## 3) Default Summarizer Token/Timeout Constants
-
-Located in: `core/summarizer.js`
-
-Exact constant names:
-
-- `DEFAULT_MAX_TOKENS`
-- `DEFAULT_TIMEOUT_MS`
-
----
-
 ## 4) EventBase Window Dedup — Fingerprint Cache
 
 ### Problem with old approach

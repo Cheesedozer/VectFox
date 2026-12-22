@@ -316,19 +316,8 @@ export async function stampAutoSyncMarker(chatUUID, settings) {
 }
 
 /**
- * Look up the last successfully-used window size for a chat.
- * Used by Vectorize Content → Continue to detect window-size changes that
- * would trigger a full re-extraction (and warn the user before proceeding).
- * @param {string} chatUUID
- * @returns {number|undefined}
- */
-function getLastUsedWindowSize(chatUUID) {
-    if (!chatUUID) return undefined;
-    return extension_settings?.vectfox?.eventbase_last_used_window_size?.[chatUUID];
-}
-
-/**
- * Record the window size used for a successful extraction run.
+ * Record the window size used for a successful extraction run. Nothing reads
+ * this back; it is kept as a diagnostic in the saved settings.
  * @param {string} chatUUID
  * @param {number} windowSize
  */
@@ -351,30 +340,13 @@ export function setLastUsedWindowSize(chatUUID, windowSize) {
 // combination subtly wrong — local cache cleared but the Qdrant-side tip fallback
 // still fired → silent "0 events, X skipped" runs.
 //
-// These three helpers are the single source of truth for:
-//   1. "Did the window size change since last extraction?"        → checkWindowSizeChanged()
-//   2. "Should the workflow apply its Qdrant-side tip fallback?"  → shouldUseTipFallback()
-//   3. "User asked for fresh extraction — prep the chat state"    → prepareForFreshExtraction()
+// These two helpers are the single source of truth for:
+//   1. "Should the workflow apply its Qdrant-side tip fallback?"  → shouldUseTipFallback()
+//   2. "User asked for fresh extraction — prep the chat state"    → prepareForFreshExtraction()
 //
 // Any new code that touches these concerns MUST use these helpers — do not
 // inline the logic. If a check needs new behavior, extend the helper, don't
 // fork it at a call site.
-
-/**
- * UI helper. Detect whether the current window size differs from the last
- * successfully-used one for this chat. Single source of truth — callers MUST NOT
- * inline `getLastUsedWindowSize(...) !== currentSize`; use this helper instead so
- * any future refinement (e.g. tolerance, schema migration) applies uniformly.
- *
- * @param {string} chatUUID
- * @param {number} currentSize - The window size the next run would use
- * @returns {{ changed: boolean, oldSize: number|undefined, newSize: number }}
- */
-export function checkWindowSizeChanged(chatUUID, currentSize) {
-    const oldSize = getLastUsedWindowSize(chatUUID);
-    const changed = typeof oldSize === 'number' && oldSize !== currentSize;
-    return { changed, oldSize, newSize: currentSize };
-}
 
 /**
  * Workflow helper. Decide whether `runEventBaseIngestion` should perform its

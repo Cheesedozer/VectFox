@@ -422,7 +422,7 @@ describe('provider dispatch', () => {
     });
 
     it('falls back to OpenRouter for any unrecognised provider instead of erroring', async () => {
-        // Unlike summarizer.js, which throws unknown_provider.
+        // Unlike validateLLMConfig, which rejects unknown providers.
         globalThis.fetch.mockResolvedValue(reply('[]'));
         await run({ settings: settings({ summarize_provider: 'ollama' }) });
         expect(lastBody().chat_completion_source).toBe('openrouter');

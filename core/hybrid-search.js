@@ -8,7 +8,6 @@
  * Supports both native backend hybrid search (Qdrant) and client-side
  * fusion for backends without native support (Standard).
  *
- * @version 1.0.0
  * ============================================================================
  */
 

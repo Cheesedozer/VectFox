@@ -8,6 +8,7 @@
 - **New installs start on Standard (Basic Mode)**, which needs no plugin or Qdrant server. Existing profiles keep their current backend.
 - **The Similharity update warning now asks for v3.4.0**, the version the relevance floor needs.
 - **Tests run on GitHub.** Unit tests, plus a check that VectFox loads in SillyTavern release and SillyBunny staging, run on every pull request and push to `main`.
+- **Unused code removed.** For scripts that use VectFox's browser globals: `window.VectFox_LastSearch` and four helpers on `window.VectFox_WorldInfo` (`isLorebookVectorized`, `getVectorizationStatus`, `getVectorStats`, `enhanceEntriesUI`) are gone. `getSemanticEntries`, `VectFoxEmotionClassifier` and `vectfox_invalidateLorebook` stay. The switched-off summarize-before-store step is gone too; the "LLM Summarization" settings remain because EventBase, Agent Mode and Auto-Reformat use them.
 
 ## 4.5.0
 

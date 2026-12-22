@@ -8,7 +8,7 @@
  *     (`browseCategories`, `getCategoryPages`)
  *   - On-demand rendered HTML fetching (`fetchContentForKeys`, `refreshLegacyPages`)
  *     persisting batches atomically to IndexedDB before advancing
- *   - Optional fast title-only local indexing (`startTitleIndex`, `resumeTitleIndex`)
+ *   - Optional fast title-only local indexing (`startTitleIndex`, which also resumes)
  *     for local `/regex/` search
  *   - Cross-wiki selection basket (`saveAndAddToBasket`, `addToBasket`,
  *     `removeFromBasket`, `clearBasket`, `materializeBasket`)
@@ -483,9 +483,6 @@ export async function startTitleIndex(libraryId) {
         return { libraryId, ...result };
     });
 }
-
-/** Alias for resuming an interrupted title index from its checkpoint. */
-export const resumeTitleIndex = startTitleIndex;
 
 /**
  * Estimates the request count and duration for Advanced → "Index all titles locally".

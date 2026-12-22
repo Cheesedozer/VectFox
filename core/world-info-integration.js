@@ -6,23 +6,19 @@
  * Provides semantic activation of WI entries based on vector similarity
  *
  * @author VectFox Team
- * @version 1.0.0
  * ============================================================================
  */
 
 import { extension_settings, getContext } from '../../../../extensions.js';
 import { queryCollection, embedQueryOnce } from './core-vector-api.js';
 import { resolveBackendForCollection } from './collection-ids.js';
-import { getCollectionListing, getCollectionRegistry } from './collection-loader.js';
-import { getCollectionMeta, isCollectionEnabled, shouldCollectionActivate, getCharacterLockKey } from './collection-metadata.js';
+import { getCollectionListing } from './collection-loader.js';
+import { shouldCollectionActivate, getCharacterLockKey } from './collection-metadata.js';
 import { LOREBOOK_PROMPT_TAG, RETRIEVAL_TIMEOUT_MS } from './constants.js';
 import { stripKeywordTail } from './chunk-assembly.js';
 import { applyChunkConditions, trackChunkActivation } from './chunk-conditions.js';
 import { extractChatKeywords, matchChunkKeywords } from './keyword-boost.js';
 import { detectLorebookRenames, showLorebookRenameModal, openDatabaseBrowserForRename } from './lorebook-rename-detector.js';
-// Lorebook collection ID lookup uses registry scan (see _findLorebookRegistryEntry below);
-// the builder is intentionally not imported here because lookups can't reconstruct the
-// exact ID (backend + handle + timestamp segments are not known at lookup time).
 import { eventSource, event_types, setExtensionPrompt, substituteParams, getCurrentChatId } from '../../../../../script.js';
 import { log } from './log.js';
 import AsyncUtils from '../utils/async-utils.js';
@@ -513,166 +509,6 @@ function deduplicateWithActiveEntries(semanticEntries, activeEntries) {
 }
 
 // ============================================================================
-// LOREBOOK VECTORIZATION HELPERS
-// ============================================================================
-
-/**
- * Sanitize a lorebook name the same way the builder does, for registry-scan matching.
- */
-function _sanitizeLorebookName(name) {
-    return String(name || '')
-        .normalize('NFC')
-        .toLowerCase()
-        .replace(/[^\p{L}\p{N}]+/gu, '_')
-        .substring(0, 50);
-}
-
-/**
- * Find the registry key for a lorebook by name. Prefers an exact
- * `meta.sourceName === lorebookName` match (newest first), then falls back to
- * boundary-anchored ID matching (`_<sanitizedName>_(t)?<timestamp>$`) so short
- * lorebook names like "World" don't false-match "My_World_2".
- *
- * @param {string} lorebookName
- * @param {object} settings
- * @returns {string|null} Full registry key (may include "backend:" prefix), or null if not found.
- */
-function _findLorebookRegistryEntry(lorebookName, settings) {
-    const sanitizedName = _sanitizeLorebookName(lorebookName);
-    if (!sanitizedName) return null;
-    const lorebookPrefix = 'vf_lorebook_';
-
-    // Honor caller-supplied registry (used by tests / synthetic snapshots);
-    // otherwise read the module-global via getCollectionRegistry() like production.
-    const registry = settings?.vectfox_collection_registry || getCollectionRegistry();
-    const lorebookKeys = [];
-    for (const key of registry) {
-        const id = String(key).includes(':') ? String(key).split(':').slice(1).join(':') : String(key);
-        const idLower = id.toLowerCase();
-        if (idLower.startsWith(lorebookPrefix)) {
-            lorebookKeys.push({ key, id, idLower });
-        }
-    }
-
-    // Pass 1: exact meta.sourceName match (newest createdAt wins if duplicates exist)
-    const exactMetaMatches = lorebookKeys.filter(({ key, id }) => {
-        const meta = getCollectionMeta(key) || getCollectionMeta(id);
-        return meta?.sourceName && meta.sourceName === lorebookName;
-    });
-    if (exactMetaMatches.length > 0) {
-        exactMetaMatches.sort((a, b) => {
-            const ma = getCollectionMeta(a.key) || getCollectionMeta(a.id) || {};
-            const mb = getCollectionMeta(b.key) || getCollectionMeta(b.id) || {};
-            return new Date(mb.createdAt || 0).getTime() - new Date(ma.createdAt || 0).getTime();
-        });
-        return exactMetaMatches[0].key;
-    }
-
-    // Pass 2: boundary-anchored match before trailing timestamp
-    const escaped = sanitizedName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const timestampedRe = /_(?:t)?\d+$/;
-    const boundaryRe = new RegExp(`_${escaped}_(?:t)?\\d+$`);
-    for (const { key, idLower } of lorebookKeys) {
-        if (boundaryRe.test(idLower)) return key;
-    }
-
-    // Pass 3: legacy fallback ONLY for non-timestamped IDs (prevents "World" matching "My_World_2_1700...")
-    const nameNeedle = `_${sanitizedName}`;
-    for (const { key, idLower } of lorebookKeys) {
-        if (!timestampedRe.test(idLower) && (idLower.endsWith(nameNeedle) || idLower.includes(`${nameNeedle}_`))) {
-            return key;
-        }
-    }
-    return null;
-}
-
-/**
- * Check if a lorebook is already vectorized
- * @param {string} lorebookName - Name of the lorebook
- * @param {object} settings - VectFox settings
- * @returns {boolean}
- */
-export function isLorebookVectorized(lorebookName, settings) {
-    return _findLorebookRegistryEntry(lorebookName, settings) !== null;
-}
-
-/**
- * Get vectorization status for all lorebooks
- * @param {string[]} lorebookNames - Array of lorebook names
- * @param {object} settings - VectFox settings
- * @returns {Map<string, boolean>} Map of lorebook name -> is vectorized
- */
-export function getLorebooksVectorizationStatus(lorebookNames, settings) {
-    const statusMap = new Map();
-
-    for (const name of lorebookNames) {
-        statusMap.set(name, isLorebookVectorized(name, settings));
-    }
-
-    return statusMap;
-}
-
-/**
- * Get statistics for vectorized lorebook
- * @param {string} lorebookName - Name of the lorebook
- * @param {object} settings - VectFox settings
- * @returns {Promise<object|null>} Stats object or null if not vectorized
- */
-export async function getLorebookVectorStats(lorebookName, settings) {
-    const registryKey = _findLorebookRegistryEntry(lorebookName, settings);
-    if (!registryKey) return null;
-
-    // Try metadata on the registry key first (preferred), fall back to bare id.
-    const collectionId = String(registryKey).includes(':')
-        ? String(registryKey).split(':').slice(1).join(':')
-        : String(registryKey);
-    const meta = getCollectionMeta(registryKey) || getCollectionMeta(collectionId);
-    if (!meta) return null;
-
-    return {
-        collectionId,
-        sourceName: meta.sourceName,
-        chunkCount: meta.chunkCount || 0,
-        createdAt: meta.createdAt,
-        enabled: isCollectionEnabled(collectionId, settings),
-        strategy: meta.settings?.strategy || 'per_entry',
-        scope: meta.scope || 'character',
-    };
-}
-
-// ============================================================================
-// WORLD INFO UI INTEGRATION
-// ============================================================================
-
-/**
- * Add vector status indicators to world info entries in the UI
- * This function can be called to enhance the WI editor UI
- *
- * @param {string} lorebookName - Name of the current lorebook
- * @param {object[]} entries - World info entries
- * @param {object} settings - VectFox settings
- * @returns {object[]} Enhanced entries with vector status
- */
-export function enhanceWorldInfoEntriesUI(lorebookName, entries, settings) {
-    const isVectorized = isLorebookVectorized(lorebookName, settings);
-
-    if (!isVectorized) {
-        return entries;
-    }
-
-    // Add vector status to each entry
-    return entries.map(entry => ({
-        ...entry,
-        vectorized: true,
-        vectorStatus: {
-            isVectorized: true,
-            canUseSemanticActivation: true,
-            lorebookVectorized: isVectorized
-        }
-    }));
-}
-
-// ============================================================================
 // EXPORT FOR ST INTEGRATION
 // ============================================================================
 
@@ -973,13 +809,9 @@ export async function runLorebookWIDryRun({ chat, testMessage, settings }) {
  * This should be called when VectFox loads
  */
 export function initializeWorldInfoIntegration() {
-    // Make functions available globally for ST to call
+    // Used by the World Info test buttons in ui/ui-manager.js
     window.VectFox_WorldInfo = {
         getSemanticEntries: getSemanticWorldInfoEntries,
-        isLorebookVectorized: isLorebookVectorized,
-        getVectorizationStatus: getLorebooksVectorizationStatus,
-        getVectorStats: getLorebookVectorStats,
-        enhanceEntriesUI: enhanceWorldInfoEntriesUI
     };
 
     if (event_types?.WORLD_INFO_ACTIVATED) {

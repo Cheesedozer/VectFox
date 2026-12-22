@@ -6,7 +6,6 @@
  * All logic is in separate modules - see project guidelines
  *
  * @author Kritblade
- * @version 4.0.0
  * ============================================================================
  */
 
@@ -163,8 +162,8 @@ const defaultSettings = {
     // respectively. Keeping them here would cause the same Object.assign
     // re-introduction loop documented above on the embedding-side keys.
     // Readers: core/api-keys.js helpers.
-    summarize_model: '',              // Model ID for summarization (e.g. 'anthropic/claude-haiku-5.5')
-    summarize_vllm_url: '',           // vLLM base URL for summarization (e.g. 'http://localhost:8000')
+    summarize_model: '',              // Shared LLM model ID (e.g. 'anthropic/claude-haiku-5.5')
+    summarize_vllm_url: '',           // Shared vLLM base URL (e.g. 'http://localhost:8000')
 
     // Hybrid Search fusion settings.
     // A1 (BM25 re-rank, Vectra) reads hybrid_fusion_method/weights when invoked via A2 client-side hybrid.
@@ -238,7 +237,7 @@ const defaultSettings = {
     // ─── Logging (core/log.js) ──────────────────────────────────────────
     // Verbosity dropdown — single noise floor for the whole pipeline.
     // 'off' (default) | 'lifecycle' | 'verbose' | 'trace'. Errors/warnings
-    // always fire regardless. See plans/logging-levels-and-classification.md.
+    // always fire regardless.
     debug_verbosity: 'off',
     // Orthogonal per-subsystem deep-dives, independent of debug_verbosity.
     // Keys must match LOG_DOMAINS in core/log.js. All default off.
@@ -249,7 +248,7 @@ const defaultSettings = {
         agent: false,       // agent-mode planner / per-query hits
     },
     vector_group_embedding_call: true,           // Path-agnostic insert toggle. true = legacy batched POST (1 POST per batch, cheaper, default — proven safe in production wire conditions when paired with hedge). false = parallel-split (1 POST per item, failure-contained, but N× the connection surface area which can amplify upstream routing stalls). Affects every call to insertVectorItems (EventBase ingestion AND content/document vectorization).
-    vector_hedge_after_ms: 20000,                // 0 = hedge disabled. Default 20000 (20s) fires a duplicate request when an embedding POST hasn't returned by the threshold; race-first-wins. Helps multi-upstream gateways (OpenRouter, SiliconFlow via vllm slot) recover from connection-level routing stalls in seconds instead of 120s. Skipped for local providers (ollama/transformers). See plans/embedding-resilience-hedge-and-diagnostics.md §6.
+    vector_hedge_after_ms: 20000,                // 0 = hedge disabled. Default 20000 (20s) fires a duplicate request when an embedding POST hasn't returned by the threshold; race-first-wins. Helps multi-upstream gateways (OpenRouter, SiliconFlow via vllm slot) recover from connection-level routing stalls in seconds instead of 120s. Skipped for local providers (ollama/transformers).
     eventbase_disable_pipeline: false,           // false = pipelined extract↔insert (default, ~35% faster). true = serial (each batch finishes embedding before the next starts extracting; safer on slower vector DB backends). Read-site (eventbase-workflow.js) treats anything except explicit true as pipelined.
     eventbase_custom_prompt: '',                  // Custom extraction prompt (empty = use built-in default)
     // Re-rank weights (sum is normalized to 1.0 at runtime)
@@ -273,14 +272,13 @@ const defaultSettings = {
     // dense+sparse RRF hybrid. A3 (Qdrant) only — Standard backend ignores this.
     // Requires Qdrant 1.13+; falls back gracefully to the JS re-rank pipeline when
     // the route returns an error.
-    // See plans/qdrant-native-eventbase-rerank-formula.md.
     eventbase_native_rerank: true,
 
     // ─── AgentMode (Agentic Retrieval) ──────────────────────────────────
     // Optional LLM planner step that consumes pre-search candidates plus
     // recent chat context and emits 1-4 follow-up queries which fan out in
     // parallel against Qdrant. Purely additive — never replaces the existing
-    // flow. A3 (Qdrant) only. See plans/agentic-retrieval-plan.md.
+    // flow. A3 (Qdrant) only.
     agentic_retrieval_enabled: false,                  // Master toggle (default OFF)
     agentic_gate_enabled: true,                        // Skip planner on short/trivial turns when pre-search is already strong
     agentic_retrieval_provider: '',                    // '' → inherit summarize_provider
@@ -577,7 +575,7 @@ jQuery(async () => {
     // from settings.json to ST secret_state. Runs AFTER the eventbase →
     // summarize copy above so any user who only had eventbase_* set gets
     // the value migrated correctly. Idempotent: empty fields = no-op.
-    // See plans/review-fix.md §H-1 and core/api-keys.js for the full design.
+    // See core/api-keys.js for the full design.
     try {
         await migrateLegacyApiKeys();
     } catch (err) {

@@ -181,6 +181,13 @@ describe('lorebook invalidation hook', () => {
         expect(findLorebookRegistryKey('Unrelated')).toBeNull();
     });
 
+    it('findLorebookRegistryKey avoids substring false positives (World vs My_World_2)', () => {
+        const key = 'qdrant:vf_lorebook_qdrant_user_my_world_2_1700000000000';
+        _state.registry = [key];
+        expect(findLorebookRegistryKey('My World 2')).toBe(key);
+        expect(findLorebookRegistryKey('World')).toBeNull();
+    });
+
     it('schedules a debounced re-index for an already-vectorized book and marks it dirty', async () => {
         vi.useFakeTimers();
         try {

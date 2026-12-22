@@ -19,7 +19,6 @@
 
 import { extension_settings } from '../../../../extensions.js';
 import { saveSettingsDebounced } from '../../../../../script.js';
-import { getBackendFromCollectionId, normalizeBackendForId } from './collection-ids.js';
 import {
     isReformatIdbAvailable,
     idbGetAllCaches,
@@ -261,57 +260,6 @@ export function invalidateReformatCacheForCollections(collectionIds) {
         }
     }
     return result;
-}
-
-/**
- * Purge-all invalidation: deletes every cache entry that was vectorized into
- * the given backend.
- *
- * @param {string} backend - settings.vector_backend value ('standard'|'vectra'|'qdrant')
- * @returns {number} Number of entries invalidated
- */
-export function invalidateAllVectorizedReformatCaches(backend) {
-    _syncLegacyFallback(null);
-    const purgedBackend = normalizeBackendForId(backend) || 'standard';
-    let invalidated = 0;
-
-    for (const [sourceHash, entry] of [..._cacheMap.entries()]) {
-        if (!Array.isArray(entry.vectorizedInto) || entry.vectorizedInto.length === 0) continue;
-        const remaining = entry.vectorizedInto.filter((id) => {
-            const idBackend = getBackendFromCollectionId(id);
-            return idBackend !== null && idBackend !== purgedBackend;
-        });
-        if (remaining.length === 0) {
-            _cacheMap.delete(sourceHash);
-            void idbDeleteCache(sourceHash);
-            if (extension_settings?.vectfox?.reformat_cache?.[sourceHash]) {
-                delete extension_settings.vectfox.reformat_cache[sourceHash];
-            }
-            invalidated++;
-            log.lifecycle(`VectFox: Invalidated Auto-Reformat cache ${sourceHash} — backend '${purgedBackend}' purged`);
-        } else if (remaining.length !== entry.vectorizedInto.length) {
-            entry.vectorizedInto = remaining;
-            void idbPutCache(sourceHash, entry);
-        }
-    }
-    return invalidated;
-}
-
-/**
- * @param {string} sourceHash
- */
-export function deleteReformatCache(sourceHash) {
-    if (!sourceHash) return;
-    const key = String(sourceHash);
-    if (_cacheMap.has(key)) {
-        _cacheMap.delete(key);
-        void idbDeleteCache(key);
-        log.lifecycle(`VectFox: Deleted Auto-Reformat cache for source ${key}`);
-    }
-    if (extension_settings?.vectfox?.reformat_cache?.[key]) {
-        delete extension_settings.vectfox.reformat_cache[key];
-        try { saveSettingsDebounced(); } catch (_) {}
-    }
 }
 
 /**

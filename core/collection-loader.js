@@ -5,7 +5,6 @@
  * Data access layer for managing vector collections and chunks
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 
@@ -15,10 +14,6 @@ import { characters, getRequestHeaders, saveSettingsDebounced, getCurrentChatId 
 import { getSavedHashes } from './core-vector-api.js';
 import {
     isCollectionEnabled,
-    setCollectionEnabled,
-    getChunkMetadata,
-    saveChunkMetadata,
-    deleteChunkMetadata,
     deleteCollectionMeta,
     ensureCollectionMeta,
     getCollectionMeta,
@@ -347,15 +342,6 @@ export async function deleteCollection(collectionId, settings, registryKey = nul
         registryDeleted,
         metadataDeleted,
     };
-}
-
-/**
- * Clears the entire registry (useful for debugging/reset)
- */
-export function clearCollectionRegistry() {
-    extension_settings.vectfox.vectfox_collection_registry = [];
-    log.lifecycle('VectFox: Cleared collection registry');
-    saveSettingsDebounced(); // Persist to disk!
 }
 
 /**
@@ -895,7 +881,6 @@ async function probeCollection(collectionId, settings) {
  * @returns {Promise<string[]>} Array of discovered collection IDs
  */
 async function discoverViaFallback(settings) {
-    const context = getContext();
     const discovered = [];
     const probed = new Set();
 
@@ -945,14 +930,6 @@ async function discoverViaFallback(settings) {
             }
         }
     }
-
-    // 4. Probe for common content type patterns that might exist
-    const contentPatterns = [
-        // Lorebook patterns
-        `${COLLECTION_PREFIXES.VECTFOX_LOREBOOK}`,
-        // Document patterns
-        `${COLLECTION_PREFIXES.VECTFOX_DOCUMENT}`,
-    ];
 
     // Note: Without filesystem access, we can't discover collections with unknown IDs
     // The registry is our primary source of truth for non-current-chat collections

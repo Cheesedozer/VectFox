@@ -6,7 +6,7 @@
  *   - searchLive (MediaWiki cache hydration without writing unselected hits, e621 auto-persist)
  *   - saveAndAddToBasket (persists live hits & protects already-fetched bodies)
  *   - browseCategories & getCategoryPages
- *   - startTitleIndex / resumeTitleIndex (Stop & Keep, hard cancel, busy guard, e621 walk)
+ *   - startTitleIndex (Stop & Keep, hard cancel, busy guard, e621 walk)
  *   - fetchContentForKeys & refreshLegacyPages (action=parse, skipping cached, upgrading v1)
  *   - basket + materializeBasket (deterministic order, redirect canonical dedup, missing count)
  *   - removeLibrary cascade & deriveLibraryIdentity
@@ -122,7 +122,7 @@ function installMediaWikiMock({ gate, redirects = {}, missing = new Set() } = {}
 
 const LIB = 'fandom:testwiki';
 
-describe('startTitleIndex / resumeTitleIndex', () => {
+describe('startTitleIndex', () => {
     it('indexes titles fast, persists checkpoints, updates the local index, and completes', async () => {
         installMediaWikiMock();
         const added = [];
@@ -154,7 +154,7 @@ describe('startTitleIndex / resumeTitleIndex', () => {
         expect(keys).toEqual([store.pageKey(LIB, 'Gamma')]);
     });
 
-    it('Stop & Keep persists a checkpoint and resumeTitleIndex finishes without duplicates', async () => {
+    it('Stop & Keep persists a checkpoint and a second startTitleIndex finishes without duplicates', async () => {
         installMediaWikiMock();
         const { library: connected } = await svc.connectWiki('https://testwiki.fandom.com');
         const off = svc.on('pages-added', () => {
@@ -169,7 +169,7 @@ describe('startTitleIndex / resumeTitleIndex', () => {
         expect(library.enumComplete).toBe(false);
         expect(library.titleCount).toBe(2);
 
-        const resumed = await svc.resumeTitleIndex(LIB);
+        const resumed = await svc.startTitleIndex(LIB);
         expect(resumed).toMatchObject({ count: 1, stopped: false, complete: true });
 
         library = await svc.getLibrary(LIB);
@@ -202,7 +202,7 @@ describe('startTitleIndex / resumeTitleIndex', () => {
         const running = svc.startTitleIndex(connected.id);
         await firstBatch;
 
-        await expect(svc.resumeTitleIndex(LIB)).rejects.toMatchObject({ code: 'busy' });
+        await expect(svc.startTitleIndex(LIB)).rejects.toMatchObject({ code: 'busy' });
 
         release();
         const result = await running;

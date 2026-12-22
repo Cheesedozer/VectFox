@@ -13,7 +13,6 @@
 import { describe, it, expect } from 'vitest';
 import {
     getAgenticPlannerPrompt,
-    getDefaultSummarizePrompt,
     getEventBaseExtractionPrompt,
     buildPlannerUserMessage,
 } from '../core/prompts-i18n.js';
@@ -21,12 +20,11 @@ import {
 const MODES = ['intl', 'jieba', 'jieba_tw', 'tiny_segmenter', 'korean', 'others'];
 const GETTERS = {
     planner: getAgenticPlannerPrompt,
-    summarize: getDefaultSummarizePrompt,
     extraction: getEventBaseExtractionPrompt,
 };
 
 // ---------------------------------------------------------------------------
-// Mode resolution — shared across all three prompt families
+// Mode resolution — shared across both prompt families
 // ---------------------------------------------------------------------------
 
 describe('prompt mode resolution', () => {
@@ -94,36 +92,6 @@ describe('getAgenticPlannerPrompt', () => {
         for (const mode of MODES) {
             expect(getAgenticPlannerPrompt(mode)).not.toContain('{{text}}');
         }
-    });
-});
-
-// ---------------------------------------------------------------------------
-// Summarize prompts
-// ---------------------------------------------------------------------------
-
-describe('getDefaultSummarizePrompt', () => {
-    it('ends with the {{text}} slot that summarizeText() substitutes', () => {
-        for (const mode of MODES) {
-            const p = getDefaultSummarizePrompt(mode);
-            expect(p).toContain('{{text}}');
-            expect(p.endsWith('{{text}}')).toBe(true);
-        }
-    });
-
-    it('exposes exactly one {{text}} slot (String.replace only swaps the first)', () => {
-        for (const mode of MODES) {
-            expect(getDefaultSummarizePrompt(mode).match(/\{\{text\}\}/g)).toHaveLength(1);
-        }
-    });
-
-    it('pins each variant to its output language', () => {
-        expect(getDefaultSummarizePrompt('intl')).toContain('Write in English');
-        expect(getDefaultSummarizePrompt('jieba')).toContain('以简体中文撰写');
-        expect(getDefaultSummarizePrompt('jieba_tw')).toContain('以繁體中文撰寫');
-        expect(getDefaultSummarizePrompt('tiny_segmenter')).toContain('日本語で記述する');
-        expect(getDefaultSummarizePrompt('korean')).toContain('한국어로 작성하세요');
-        // 'others' is English-bodied but instructs language mirroring.
-        expect(getDefaultSummarizePrompt('others')).toContain('Write in the same language as the story excerpt');
     });
 });
 

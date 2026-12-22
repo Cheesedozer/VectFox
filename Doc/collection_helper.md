@@ -437,13 +437,12 @@ The auto-sync start marker is stamped *once* at enable time and never advances a
 | `clearVectorizationTip(chatUUID)` | [eventbase-store.js:59](../core/eventbase-store.js#L59) | Call when deleting or clearing EventBase for a chat (parity with `clearAutoSyncMarker`). |
 | `ensureVectorizationTip(chatUUID, collectionId, settings)` | [eventbase-store.js:74](../core/eventbase-store.js#L74) | Async. Returns cached tip immediately on hit; probes backend once on session-cold miss, populates cache, returns value. Returns `null` when collection has no events. Called by `getChatAutoSyncStatus`. |
 
-### Last-used window size — window-size-change detection for Continue
+### Last-used window size — diagnostic
 
-Persists the `windowSize` that was in effect when auto-sync last ran successfully. Used by the Continue modal to detect a window-size change since the last extraction (the modal is planned for deletion by §10 / C4 of the autosync plan, but `getLastUsedWindowSize` will remain as a diagnostic).
+Persists the `windowSize` of the last successful extraction run. Nothing reads it back; the Continue modal that used it was replaced by coverage-marker continuation, and the value stays in the saved settings as a diagnostic.
 
 | Function | File:Line | Notes |
 |---|---|---|
-| `getLastUsedWindowSize(chatUUID)` | [eventbase-store.js:367](../core/eventbase-store.js#L367) | Reads from `extension_settings.vectfox.eventbase_last_used_window_size[chatUUID]`. Returns `undefined` when no prior run. |
 | `setLastUsedWindowSize(chatUUID, windowSize)` | [eventbase-store.js:377](../core/eventbase-store.js#L377) | Stamped by `runEventBaseIngestion` after a successful run with `windowsProcessed > 0`. Do not call from application code. |
 
 ### Collection resolver — find the EventBase collection for a chat

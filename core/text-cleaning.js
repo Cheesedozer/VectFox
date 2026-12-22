@@ -6,7 +6,6 @@
  * Strips HTML, metadata blocks, and custom tags before chunking.
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 
@@ -329,7 +328,7 @@ export function saveCleaningSettings(settings) {
     }
     extension_settings.vectfox.cleaning = settings;
     // Every settings mutator (addCustomPattern, updateCustomPattern,
-    // removeCustomPattern, toggleBuiltinPattern, importPatterns, and both UI
+    // removeCustomPattern, importPatterns, and both UI
     // call sites) ends here — but several of them fetch the settings object,
     // mutate an array ON it in place (e.g. addCustomPattern's
     // `settings.customPatterns.push(...)`), then call this with that SAME
@@ -586,24 +585,6 @@ export function updateCustomPattern(id, updates) {
 export function removeCustomPattern(id) {
     const settings = getCleaningSettings();
     settings.customPatterns = (settings.customPatterns || []).filter(p => p.id !== id);
-    saveCleaningSettings(settings);
-}
-
-/**
- * Toggles a builtin pattern
- * @param {string} id - Builtin pattern ID
- * @param {boolean} enabled - Whether to enable
- */
-export function toggleBuiltinPattern(id, enabled) {
-    const settings = getCleaningSettings();
-    settings.enabledBuiltins = settings.enabledBuiltins || [];
-
-    if (enabled && !settings.enabledBuiltins.includes(id)) {
-        settings.enabledBuiltins.push(id);
-    } else if (!enabled) {
-        settings.enabledBuiltins = settings.enabledBuiltins.filter(x => x !== id);
-    }
-
     saveCleaningSettings(settings);
 }
 

@@ -28,7 +28,6 @@ import {
     DEFAULT_BASE_WEIGHT,
     extractLorebookKeywords,
     extractTextKeywords,
-    extractTextKeywordsSimple,
     extractChatKeywords,
     extractBM25Keywords,
     getOverfetchAmount,
@@ -219,6 +218,12 @@ describe('extractLorebookKeywords', () => {
 // ============================================================================
 
 describe('extractTextKeywords', () => {
+    it('returns nothing for an unknown extraction level instead of throwing', () => {
+        const options = { level: 'no-such-level' };
+        expect(extractTextKeywords('Dragons guard the castle', options)).toEqual([]);
+        expect(extractBM25Keywords('Dragons guard the castle', options)).toEqual([]);
+    });
+
     it('should return empty array for null/undefined/empty text', () => {
         expect(extractTextKeywords(null)).toEqual([]);
         expect(extractTextKeywords(undefined)).toEqual([]);
@@ -368,30 +373,6 @@ describe('extractTextKeywords', () => {
         const texts = keywords.map(k => k.text);
         expect(texts).toContain('abilities');
         expect(texts).not.toContain('abiliti');
-    });
-});
-
-// ============================================================================
-// extractTextKeywordsSimple Tests
-// ============================================================================
-
-describe('extractTextKeywordsSimple', () => {
-    it('should return array of strings only', () => {
-        const text = 'Dragon dragon dragon wizard wizard castle';
-        const keywords = extractTextKeywordsSimple(text, { level: 'aggressive' });
-
-        expect(Array.isArray(keywords)).toBe(true);
-        for (const kw of keywords) {
-            expect(typeof kw).toBe('string');
-        }
-    });
-
-    it('should return same keywords as extractTextKeywords but as strings', () => {
-        const text = 'Dragon dragon dragon wizard wizard castle';
-        const weightedKeywords = extractTextKeywords(text, { level: 'aggressive' });
-        const simpleKeywords = extractTextKeywordsSimple(text, { level: 'aggressive' });
-
-        expect(simpleKeywords).toEqual(weightedKeywords.map(k => k.text));
     });
 });
 

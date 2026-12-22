@@ -48,7 +48,6 @@ vi.mock('../backends/backend-manager.js', () => ({
         insertVectorItems: vi.fn(async () => {}),
         deleteVectorItems: vi.fn(async () => {}),
         purgeVectorIndex: vi.fn(async () => {}),
-        purgeAllVectorIndexes: vi.fn(async () => {}),
         updateChunkText: vi.fn(async () => ({ ok: true })),
         updateChunkMetadata: vi.fn(async () => ({ ok: true })),
     })),
@@ -65,7 +64,6 @@ vi.mock('../backends/backend-manager.js', () => ({
 }));
 
 vi.mock('../core/reformat-store.js', () => ({
-    invalidateAllVectorizedReformatCaches: vi.fn(),
 }));
 
 import {
@@ -73,7 +71,6 @@ import {
     insertVectorItems,
     deleteVectorItems,
     purgeVectorIndex,
-    purgeAllVectorIndexes,
     updateChunkText,
     updateChunkMetadata,
     clearSavedHashesMetaCache,
@@ -231,19 +228,6 @@ describe('getSavedHashes(..., true) cache — invalidation on writes', () => {
         listChunksSpy.mockResolvedValueOnce({ items: [] });
         await getSavedHashes('col1', settings, true);
         expect(listChunksSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('purgeAllVectorIndexes invalidates every collection\'s cache', async () => {
-        await warmCache('col1');
-        await warmCache('col2');
-        listChunksSpy.mockClear();
-
-        await purgeAllVectorIndexes(settings);
-
-        listChunksSpy.mockResolvedValue({ items: [] });
-        await getSavedHashes('col1', settings, true);
-        await getSavedHashes('col2', settings, true);
-        expect(listChunksSpy).toHaveBeenCalledTimes(2);
     });
 
     it('updateChunkText invalidates the collection\'s cache', async () => {

@@ -6,7 +6,6 @@
  * old ad-hoc mix of `console.log` + scattered debug-flag checks
  * (`eventbase_debug_logging`, `debug_vectorizing_log`, etc.).
  *
- * Spec: plans/logging-levels-and-classification.md
  *
  * Levels are chosen by CALL FREQUENCY, not by topic:
  *   error / warn          — always on, never gated

@@ -7,7 +7,6 @@
  * Right panel: full details of selected chunk
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 
@@ -107,7 +106,7 @@ function isLorebookCollection() {
 // Phase B (read-source refactor): the vector backend payload is the source of truth for
 // per-chunk fields. These are the ONLY fields still persisted to extension_settings on save
 // — genuinely client-only state with no backend payload representation. Everything else goes
-// to the backend via updateChunkMetadata. See plans/chunk-metadata-read-source-fix.md.
+// to the backend via updateChunkMetadata.
 const CLIENT_ONLY_CHUNK_FIELDS = ['summaries'];
 
 /**
@@ -135,8 +134,8 @@ function getChunkData(chunk) {
     const dbMeta = chunk.metadata || {};
 
     // Backend (Vectra/Qdrant payload) is the source of truth; extension_settings is a legacy
-    // fallback for entries the backend lacks (e.g. pre-fix text-edited chunks — see
-    // plans/chunk-metadata-read-source-fix.md). pick: first non-null wins. pickStr: also
+    // fallback for entries the backend lacks (e.g. pre-fix text-edited chunks).
+    // pick: first non-null wins. pickStr: also
     // treats '' as absent so an empty string means "use fallback", not "explicitly blank".
     const pick = (a, b) => (a !== undefined && a !== null ? a : b);
     const pickStr = (a, b) => (a !== undefined && a !== null && a !== '' ? a : b);
@@ -272,7 +271,7 @@ async function saveAllChanges() {
             // per-chunk fields (name/context/xmlTag/position/depth/keywords/conditions/
             // enabled/chunkLinks). Only genuinely client-only state — dual-vector
             // `summaries`, which has no backend payload field — is persisted to
-            // extension_settings. See plans/chunk-metadata-read-source-fix.md (W1).
+            // extension_settings.
             const clientOnly = {};
             for (const k of CLIENT_ONLY_CHUNK_FIELDS) {
                 if (k in updates) clientOnly[k] = updates[k];

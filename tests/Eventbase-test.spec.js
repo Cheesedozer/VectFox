@@ -3933,13 +3933,6 @@ test('TEST 022 — Standard+plugin: context/xmlTag wrapping + condition filter t
 
             // Phase 1c — does the actual injection wrap the chunk?
             let inj = await dryInject();
-            // DIAG: inspect the chunk mid-pipeline (window.VectFox_LastSearch is set after the
-            // links stage, before dedup). Tells us if metadata.context survived into the pipeline.
-            {
-                const ls = (window.VectFox_LastSearch?.chunks) || [];
-                const lc = ls.find(c => String(c.hash) === String(hash)) || ls[0];
-                console.log(`${TEST} [DIAG] LastSearch chunk: found=${!!lc}, metadata.context=${JSON.stringify(lc?.metadata?.context)}, metadata.xmlTag=${JSON.stringify(lc?.metadata?.xmlTag)}, metaKeys=${lc?.metadata ? Object.keys(lc.metadata).join(',') : 'n/a'}`);
-            }
             const wrapped = inj.includes(`<${TAG}>`) && inj.includes(`</${TAG}>`) && inj.includes(CTX) && inj.includes(SENTINEL);
             if (!wrapped) {
                 console.error(`${TEST} [FAIL] Phase 1c: injection not wrapped despite query returning the override — hasTag=${inj.includes(`<${TAG}>`)}, hasCtx=${inj.includes(CTX)}, hasSentinel=${inj.includes(SENTINEL)}. Preview: ${inj.slice(0, 300)}`);

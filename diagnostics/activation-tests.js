@@ -7,7 +7,6 @@
  * Returns individual test results for each condition type
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 

@@ -6,7 +6,6 @@
  * Keeps index.js clean and lean
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 
@@ -598,7 +597,7 @@ export function renderSettings(containerId, settings, callbacks) {
                                         <input id="VectFox_eventbase_native_rerank" type="checkbox" />
                                         <span>Push EventBase re-rank to Qdrant</span>
                                     </label>
-                                    <small class="VectFox_hint">A3 (Qdrant) only. Computes importance/persist/recency weighted scoring inside Qdrant via a formula query, in the same /query call as the dense+sparse hybrid. Anchor boost and pairwise dedup still run locally. Requires Qdrant 1.13+; falls back gracefully when unavailable. Re-tune the cosine weight if recall changes — see plans/qdrant-native-eventbase-rerank-formula.md.</small>
+                                    <small class="VectFox_hint">A3 (Qdrant) only. Computes importance/persist/recency weighted scoring inside Qdrant via a formula query, in the same /query call as the dense+sparse hybrid. Anchor boost and pairwise dedup still run locally. Requires Qdrant 1.13+; falls back gracefully when unavailable. Re-tune the cosine weight if recall changes.</small>
                                 </div>
 
                                 <div style="margin-top: 12px;">
@@ -3765,7 +3764,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     // The remaining domain deep-dives (qdrant / standard / injection / rerank)
     // ship in Phase 2 when their read sites migrate — until then their old
     // checkboxes below (Injection / Qdrant / Compare re-rank) stay on the old
-    // flags so they keep working. See plans/logging-levels-and-classification.md.
+    // flags so they keep working.
     const _ensureDebugDomain = (target = getSettings()) => {
         if (!target.debug_domain || typeof target.debug_domain !== 'object') {
             target.debug_domain = {};
@@ -3824,10 +3823,9 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         });
 
     // Hedge toggle — boolean UI maps to a millisecond threshold so power users can tune
-    // via devtools without code changes. Checked → 15000ms (vetted default). Unchecked → 0
+    // via devtools without code changes. Checked → 20000ms (vetted default). Unchecked → 0
     // (off). The actual hedge logic lives in core-vector-api.js callWithHedge(); the gating
     // in insertVectorItems skips local providers regardless of this checkbox.
-    // See plans/embedding-resilience-hedge-and-diagnostics.md §6 for the full design.
     const HEDGE_DEFAULT_THRESHOLD_MS = 20000;
     $('#VectFox_vector_hedge_enabled')
         .prop('checked', (Number(settings.vector_hedge_after_ms) || 0) > 0)

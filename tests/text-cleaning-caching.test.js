@@ -28,7 +28,6 @@ import {
     getActivePatterns,
     saveCleaningSettings,
     addCustomPattern,
-    toggleBuiltinPattern,
     cleanText,
 } from '../core/text-cleaning.js';
 
@@ -62,15 +61,6 @@ describe('getActivePatterns caching', () => {
         expect(after).not.toBe(before);
         expect(after).toHaveLength(1);
         expect(after[0].pattern).toBe('bar');
-    });
-
-    it('toggleBuiltinPattern invalidates the cache', () => {
-        saveCleaningSettings({ selectedPreset: 'custom', enabledBuiltins: [], customPatterns: [] });
-        expect(getActivePatterns().some(p => p.id === 'strip_font_tags')).toBe(false);
-
-        toggleBuiltinPattern('strip_font_tags', true);
-
-        expect(getActivePatterns().some(p => p.id === 'strip_font_tags')).toBe(true);
     });
 
     it('a wholesale replacement of extension_settings.vectfox.cleaning is picked up even without saveCleaningSettings', () => {

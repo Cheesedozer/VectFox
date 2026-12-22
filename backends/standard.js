@@ -21,7 +21,6 @@
  * !! DO NOT add any unconditional plugin calls here !!
  *
  * @author VectFox
- * @version 3.1.0
  * ============================================================================
  */
 
@@ -620,52 +619,6 @@ export class StandardBackend extends VectorBackend {
     }
 
     /**
-     * Query multiple collections
-     * Uses native ST API
-     */
-    async queryMultipleCollections(collectionIds, searchText, topK, threshold, settings, queryVector = null) {
-        const requestBody = {
-            collectionIds: collectionIds,
-            searchText: searchText,
-            topK: topK,
-            threshold: threshold,
-            ...getEmbeddingRequestParams(settings),
-        };
-
-        if (queryVector) {
-            requestBody.embeddings = { [searchText]: queryVector };
-        }
-
-        const response = await fetch('/api/vector/query-multi', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-            body: JSON.stringify(requestBody),
-        });
-
-        if (!response.ok) {
-            // Fallback: query each collection individually
-            log.warn('VectFox: query-multi failed, falling back to individual queries');
-            const results = {};
-            const errors = [];
-            for (const collectionId of collectionIds) {
-                try {
-                    results[collectionId] = await this.queryCollection(collectionId, searchText, topK, settings, queryVector);
-                } catch (e) {
-                    log.error(`VectFox: Query failed for collection ${collectionId}:`, e.message);
-                    errors.push(`${collectionId}: ${e.message}`);
-                    results[collectionId] = { hashes: [], metadata: [], error: e.message };
-                }
-            }
-            if (errors.length > 0) {
-                log.error(`VectFox: ${errors.length} collection(s) failed to query:`, errors);
-            }
-            return results;
-        }
-
-        return await response.json();
-    }
-
-    /**
      * Purge (delete) a collection
      * Uses native ST API
      */
@@ -794,26 +747,6 @@ export class StandardBackend extends VectorBackend {
         if (!response.ok) {
             const errorBody = await response.text().catch(() => 'No response body');
             throw new Error(`Failed to purge collection: ${response.status} ${response.statusText} - ${errorBody}`);
-        }
-    }
-
-    async purgeFileVectorIndex(collectionId, settings) {
-        return this.purgeVectorIndex(collectionId, settings);
-    }
-
-    /**
-     * Purge all vector indexes
-     * Uses native ST API
-     */
-    async purgeAllVectorIndexes(settings) {
-        const response = await fetch('/api/vector/purge-all', {
-            method: 'POST',
-            headers: getRequestHeaders(),
-        });
-
-        if (!response.ok) {
-            const errorBody = await response.text().catch(() => 'No response body');
-            throw new Error(`Failed to purge all: ${response.status} ${response.statusText} - ${errorBody}`);
         }
     }
 

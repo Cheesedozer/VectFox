@@ -8,7 +8,6 @@
  * - Using embedding similarity with emotion descriptions
  *
  * @author VectFox
- * @version 1.0.0
  * ============================================================================
  */
 

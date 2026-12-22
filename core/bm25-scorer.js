@@ -12,7 +12,6 @@
  *
  * Based on research showing BM25+ outperforms standard BM25 for long documents.
  *
- * @version 2.0.0
  * ============================================================================
  */
 
@@ -660,31 +659,6 @@ export class BM25Scorer {
         return scores.slice(0, topK);
     }
 
-    /**
-     * Score specific documents (by indices) against a query
-     * Useful when you already have candidates from vector search
-     *
-     * @param {string} query - Search query
-     * @param {Array<number>} indices - Document indices to score
-     * @returns {Map<number, number>} Map of index -> BM25 score
-     */
-    scoreDocumentSubset(query, indices) {
-        const queryTokens = tokenize(query);
-        const scores = new Map();
-
-        if (queryTokens.length === 0) {
-            return scores;
-        }
-
-        for (const idx of indices) {
-            if (idx >= 0 && idx < this.totalDocs) {
-                const score = this.scoreDocument(queryTokens, idx);
-                scores.set(idx, score);
-            }
-        }
-
-        return scores;
-    }
 }
 
 /**

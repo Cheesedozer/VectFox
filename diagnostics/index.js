@@ -6,7 +6,6 @@
  * Every potential failure point needs a check and fix here
  *
  * @author Kritblade
- * @version 3.3.1
  * ============================================================================
  */
 

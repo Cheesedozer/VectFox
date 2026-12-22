@@ -140,7 +140,7 @@ import {
 } from '../core/keyword-boost.js';
 import { BM25Scorer, applyBM25Scoring } from '../core/bm25-scorer.js';
 import { encodeSparseDocument, hashToken } from '../core/sparse-vector-encoder.js';
-import { getSemanticWorldInfoEntries, runLorebookWIDryRun, isLorebookVectorized } from '../core/world-info-integration.js';
+import { getSemanticWorldInfoEntries, runLorebookWIDryRun } from '../core/world-info-integration.js';
 import { detectLorebookRenames } from '../core/lorebook-rename-detector.js';
 import { StandardBackend } from '../backends/standard.js';
 import { QdrantBackend } from '../backends/qdrant.js';
@@ -516,14 +516,6 @@ describe('Lorebook vectorization & Semantic WI fixes', () => {
                 { id: '3', name: 'RenamedBook', sourceName: 'RenamedBook', sourceType: 'select' },
             ]);
             expect(mismatches.map(m => m.sourceName)).toEqual(['RenamedBook']);
-        });
-
-        it('isLorebookVectorized avoids substring false positives (World vs My_World_2)', () => {
-            const settings = {
-                vectfox_collection_registry: ['qdrant:vf_lorebook_qdrant_user_my_world_2_1700000000000'],
-            };
-            expect(isLorebookVectorized('My World 2', settings)).toBe(true);
-            expect(isLorebookVectorized('World', settings)).toBe(false);
         });
 
         it('StandardBackend.queryCollection honors explicit thresholdOverride over global score_threshold', async () => {

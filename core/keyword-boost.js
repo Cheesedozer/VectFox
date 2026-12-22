@@ -26,7 +26,6 @@ import { log } from './log.js';
  *   The boost above 1.0 is added together:
  *     - "magic" (1.5x) + "divine" (2.0x) = 1 + 0.5 + 1.0 = 2.5x total boost
  *
- * @version 4.0.0
  * ============================================================================
  */
 
@@ -74,13 +73,6 @@ const FREQUENCY_WEIGHT_INCREMENT = 0.1;
 
 /** Maximum weight cap (prevent runaway weights) */
 const MAX_KEYWORD_WEIGHT = 3.0;
-
-/**
- * Balanced scan cap when summarization is enabled.
- * Derived from a typical English summarized chunk (~1328 chars) + 20% buffer.
- */
-// for some reason, bigger value speed up retrival
-const SUMMARY_BALANCED_HEADER_SIZE = 5000;
 
 const CJK_CHAR_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF\u3040-\u309F\u30A0-\u30FF]/;
 
@@ -202,24 +194,6 @@ function resolveDisplayText(stem, surfaceForms) {
         if (count > bestCount) { bestForm = form; bestCount = count; }
     }
     return bestForm;
-}
-
-function isSummarizationEnabled(settings) {
-    return ['openrouter', 'vllm'].includes(String(settings?.summarize_provider || 'openrouter'));
-}
-
-function getEffectiveHeaderSize(config, level, settings) {
-    if (!config?.headerSize) return null;
-
-    // Keep existing behavior for non-summarized content.
-    if (!isSummarizationEnabled(settings)) return config.headerSize;
-
-    // Summarized text is denser and shorter; cap balanced scan to reduce noise/over-scan.
-    if (level === 'balanced') {
-        return Math.min(config.headerSize, SUMMARY_BALANCED_HEADER_SIZE);
-    }
-
-    return config.headerSize;
 }
 
 // Locale-union stop-word Set (allowlist deletions applied), memoized per CJK
@@ -412,7 +386,7 @@ export function extractTextKeywords(text, options = {}) {
     const level = options.level || DEFAULT_EXTRACTION_LEVEL;
     const baseWeight = options.baseWeight || DEFAULT_BASE_WEIGHT;
     const config = EXTRACTION_LEVELS[level];
-    const effectiveHeaderSize = getEffectiveHeaderSize(config, level, options.settings);
+    const effectiveHeaderSize = config?.headerSize;
 
     // If extraction is disabled, return empty
     if (!config || !config.enabled) {
@@ -526,16 +500,6 @@ export function extractTextKeywords(text, options = {}) {
     }
 
     return result;
-}
-
-/**
- * Simple string array version for backwards compatibility
- * @param {string} text - Text to extract from
- * @param {object} options - Extraction options
- * @returns {string[]} Array of keyword strings
- */
-export function extractTextKeywordsSimple(text, options = {}) {
-    return extractTextKeywords(text, options).map(kw => kw.text);
 }
 
 /**
@@ -689,7 +653,7 @@ export function extractBM25Keywords(text, options = {}) {
     // Get extraction level config
     const level = options.level || DEFAULT_EXTRACTION_LEVEL;
     const config = EXTRACTION_LEVELS[level];
-    const effectiveHeaderSize = getEffectiveHeaderSize(config, level, options.settings);
+    const effectiveHeaderSize = config?.headerSize;
 
     // If extraction is disabled, return empty
     if (!config || !config.enabled) return [];
@@ -1213,7 +1177,7 @@ export function extractCorpusKeywords(text, options = {}) {
     const config = EXTRACTION_LEVELS[level];
     if (!config || !config.enabled) return [];
 
-    const effectiveHeaderSize = getEffectiveHeaderSize(config, level, options.settings);
+    const effectiveHeaderSize = config?.headerSize;
     const stopwords = getCombinedStopwords(options.settings);
     const cjkTokenizerMode = getCjkTokenizerMode();
     const isJapaneseMode = cjkTokenizerMode === CJK_TOKENIZER_MODES.tiny_segmenter;
@@ -1381,5 +1345,3 @@ export function extractCorpusKeywords(text, options = {}) {
 
     return finalResults;
 }
-
-
