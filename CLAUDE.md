@@ -41,6 +41,21 @@ Three rules still apply:
   retrieval), `eventbase-windows.js` (which windows to extract) and
   `eventbase-batches.js` (extract, insert, mark). `tests/eventbase-workflow.test.js`
   tests them together through the public functions.
+- **EventBase retrieval is two files:** `eventbase-retrieval.js` (queries and
+  the order of steps, `retrieveEvents`) and `eventbase-ranking.js` (filter,
+  score, de-duplicate; no I/O). `tests/eventbase-retrieval.test.js` tests them
+  together; its "known defects" block pins the first two below on purpose.
+- **Open retrieval defects:**
+  - On Standard without the plugin there are no similarity scores (all 0), so
+    any `eventbase_min_similarity` above 0 drops every event. The default is
+    0.60, so new installs inject no events.
+  - On Standard with the plugin, an event found by both queries is kept with
+    the better *blended* score, and the floor then checks that copy's cosine,
+    which can be the lower of the two.
+  - The 0.60 default applies to every embedding model until a preset is
+    chosen, though `recommendedMinSimilarityForModel` wants 0 for local ones.
+  - `retrieveEvents` ignores the `queryVector` it is given, so EventBase
+    still embeds its query itself.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
@@ -110,8 +125,8 @@ Three rules still apply:
 - **Shared per-turn embedding (`embedQueryOnce`, `core/core-vector-api.js`):**
   Calls Similharity `/get-embedding` once per turn (accepts both `vector` and
   legacy `embedding` response fields; memoizes `404/405/501` fallback) and
-  reuses the dense vector across EventBase, ChunkBase, World Info, and Agent
-  Mode `lore_queries`.
+  reuses the dense vector across ChunkBase, World Info, and Agent Mode
+  `lore_queries` (not EventBase yet, see above).
 - **EventBase Auto-Sync & Last-N (`core/eventbase-autosync.js`,
   `core/eventbase-last-n-injection.js`):** Auto-Sync window
   (`eventbase_autosync_window_turns`) is independent of backfill window sliders
@@ -207,7 +222,6 @@ the exports `collection-ids.js` imports.
 
 | Lines | Function |
 |---|---|
-| 366 | `eventbase-retrieval.js` `retrieveEvents` |
 | 321 | `content-vectorization.js` `vectorizeContent` |
 | 311 | `chat-vectorization.js` `rearrangeChat` |
 | 259 | `api-keys.js` `migrateLegacyApiKeys` (transient; deletion candidate) |
