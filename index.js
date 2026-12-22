@@ -67,7 +67,7 @@ export function recommendedMinSimilarityForModel(modelId) {
 const defaultSettings = {
     // Core vector settings
     source: 'transformers',
-    vector_backend: 'qdrant', // Backend: 'standard' (ST Vectra) | 'qdrant'
+    vector_backend: 'standard', // Backend: 'standard' (ST Vectra, needs no setup) | 'qdrant'
     qdrant_host: 'localhost',
     qdrant_port: 6333,
     qdrant_url: '',
@@ -474,6 +474,10 @@ jQuery(async () => {
     // Load saved settings
     if (!extension_settings.vectfox) {
         extension_settings.vectfox = structuredClone(defaultSettings);
+    } else if (extension_settings.vectfox.vector_backend === undefined) {
+        // Profiles saved before the default became 'standard' were running on
+        // Qdrant, so keep them there instead of hiding their collections.
+        extension_settings.vectfox.vector_backend = 'qdrant';
     }
 
     // Migrate old scattered enabled keys to new collections structure
@@ -700,7 +704,7 @@ jQuery(async () => {
 
     // Warn when the Similharity plugin is older than this VectFox needs.
     // Newer plugin versions are fine.
-    const SIMILHARITY_MIN_VERSION = '3.3.1';
+    const SIMILHARITY_MIN_VERSION = '3.4.0';
     (async () => {
         try {
             const resp = await fetch('/api/plugins/similharity/version');
