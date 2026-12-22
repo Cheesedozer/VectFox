@@ -1,0 +1,74 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  host:
+    name: Loads in ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # SillyBunny staging changes often, so a failure there warns but does not fail the workflow.
+    continue-on-error: ${{ matrix.warn-only }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: SillyTavern release
+            repository: SillyTavern/SillyTavern
+            ref: release
+            warn-only: false
+          - name: SillyBunny staging
+            repository: SillyBunnyTeam/SillyBunny
+            ref: staging
+            warn-only: true
+    env:
+      HOST_DIR: ${{ github.workspace }}/host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.repository }}
+          ref: ${{ matrix.ref }}
+          path: host
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check that every host import exists
+        run: npx vitest run tests/import-integrity.test.js
+      - name: Install host dependencies
+        working-directory: host
+        run: npm ci --omit=dev --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - name: Load VectFox in the host
+        run: npm run test:smoke

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Lorebook entry conditions now work.** Activation rules set on lorebook entries in the Entry Viewer were silently ignored during semantic lorebook retrieval; they now decide whether an entry is injected, including activation limits and cooldowns. Entries with rules that don't match will stop appearing.
+- **Entry Viewer rules mean what they say.** Message count rules using "more than", "at most", "fewer than" or "exactly" were all treated as "at least", "solo chats only" was treated as "group chats only", and a 0% random chance was treated as 50%.
+- **New installs start on Standard (Basic Mode)**, which needs no plugin or Qdrant server. Existing profiles keep their current backend.
+- **The Similharity update warning now asks for v3.4.0**, the version the relevance floor needs.
+- **Tests run on GitHub.** Unit tests, plus a check that VectFox loads in SillyTavern release and SillyBunny staging, run on every pull request and push to `main`.
+
 ## 4.5.0
 
 ### Database Browser & Entry Viewer (Chunk Visualizer) Redesign

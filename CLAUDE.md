@@ -27,6 +27,16 @@ Three rules still apply:
 
 ## 1. Known defects & active design notes
 
+- **Semantic lorebook retrieval runs one message behind.**
+  `world-info-integration.js` retrieves on `GENERATION_STARTED`, which both
+  SillyTavern and SillyBunny emit before adding the message being sent to the
+  chat, so its query and its entry conditions see the previous message.
+  `GENERATION_AFTER_COMMANDS` is no fix: SillyTavern emits it before the
+  message is added too. The generate interceptor (`rearrangeChat`) runs after.
+- **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
+  tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
+  checkout> npm run test:smoke` loads VectFox in that host. CI
+  (`.github/workflows/tests.yml`) runs both; SillyBunny staging only warns.
 - **Three different "is this CJK?" tests.** `core/summarizer.js:~176` divides
   by `text.length` (> 0.1); `core/eventbase-extractor.js` `_detectScript`
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
