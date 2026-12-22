@@ -128,7 +128,8 @@ globalThis.toastr = {
 
 import { prepareLorebookContent } from '../core/lorebook-content-preparer.js';
 import { chunkText } from '../core/chunking.js';
-import { vectorizeContent, enrichChunks } from '../core/content-vectorization.js';
+import { vectorizeContent } from '../core/content-vectorization.js';
+import { enrichChunks } from '../core/content-chunks.js';
 import {
     extractLorebookKeywords,
     extractTextKeywords,
@@ -220,6 +221,7 @@ describe('Lorebook vectorization & Semantic WI fixes', () => {
             expect(inserted[2].keywords.map(k => k.text)).toContain('beta');
             expect(inserted[0].text).toBe('Para A1.');
             expect(inserted[2].text).toBe('Para B1.');
+            expect(inserted.map(c => [c.metadata.chunkIndex, c.metadata.totalChunks])).toEqual([[0, 3], [1, 3], [2, 3]]);
         });
 
         it('moves entry title into metadata.name without leaving # Title in per_entry chunk text, and still extracts single-word titles as keywords', async () => {

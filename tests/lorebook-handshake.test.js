@@ -74,6 +74,7 @@ import { extension_settings } from '../../../../extensions.js';
 import { loadWorldInfo } from '../../../../world-info.js';
 import { deleteCollection } from '../core/collection-loader.js';
 import { vectorizeContent } from '../core/content-vectorization.js';
+import { resolveBackendForCollection } from '../core/collection-ids.js';
 import { resolveLiveEntries } from '../core/world-info-integration.js';
 import {
     invalidateLorebook,
@@ -258,6 +259,24 @@ describe('lorebook invalidation hook', () => {
         expect(vectorizeContent.mock.calls[0][0].settings).toMatchObject({
             scope: 'chat', strategy: 'per_entry', chunkSize: 512,
         });
+    });
+
+    it('reindexLorebookNow hands the old locks, name and on/off state to the new collection', async () => {
+        const key = 'qdrant:vf_lorebook_qdrant_user_eldoria_npcs_1700000000000';
+        _state.registry = [key];
+        _state.meta[key] = {
+            scope: 'character', displayName: 'My NPCs', enabled: false,
+            lockedToCharacterIds: ['aria.png'], lockedToChatIds: ['old chat'],
+            dirty: true, dirtyAt: 'x', chunkCount: 9, unfinished: { runHash: 1 },
+        };
+        resolveBackendForCollection.mockReturnValueOnce({ backend: 'qdrant', collectionId: 'id' });
+        await reindexLorebookNow('Eldoria NPCs');
+        expect(vectorizeContent.mock.calls[0][0].keepMeta).toEqual({
+            scope: 'character', displayName: 'My NPCs', enabled: false,
+            lockedToCharacterIds: ['aria.png'], lockedToChatIds: ['old chat'],
+        });
+        // Deleted from the backend that holds it, not from the selected one.
+        expect(deleteCollection).toHaveBeenCalledWith('id', expect.objectContaining({ vector_backend: 'qdrant' }), key);
     });
 
     it('installLorebookInvalidationHook publishes a never-throwing global', () => {

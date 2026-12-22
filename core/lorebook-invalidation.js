@@ -139,7 +139,8 @@ export function invalidateLorebook(bookName, { debounceMs = REINDEX_DEBOUNCE_MS 
 
 /**
  * Re-indexes a lorebook immediately: deletes the existing collection (if any),
- * preserving its scope/strategy/chunkSize, then vectorizes the book fresh.
+ * then vectorizes the book fresh with its strategy and chunk size. The rest of
+ * its metadata (name, locks, triggers, on/off) moves to the new collection.
  * Single-flight per book. Exported for tests and manual UI triggers.
  *
  * @param {string} bookName
@@ -155,6 +156,7 @@ export async function reindexLorebookNow(bookName) {
 
         // Carry forward how the book was originally vectorized.
         let carried = {};
+        let keepMeta = null;
         const registryKey = findLorebookRegistryKey(bookName);
         if (registryKey) {
             const meta = getCollectionMeta(registryKey);
@@ -163,14 +165,19 @@ export async function reindexLorebookNow(bookName) {
                 ...(meta.settings?.strategy ? { strategy: meta.settings.strategy } : {}),
                 ...(meta.settings?.chunkSize ? { chunkSize: meta.settings.chunkSize } : {}),
             };
-            const { collectionId } = resolveBackendForCollection(registryKey);
-            await deleteCollection(collectionId, resolveEffectiveSettings(carried), registryKey);
+            const { dirty, dirtyAt, chunkCount, unfinished, ...rest } = meta;
+            keepMeta = rest;
+            const { collectionId, backend } = resolveBackendForCollection(registryKey);
+            // From the backend that holds it, which may not be the selected one.
+            const deleteSettings = resolveEffectiveSettings(backend ? { ...carried, vector_backend: backend } : carried);
+            await deleteCollection(collectionId, deleteSettings, registryKey);
         }
 
         await vectorizeContent({
             contentType: 'lorebook',
             source: { type: 'select', id: bookName, name: bookName },
             settings: resolveEffectiveSettings(carried),
+            keepMeta,
         });
 
         log.lifecycle(`VectFox: re-indexed lorebook "${bookName}" after external change`);

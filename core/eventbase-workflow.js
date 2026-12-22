@@ -385,6 +385,7 @@ function _gatherLockedEventBaseCollections(currentChatId) {
  * @param {object} params
  * @param {object[]} params.chat       - Full ST chat array
  * @param {string}   params.searchText - Query text (from buildSearchQuery)
+ * @param {number[]} [params.queryVector] - Embedding of searchText, if already computed this turn
  * @param {object}   params.settings   - VectFox settings
  * @param {string}  [params.chatUUID]  - Override chat UUID
  * @returns {Promise<void>}
@@ -460,6 +461,8 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
         chatLength,
         skipContextDedup: true,
     });
+    // queryVector is the embedding of searchText, so it only fits that text.
+    const contextVector = effectiveSearchText === searchText ? queryVector : null;
     const archiveQueryTexts = [keywordQuery, effectiveSearchText]
         .filter(q => q && String(q).trim())
         .filter((q, i, arr) => arr.indexOf(q) === i);
@@ -471,6 +474,7 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
                 _runOneLiveQuery({
                     colId: archKey,
                     queryText: qText,
+                    queryVector: qText === effectiveSearchText ? contextVector : null,
                     topK,
                     ebSettings,
                     settings,
@@ -509,7 +513,7 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
     const { events, extraChunks = [], debug } = await retrieveFn({
         searchText: effectiveSearchText,
         keywordQuery,
-        queryVector,
+        queryVector: contextVector,
         chatLength,
         settings,
         liveCollectionIds: lockedLiveCollections.map(c => c.registryKey),

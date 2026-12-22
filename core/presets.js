@@ -36,6 +36,32 @@ export function getActiveEmbeddingModel(settings) {
     return '';
 }
 
+/**
+ * The relevance floor for EventBase in effect: the user's or preset's value, or
+ * the recommended one for the current embedding model when none is set (null).
+ * @param {object} settings
+ * @returns {number} 0..1, 0 = off
+ */
+export function resolveMinSimilarity(settings) {
+    const saved = settings?.eventbase_min_similarity;
+    const value = Number(saved ?? recommendedMinSimilarityForModel(getActiveEmbeddingModel(settings)));
+    return Number.isFinite(value) && value > 0 ? Math.min(1, value) : 0;
+}
+
+/**
+ * One-time migration: 0.60 used to be saved as the default for every embedding
+ * model. Clear it so the floor follows the model. A 0.60 chosen by hand can't
+ * be told apart; it only changes for models other than Gemini Embedding 2.
+ * @param {object} settings - changed in place
+ * @returns {boolean} true when the settings changed
+ */
+export function migrateDefaultMinSimilarity(settings) {
+    if (settings.eventbase_min_similarity_auto_migrated) return false;
+    settings.eventbase_min_similarity_auto_migrated = true;
+    if (settings.eventbase_min_similarity === 0.60) settings.eventbase_min_similarity = null;
+    return true;
+}
+
 function _round2(n) {
     return Math.round(n * 100) / 100;
 }
@@ -232,7 +258,7 @@ export function detectActivePreset(settings) {
     for (const presetId of Object.keys(PRESET_DEFINITIONS)) {
         const expected = buildPresetPatch(presetId, settings);
         const matches = checkKeys.every((key) => {
-            const actual = settings[key];
+            const actual = key === 'eventbase_min_similarity' ? resolveMinSimilarity(settings) : settings[key];
             const exp = expected[key];
             if (typeof exp === 'number') {
                 return Math.abs(Number(actual) - exp) < 0.005;

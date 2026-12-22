@@ -43,6 +43,7 @@ import {
     applyRelevanceStrictness,
     detectRelevanceStrictness,
     getActiveEmbeddingModel,
+    resolveMinSimilarity,
 } from '../core/presets.js';
 import {
     getSettings,
@@ -1281,7 +1282,7 @@ export function renderSettings(containerId, settings, callbacks) {
                             <div class="vectfox-form-group">
                                 <label class="vectfox-label">Min Similarity for Retrieval <span id="VectFox_eventbase_min_similarity_val">Off</span></label>
                                 <input type="range" id="VectFox_eventbase_min_similarity" min="0" max="0.9" step="0.01" class="vectfox-range" />
-                                <small class="VectFox_hint">Events less similar to the current messages than this are not injected, so a message unrelated to anything in memory injects no events instead of the "best" ten anyway. Off (0) by default, because the right value depends on your embedding model. Measured on real chats: with google/gemini-embedding-2 unrelated messages scored up to 0.59 and related ones from 0.67 (try 0.60); with qwen/qwen3-embedding-8b up to 0.41 and from 0.55 (try 0.45). Set it too high and no events are injected at all. On Qdrant this needs Similharity plugin 3.3.5 or newer; older plugins ignore it.</small>
+                                <small class="VectFox_hint">Events less similar to the current messages than this are not injected, so a message unrelated to anything in memory injects no events instead of the "best" ten anyway. The right value depends on your embedding model, so until you move this slider or pick a preset it is set automatically (auto): 0.60 for Gemini Embedding 2, 0.45 for Qwen3 Embedding, off for other models. Measured on real chats: with google/gemini-embedding-2 unrelated messages scored up to 0.59 and related ones from 0.67 (try 0.60); with qwen/qwen3-embedding-8b up to 0.41 and from 0.55 (try 0.45). Set it too high and no events are injected at all. On Qdrant this needs Similharity plugin 3.3.5 or newer; older plugins ignore it.</small>
                             </div>
 
                             <div class="vectfox-form-group">
@@ -3872,15 +3873,23 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     _bindEventBaseRange('retrieval_min_importance', 'eventbase_retrieval_min_importance', 'retrieval_min_importance');
 
     // Min similarity (relevance floor): a fraction, so not _bindEventBaseRange (integers).
-    const _showMinSimilarity = v => $('#VectFox_eventbase_min_similarity_val').text(v > 0 ? v.toFixed(2) : 'Off');
+    // Until the user or a preset sets it, it follows the embedding model ("auto").
+    const _showMinSimilarity = () => {
+        const s = getSettings();
+        const v = resolveMinSimilarity(s);
+        $('#VectFox_eventbase_min_similarity').val(v);
+        $('#VectFox_eventbase_min_similarity_val')
+            .text((v > 0 ? v.toFixed(2) : 'Off') + (s.eventbase_min_similarity == null ? ' (auto)' : ''));
+    };
     $('#VectFox_eventbase_min_similarity')
-        .val(Number(settings.eventbase_min_similarity) || 0)
         .on('input change', function(e) {
             const v = Math.max(0, Math.min(0.9, parseFloat($(this).val()) || 0));
-            _showMinSimilarity(v);
             setSetting('eventbase_min_similarity', v, { immediate: e.type === 'change' });
+            _showMinSimilarity();
         });
-    _showMinSimilarity(Number(settings.eventbase_min_similarity) || 0);
+    _showMinSimilarity();
+    // Delegated, so it runs after the handlers that save the provider or model.
+    $('#VectFox_settings').on('input change', '#VectFox_source, #VectFox_openrouter_model, #VectFox_ollama_model, #VectFox_vllm_model, #VectFox_simple_embed_provider, #VectFox_simple_embed_model', _showMinSimilarity);
 
     $('#VectFox_eventbase_injection_format')
         .val(settings.eventbase_injection_format || 'compact')
@@ -4284,9 +4293,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         $('#VectFox_eventbase_min_importance_store_val').text(s.eventbase_min_importance_store ?? 4);
         $('#VectFox_eventbase_retrieval_top_k').val(s.eventbase_retrieval_top_k ?? 8);
         $('#VectFox_eventbase_retrieval_top_k_val').text(s.eventbase_retrieval_top_k ?? 8);
-        const minSim = Number(s.eventbase_min_similarity) || 0;
-        $('#VectFox_eventbase_min_similarity').val(minSim);
-        $('#VectFox_eventbase_min_similarity_val').text(minSim > 0 ? minSim.toFixed(2) : 'Off');
+        _showMinSimilarity();
         $('#VectFox_eventbase_injection_format').val(s.eventbase_injection_format || 'compact');
         $('#VectFox_eventbase_rerank_w_cosine').val(s.eventbase_rerank_w_cosine ?? 0.65);
         $('#VectFox_eventbase_rerank_w_importance').val(s.eventbase_rerank_w_importance ?? 0.20);
@@ -4832,7 +4839,7 @@ ${isFiltered ? `🔍 Filter: ${filterNames[filter]} (${filteredCount} of ${total
   Embedding Source:  ${source}
   Model:             ${model}${providerUrl !== 'n/a' ? `\n  Provider URL:      ${providerUrl}` : ''}${qdrantUrl ? `\n  Qdrant URL:        ${qdrantUrl}` : ''}
   ChunkBase Top-K:   ${settings.top_k ?? 6} (max injected: ${settings.max_injected_chunks ?? 12})
-  EventBase Top-K:   ${settings.eventbase_retrieval_top_k ?? 8} (min sim: ${settings.eventbase_min_similarity ?? 0})
+  EventBase Top-K:   ${settings.eventbase_retrieval_top_k ?? 8} (min sim: ${resolveMinSimilarity(settings)}${settings.eventbase_min_similarity == null ? ' auto' : ''})
   Score Threshold:   ${settings.score_threshold ?? 0.25}
   Query Depth:       ${settings.query ?? 3}
 

@@ -14,6 +14,14 @@
 - **EventBase no longer loses messages when an LLM call fails.** Rate limits, timeouts and unreadable replies are retried up to twice. Messages that still fail are remembered, extracted on a later run, and a notice tells you about them. Auto-Sync gives up after three failed runs; **Continue** always tries again. Messages skipped by earlier versions are not recovered; re-vectorize the chat if you suspect gaps.
 - **Chats without any events yet are no longer extracted from the start on every run**, which wasted LLM calls.
 - **Auto-Sync no longer shows "partial" and its popup on every turn** for some chats that were already caught up.
+- **EventBase memories are injected again on Standard without the plugin.** That setup reports no similarity scores, so **Min Similarity for Retrieval** rejected every event. The limit is now applied during the search itself, which also stops Standard with the plugin from dropping an event that only one of the two searches matched well.
+- **Min Similarity for Retrieval now follows your embedding model** until you move the slider or pick a preset: 0.60 for Gemini Embedding 2, 0.45 for Qwen3 Embedding, off for other models. It was 0.60 for all of them. A saved value of exactly 0.60 is treated as the old default and becomes automatic once; if you chose it yourself for another model, set it again.
+- **One less embedding call per message on Qdrant.** EventBase reuses the one already made for that turn.
+- **Continue works for documents, web pages, wikis, transcripts, lorebooks and characters**, not just chats. It finishes a stopped or failed run in the same collection, with the settings that run started with. If the content or its settings changed, it says so instead of mixing two versions.
+- **Stopped and failed runs leave a properly named collection.** Until now it had no name, and running again created a second one. Pressing Stop no longer shows an error. Unnamed leftovers from earlier versions can be deleted in the Database Browser.
+- **Automatic lorebook re-indexing keeps the book's locks, name, triggers and on/off state.** It used to lock the book to whichever character or chat was open, and turned a paused book back on.
+- **Web pages are saved under their title** instead of "url". Pages you already saved keep the old name.
+- **Empty content shows an error** instead of storing the text "[object Object]".
 
 ## 4.5.0
 

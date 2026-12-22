@@ -907,7 +907,7 @@ async function scoreResults(resultsForBoost, searchText, topK, settings, collect
     // clearly, and continue with corpusStats=null (= local-IDF BM25, the
     // pre-toggle default). Without this, a single ./corpus-stats.js import
     // error bubbles up through scoreResults → queryCollection →
-    // eventbase-retrieval.js:400 catch, which discards every match.
+    // _queryLiveCollections (eventbase-retrieval.js), which discards every match.
     let corpusStats = null;
     if (settings?.bm25_use_corpus_idf === true && collectionId) {
         try {

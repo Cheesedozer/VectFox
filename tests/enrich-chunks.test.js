@@ -1,5 +1,5 @@
 /**
- * Unit tests for enrichChunks (core/content-vectorization.js)
+ * Unit tests for enrichChunks (core/content-chunks.js)
  *
  * Focus: entryName resolution — specifically the wiki per_page path, where the
  * page title lives in chunk.metadata.pageTitle (set by prepareWikiContent) and
@@ -7,7 +7,7 @@
  * hybrid-search title boost see a real title. Guards the precedence order:
  * lorebook entry names and Auto-Reformat record names always win over pageTitle.
  *
- * content-vectorization.js pulls in heavy SillyTavern host chains — every
+ * content-chunks.js pulls in heavy SillyTavern host chains — every
  * direct dependency that reaches a host module is mocked by resolved path,
  * same convention as world-info-integration.test.js.
  */
@@ -90,7 +90,7 @@ vi.mock('../core/keyword-boost.js', () => ({
     dedupeKeywordsByStem: vi.fn((kws) => kws),
 }));
 
-import { enrichChunks } from '../core/content-vectorization.js';
+import { enrichChunks } from '../core/content-chunks.js';
 
 // ---------------------------------------------------------------------------
 // Helpers

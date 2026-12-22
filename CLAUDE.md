@@ -41,6 +41,21 @@ Three rules still apply:
   retrieval), `eventbase-windows.js` (which windows to extract) and
   `eventbase-batches.js` (extract, insert, mark). `tests/eventbase-workflow.test.js`
   tests them together through the public functions.
+- **EventBase retrieval is two files:** `eventbase-retrieval.js` (queries and
+  the order of steps, `retrieveEvents`) and `eventbase-ranking.js` (filter,
+  score, de-duplicate; no I/O). `tests/eventbase-retrieval.test.js` tests them
+  together.
+- **Content vectorizing (everything but chat) is three files:**
+  `content-vectorization.js` (the run, `vectorizeContent`), `content-sources.js`
+  (load and clean) and `content-chunks.js` (split, keywords, metadata, hash).
+- **A content collection gets its name, lock and registration before the
+  insert**, with `unfinished` in its metadata until every chunk is stored.
+  Continue finishes that run with the choices stored there, and refuses when
+  `runHash` shows that the content or a setting has changed. Collections left
+  by a stopped run of 4.5.0 or earlier have no such marker, so Continue can't
+  find them.
+- **`reindexLorebookNow` passes the old metadata on** (`keepMeta`): locks,
+  triggers, name and on/off. It still deletes before it inserts.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
@@ -49,13 +64,11 @@ Three rules still apply:
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
   from `core/script-segmentation.js` too (§3.2). Low impact for
   English-majority content.
-- **14 empty `catch {}` blocks** in `core/`, mostly around `toastr.*` calls:
-  `content-vectorization.js`, `eventbase-workflow.js`,
-  `world-info-integration.js`, `model-config-notifier.js`,
-  `collection-loader.js`, `api-keys.js`, `lorebook-rename-detector.js`,
-  `tokenizer-lock.js`.
-- **Pointless local aliases:** `content-vectorization.js` `baseName =
-  sourceName`, `eventbase-extractor.js` `prompt = basePrompt`,
+- **11 empty `catch {}` blocks** in `core/`: `api-keys.js`,
+  `collection-loader.js`, `core-vector-api.js`, `lorebook-rename-detector.js`,
+  `model-config-notifier.js`, `reformat-idb.js` (2), `reformat-store.js` (2),
+  `tokenizer-lock.js`, `world-info-integration.js`.
+- **Pointless local aliases:** `eventbase-extractor.js` `prompt = basePrompt`,
   `collection-loader.js` `cacheKey = registryKey`.
 - **Auto-Reformat v2 architecture (`core/reformat-idb.js`,
   `core/reformat-store.js`, `core/reformat-dedup.js`, `ui/reformat-review.js`):**
@@ -99,7 +112,11 @@ Three rules still apply:
   a near-constant until prompts/models differentiate ephemeral vs persistent
   events.
 - **Relevance floor (`eventbase_min_similarity` & ChunkBase `score_threshold`):**
-  Defaults to `0.60` (calibrated for `google/gemini-embedding-2`). Simple View
+  The EventBase default is `null`: `resolveMinSimilarity` (`core/presets.js`)
+  picks the value for the embedding model. The floor is sent with every query,
+  because Standard without the plugin returns no scores to check afterwards.
+  With the floor off, Standard still applies ChunkBase's `score_threshold` to
+  EventBase queries. Simple View
   presets (`core/presets.js`) auto-calibrate per embedding model (`0.60` Gemini
   2, `0.45` Qwen3, `0` unknown/local). On Qdrant, `minSimilarity` is enforced
   on both dense and sparse prefetch legs via Similharity `3.3.5+` (EventBase
@@ -110,8 +127,9 @@ Three rules still apply:
 - **Shared per-turn embedding (`embedQueryOnce`, `core/core-vector-api.js`):**
   Calls Similharity `/get-embedding` once per turn (accepts both `vector` and
   legacy `embedding` response fields; memoizes `404/405/501` fallback) and
-  reuses the dense vector across EventBase, ChunkBase, World Info, and Agent
-  Mode `lore_queries`.
+  reuses the dense vector across ChunkBase, World Info, and Agent Mode
+  `lore_queries`. In EventBase it only fits the context query: the user's last
+  message is a different text and gets its own embedding.
 - **EventBase Auto-Sync & Last-N (`core/eventbase-autosync.js`,
   `core/eventbase-last-n-injection.js`):** Auto-Sync window
   (`eventbase_autosync_window_turns`) is independent of backfill window sliders
@@ -207,8 +225,6 @@ the exports `collection-ids.js` imports.
 
 | Lines | Function |
 |---|---|
-| 366 | `eventbase-retrieval.js` `retrieveEvents` |
-| 321 | `content-vectorization.js` `vectorizeContent` |
 | 311 | `chat-vectorization.js` `rearrangeChat` |
 | 259 | `api-keys.js` `migrateLegacyApiKeys` (transient; deletion candidate) |
 | 252 | `collection-export.js` `importCollection` |
