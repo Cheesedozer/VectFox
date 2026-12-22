@@ -2,12 +2,12 @@
  * ============================================================================
  * EVENTBASE WORKFLOW
  * ============================================================================
- * Top-level orchestrators for EventBase ingestion and retrieval.
- * These replace the Phase-1 throwing stubs.
- *
- * Exported:
- *   runEventBaseIngestion({ messages, chatUUID, settings, abortSignal })
- *   runEventBaseRetrieval({ chat, searchText, settings })
+ * Entry points of EventBase:
+ *   runEventBaseIngestion   chat messages → events in the vector store
+ *                           (eventbase-windows.js picks the windows,
+ *                           eventbase-batches.js extracts and stores them)
+ *   runEventBaseRetrieval   events → prompt
+ *   getChatAutoSyncStatus   state for the Auto-Sync LED
  * ============================================================================
  */
 
@@ -16,9 +16,9 @@ import { extension_settings, getContext } from '../../../../extensions.js';
 import { getChatUUID, parseRegistryKey, COLLECTION_PREFIXES, buildRegistryKey, buildChatSearchPatterns, matchesPatterns } from './collection-ids.js';
 import { getCollectionRegistry, getCollectionListing } from './collection-loader.js';
 import { EXTENSION_PROMPT_TAG } from './constants.js';
-import { EventBaseFatalError, EventBaseExtractionError } from './eventbase-schema.js';
-import { extractEvents } from './eventbase-extractor.js';
-import { insertEvents, isWindowAlreadyExtracted, markWindowExtracted, clearExtractionCachesForChat, buildEventBaseCollectionId, isLastWindowExtracted, getVectorizationTip, setVectorizationTip, shouldUseTipFallback, getIngestibleMessages } from './eventbase-store.js';
+import { buildEventBaseCollectionId, clearExtractionCachesForChat, findFailedWindow, getIngestibleMessages, getVectorizationTip, hasNoEventsYet, isLastWindowExtracted, setLastUsedWindowSize } from './eventbase-store.js';
+import { AUTOSYNC_MAX_FAILED_RUNS, isUpToDate, locateFailedWindows, markerPosition, messageHash, planWindows, resolveWindowConfig } from './eventbase-windows.js';
+import { runBatches } from './eventbase-batches.js';
 import { getSavedHashes } from './core-vector-api.js';
 import { retrieveEvents, _runOneLiveQuery, buildEventRerankParams } from './eventbase-retrieval.js';
 import { retrieveEventsWithAgent } from './agentic-retrieval.js';
@@ -74,18 +74,126 @@ async function _probeCollectionPointCount(collectionId, settings) {
 // ---------------------------------------------------------------------------
 
 /**
- * Run the EventBase ingestion pipeline over a slice of chat messages.
+ * Lock the collection to the current chat, so it is active even if this run is
+ * interrupted. Archive collections are locked by the user instead.
  *
- * Sliding window approach:
- *   - Window size:    settings.eventbase_window_size    (default 2; may be overridden via windowSizeOverride param)
- *   - Overlap:        settings.eventbase_window_overlap (default 0; may be overridden via windowOverlapOverride param)
- * Each window is sent to the LLM for structured event extraction.
- * Already-extracted windows are skipped (dedup by source hashes).
+ * isCollectionActiveForContext() checks scope before locks, so both are set.
+ * They are written under the registry key ("backend:id"), like everywhere
+ * else; the orphan cleanup deletes entries under a bare ID.
+ */
+function _lockToCurrentChat(collectionId, settings) {
+    const chatId = getCurrentChatId();
+    if (!chatId || collectionId.startsWith(COLLECTION_PREFIXES.VECTFOX_ARCHIVE_EVENT)) return;
+    const registryKey = buildRegistryKey(collectionId, settings);
+    setCollectionLock(registryKey, chatId);
+    setCollectionMeta(registryKey, { scope: 'chat' });
+}
+
+/** The key under which the collection is paused, if it is. Older versions wrote the bare ID. */
+function _findPausedKey(collectionId, settings) {
+    return [buildRegistryKey(collectionId, settings), collectionId].find(key => key && !isCollectionEnabled(key));
+}
+
+const _hasExtractedWindows = uuid => extension_settings?.vectfox?.eventbase_extracted_windows?.[uuid]?.length > 0;
+
+/**
+ * If the caches say windows were extracted but the collection is empty, it was
+ * deleted elsewhere: clear them. Auto-Sync checks once per session, a manual
+ * run always. A chat without any events yet has an empty collection on purpose.
+ */
+async function _resetCachesIfCollectionGone({ uuid, collectionId, settings, isAutoSync }) {
+    if (!_hasExtractedWindows(uuid) || hasNoEventsYet(uuid) || !collectionId) return;
+    if (isAutoSync && _verifiedNonEmptyCollections.has(collectionId)) return;
+
+    const count = await _probeCollectionPointCount(collectionId, settings);
+    if (count === 0) {
+        _verifiedNonEmptyCollections.delete(collectionId);
+        log.lifecycle('[EventBase] Collection is empty but cache has entries — resetting extraction caches');
+        clearExtractionCachesForChat(uuid);
+    } else if (count > 0) {
+        _verifiedNonEmptyCollections.add(collectionId);
+    }
+}
+
+/**
+ * Tell the user that Auto-Sync has work to do. suppressPopup is set when the
+ * trigger was the user sending a message: extraction still runs, only the
+ * popup is hidden.
+ */
+function _announceAutoSync(settings, messageCount, suppressPopup) {
+    const showPopup = !suppressPopup && settings.eventbase_autosync_popup !== false;
+    log.verbose(`[EventBase Popup] auto-sync gate: suppressAutoSyncPopup=${suppressPopup}, eventbase_autosync_popup=${settings.eventbase_autosync_popup} → fire=${showPopup}`);
+    if (showPopup) {
+        try { toastr.info('Auto-Sync: extracting events...', 'VectFox', { timeOut: 3000 }); } catch (_) { /* toastr missing */ }
+    }
+    log.lifecycle(`[VectFox AutoSync] running — messages=${messageCount}, popupShown=${showPopup}`);
+}
+
+function _startProgress({ windows, settings, isAutoSync, progressPlan }) {
+    if (!isAutoSync || settings.autosync_show_progress_modal === true) {
+        progressTracker.show('EventBase Extraction', windows.length, 'Windows');
+    }
+    // The CHUNKS card counts in the units of the Vectorize Content dialog.
+    const totalChunks = Number(progressPlan?.totalChunks) || 0;
+    if (totalChunks > 0) progressTracker.updateEmbeddingProgress(0, totalChunks);
+}
+
+/**
+ * Check that Qdrant holds at least as many points as this run inserted.
  *
- * Auto-sync callers pass *Override params (derived from
- * settings.eventbase_autosync_window_turns) so they don't read the settings
- * keys at all. One-off Vectorize Content and backfill callers omit the
- * overrides and read the settings keys directly.
+ * Qdrant treats inserts with the same ID as overwrites, so a hash collision
+ * loses events without an error (in May 2026 a 32-bit hash lost ~40% of a
+ * backfill that way). insertEvents() catches collisions inside a batch; this
+ * catches the ones between batches, and points dropped by the plugin. It costs
+ * one request per run, and Auto-Sync skips it because it runs every turn.
+ */
+async function _verifyStored({ collectionId, settings, isAutoSync, totals }) {
+    const inserted = totals.eventsExtracted;
+    if (isAutoSync || !collectionId || inserted === 0 || settings?.vector_backend !== 'qdrant') return;
+
+    // Resolves to null when the probe fails: that must not end a finished run.
+    const storedCount = await _probeCollectionPointCount(collectionId, settings);
+    if (storedCount === null || storedCount >= inserted) {
+        log.lifecycle(`[EventBase] Verification: ${inserted} inserted this run, ${storedCount ?? 'unknown'} total stored.`);
+        return;
+    }
+
+    const lost = inserted - storedCount;
+    log.warn(
+        `[EventBase] SILENT LOSS DETECTED: this run inserted ${inserted} events, ` +
+        `but the collection holds only ${storedCount} total points. At least ` +
+        `${lost} events were dropped between the workflow and Qdrant. ` +
+        `Investigate the Similharity plugin log for the time range of this run.`,
+    );
+    progressTracker.complete(false, `Silent loss detected: ${lost} event(s) inserted but not stored. Check console.`);
+    throw Object.assign(
+        new Error(`EventBase: silent insert loss — sent ${inserted} events, only ${storedCount} stored in collection.`),
+        { code: 'insert_verification_failed', name: 'EventBaseFatalError' },
+    );
+}
+
+/** Tell the user about windows whose LLM call failed, and what happens to them. */
+function _warnAboutFailures({ failures, uuid, isAutoSync }) {
+    if (failures.windows.length === 0) return;
+    const gaveUp = isAutoSync && failures.windows.some(hashes => findFailedWindow(hashes, uuid)?.tries >= AUTOSYNC_MAX_FAILED_RUNS);
+    const next = gaveUp
+        ? 'Auto-Sync has stopped retrying. Use Continue in Vectorize Content to try again.'
+        : isAutoSync ? 'Auto-Sync will try again on its next run.' : 'Use Continue to try again.';
+    try {
+        toastr.warning(
+            `The LLM call failed for ${failures.windows.length} group(s) of messages, so their events are missing. ${next} Last error: ${failures.lastReason.slice(0, 120)}`,
+            'VectFox',
+            { timeOut: 10000, escapeHtml: true },
+        );
+    } catch (_) { /* toastr missing */ }
+}
+
+/**
+ * Extract events from chat messages with the LLM and store them.
+ *
+ * Messages are cut into windows (eventbase-windows.js), and windows that were
+ * extracted before are skipped. The rest are extracted and stored in batches
+ * (eventbase-batches.js).
  *
  * @param {object} params
  * @param {object[]} params.messages    - Ingestible chat messages (see getIngestibleMessages), possibly a Start-From slice
@@ -94,6 +202,14 @@ async function _probeCollectionPointCount(collectionId, settings) {
  * @param {object}   params.settings    - VectFox settings
  * @param {AbortSignal|null} [params.abortSignal]
  * @param {{ strategy?: string, batchSize?: number, totalChunks?: number }|null} [params.progressPlan]
+ * @param {string|null} [params.collectionIdOverride] - Archive collections
+ * @param {number}  [params.parallelWindows] - LLM calls at the same time, 1 to 8
+ * @param {boolean} [params.isAutoSync]
+ * @param {boolean} [params.suppressAutoSyncPopup]
+ * @param {boolean} [params.skipTipFallback] - Set for a fresh start (see prepareForFreshExtraction)
+ * @param {number}  [params.windowSizeOverride]    - Used by Auto-Sync instead of the backfill settings
+ * @param {number}  [params.windowOverlapOverride] - Used by Auto-Sync instead of the backfill settings
+ * @param {boolean} [params.respectCoverageMarker] - Start at the coverage marker, as Auto-Sync always does
  * @returns {Promise<{ eventsExtracted: number, windowsProcessed: number, windowsSkipped: number }>}
  */
 export async function runEventBaseIngestion({
@@ -113,735 +229,66 @@ export async function runEventBaseIngestion({
     respectCoverageMarker = false,
 }) {
     const uuid = chatUUID || getChatUUID();
-
-    // Respect the global collection pause toggle before doing any extraction,
-    // ingestion, or insertion work. Pause is a hard stop regardless of chat locks.
     const collectionId = collectionIdOverride || buildEventBaseCollectionId(uuid, settings?.vector_backend);
+    const totals = { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
 
-    // Lock to current chat at start so the index is populated even if vectorization is interrupted.
-    // Archive collections are excluded — they are locked manually by the user.
-    // Stamping scope='chat' is required for isCollectionActiveForContext() to return true:
-    // it gates on scope first, so a lock without scope leaves the collection inert.
-    //
-    // Metadata writes go to the registry-key form ("backend:id") to match the
-    // import path, loader, and cleanupOrphanedMeta. Bare-ID writes would land in
-    // a different bucket and get nuked by the orphan-cleanup pass.
-    const _startChatId = getCurrentChatId();
-    if (_startChatId && !collectionId.startsWith(COLLECTION_PREFIXES.VECTFOX_ARCHIVE_EVENT)) {
-        const _startRegistryKey = buildRegistryKey(collectionId, settings);
-        setCollectionLock(_startRegistryKey, _startChatId);
-        setCollectionMeta(_startRegistryKey, { scope: 'chat' });
+    _lockToCurrentChat(collectionId, settings);
+    const pausedKey = _findPausedKey(collectionId, settings);
+    if (pausedKey) {
+        log.lifecycle(`[EventBase] Collection paused (key="${pausedKey}") — skipping ingestion`);
+        return totals;
+    }
+    if (!messages?.length) return totals;
+
+    const config = resolveWindowConfig(settings, windowSizeOverride, windowOverlapOverride);
+    // Starting at the marker means a changed window size neither skips messages
+    // nor extracts the whole chat again.
+    const startPos = isAutoSync || respectCoverageMarker ? markerPosition(uuid, indexOffset) : 0;
+
+    await _resetCachesIfCollectionGone({ uuid, collectionId, settings, isAutoSync });
+    if (isUpToDate({ messages, uuid, config, startPos, isAutoSync })) {
+        log.lifecycle('[EventBase] Quick-exit: last window already extracted, nothing new');
+        return totals;
     }
 
-    const candidateKeys = [
-        buildRegistryKey(collectionId, settings),
-        collectionId,  // fallback for bare-ID entries written by older versions
-    ].filter(Boolean);
-    const disabledKey = candidateKeys.find(key => key && !isCollectionEnabled(key));
-    if (disabledKey) {
-        log.lifecycle(`[EventBase] Collection paused (key="${disabledKey}") — skipping ingestion`);
-        return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
-    }
+    if (isAutoSync) _announceAutoSync(settings, messages.length, suppressAutoSyncPopup);
+    if (startPos > 0) log.lifecycle(`[EventBase] Coverage marker: slicing from pos=${startPos} (indexOffset=${indexOffset})`);
 
-    const windowSize = windowSizeOverride != null
-        ? Math.max(2, windowSizeOverride)
-        : Math.max(2, settings.eventbase_window_size || 4);
-    const windowOverlap = windowOverlapOverride != null
-        ? Math.max(0, Math.min(windowSize - 1, windowOverlapOverride))
-        : Math.max(0, Math.min(windowSize - 1, settings.eventbase_window_overlap ?? 0));
-    const step = windowSize - windowOverlap;
-    const minImportanceStore = settings.eventbase_min_importance_store || 1;
-
-    const CONCURRENCY = Math.min(8, Math.max(1, parallelWindows));
-
-    // Coordinator mode: pipelined (default) vs serial (opt-in via "Serial
-    // extract→insert" checkbox in the EventBase tab).
-    //
-    // - DEFAULT: pipelined — batch N's insert overlaps batch N+1's extract.
-    //   ~35% faster wall time. An earlier 2026-05-30 A/B showed pipelined
-    //   producing ~44% fewer events/window than serial (0.98 vs 1.74) and
-    //   the gap was originally blamed on per-key concurrency contention,
-    //   but it was actually a hedge bug: hedge timers fired during
-    //   in-flight inserts that were still progressing, wiping events out
-    //   of the queue. Bug fixed; pipelined is the safe default now.
-    //
-    // - SERIAL opt-in (checkbox): each batch finishes embedding before
-    //   the next batch starts extracting. Safer if a future regression
-    //   reintroduces the queue-wipe class of bug. Anything except explicit
-    //   `false` is treated as the new pipelined default; only an explicit
-    //   `true` enables serial mode.
-    const disablePipeline = settings?.eventbase_disable_pipeline === true;
-
-    if (!messages?.length) return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
-
-    const _msgHash = m => { const t = (m.mes || '').trim(); return m.hash ?? _djb2(`${m.name || ''}:${t}`); };
-    const cacheEntries = extension_settings?.vectfox?.eventbase_extracted_windows?.[uuid];
-    const hasCachedWindows = Array.isArray(cacheEntries) && cacheEntries.length > 0;
-
-    // Fast path for Auto-Sync once this collection was confirmed non-empty in
-    // the current session: O(1) quick-exit with ZERO remote HTTP calls.
-    if (isAutoSync && collectionId && _verifiedNonEmptyCollections.has(collectionId)) {
-        if (isLastWindowExtracted(messages, windowSize, step, uuid, _msgHash)) {
-            log.lifecycle('[EventBase] Quick-exit: last window already extracted (session-verified), nothing new');
-            return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
-        }
-    }
-
-    // If the fingerprint cache says windows were extracted, verify via a cheap
-    // getStats() count check (once per session for Auto-Sync; always on manual
-    // backfill) that the collection wasn't externally deleted.
-    if (hasCachedWindows && collectionId && (!isAutoSync || !_verifiedNonEmptyCollections.has(collectionId))) {
-        const count = await _probeCollectionPointCount(collectionId, settings);
-        if (count === 0) {
-            _verifiedNonEmptyCollections.delete(collectionId);
-            log.lifecycle('[EventBase] Collection is empty but cache has entries — resetting extraction caches');
-            clearExtractionCachesForChat(uuid);
-        } else if (typeof count === 'number' && count > 0) {
-            _verifiedNonEmptyCollections.add(collectionId);
-        }
-    }
-
-    // Quick-exit: check only the LAST complete window fingerprint against the Set cache.
-    // If it's already extracted, all prior windows are done too (processed in order).
-    if (isLastWindowExtracted(messages, windowSize, step, uuid, _msgHash)) {
-        log.lifecycle(`[EventBase] Quick-exit: last window already extracted, nothing new`);
-        return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
-    }
-
-    // Past the quick-exit: at least the last window is new, so real work will happen.
-    // Fire the auto-sync popup here so it shows once per ingestion call regardless of
-    // whether older windows turn out to be dedup-skipped in the loop below.
-    // suppressAutoSyncPopup is set by synchronizeChat when the trigger was MESSAGE_SENT
-    // (user-send mid-generation) — extraction still runs, only the toast is hidden.
-    const popupAllowed = isAutoSync && !suppressAutoSyncPopup && settings.eventbase_autosync_popup !== false;
-    log.verbose(`[EventBase Popup] auto-sync gate: isAutoSync=${isAutoSync}, suppressAutoSyncPopup=${suppressAutoSyncPopup}, eventbase_autosync_popup=${settings.eventbase_autosync_popup} → fire=${popupAllowed}`);
-    if (popupAllowed) {
-        try { toastr.info('Auto-Sync: extracting events...', 'VectFox', { timeOut: 3000 }); } catch (_) {}
-    }
-
-    // Always-on trace so the user can confirm auto-sync ran without enabling debug logging.
-    // popupShown=false here means popup was suppressed (e.g. MESSAGE_SENT) — extraction still runs.
-    if (isAutoSync) log.lifecycle(`[VectFox AutoSync] running — messages=${messages.length}, popupShown=${popupAllowed}`);
-
-    // Coverage start-marker gate (shared by Auto-Sync and C4 unified Continue).
-    // Start window slicing directly at `pos = Math.max(0, marker - indexOffset)`
-    // so changing window_size never skips messages or triggers a backfill storm.
-    let sliceStartPos = 0;
-    if (isAutoSync || respectCoverageMarker) {
-        const { getAutoSyncMarker } = await import('./eventbase-store.js');
-        const marker = getAutoSyncMarker(uuid);
-        if (typeof marker === 'number' && marker > indexOffset) {
-            sliceStartPos = marker - indexOffset;
-            log.lifecycle(`[EventBase] AutoSync marker start: slicing from pos=${sliceStartPos} (marker=${marker}, indexOffset=${indexOffset})`);
-        }
-    }
-
-    // start/end are positions in the full ingestible-message list
-    // (getIngestibleMessages). When the caller passed a Start-From slice,
-    // indexOffset is where that slice begins, so stored indices stay
-    // comparable with the chat length used for recency.
-    let windows = [];
-    for (let pos = sliceStartPos; pos < messages.length; pos += step) {
-        const endPos = Math.min(pos + windowSize - 1, messages.length - 1);
-        const msgs = messages.slice(pos, endPos + 1);
-        if (msgs.length < windowSize) break; // tail is incomplete — wait for more messages
-        windows.push({ start: pos + indexOffset, end: endPos + indexOffset, msgs });
-    }
-
-    log.lifecycle(`[EventBase] Ingestion: ${messages.length} messages → ${windows.length} windows (size=${windowSize}, overlap=${windowOverlap})`);
-
-    const showProgressModal = !isAutoSync || settings.autosync_show_progress_modal === true;
-    if (showProgressModal) {
-        progressTracker.show('EventBase Extraction', windows.length, 'Windows');
-    }
-
-    const totalLegacyChunks = Number(progressPlan?.totalChunks) || 0;
-    const legacyStrategy = progressPlan?.strategy || 'per_message';
-    const legacyBatchSize = Math.max(1, Number(progressPlan?.batchSize) || 1);
-    if (totalLegacyChunks > 0) {
-        // Keep the CHUNKS card on legacy math (total + remaining), like standard vectorization.
-        progressTracker.updateEmbeddingProgress(0, totalLegacyChunks);
-    }
-
-    let eventsExtracted = 0;
-    let windowsProcessed = 0;
-    let windowsSkipped = 0;
-
-    // Smart fast-forward: windows are processed in order, so already-extracted ones
-    // cluster at the front. Linear-scan past them with cheap Set.has() lookups instead
-    // of spinning up Promise.allSettled batches that do the same check 3-at-a-time.
-    // The per-window inner check at line ~210 stays as a safety net for edit-in-middle
-    // cases (where an old message's hash changes and breaks the contiguity assumption).
-    let fastForwardSkipped = 0;
-    while (fastForwardSkipped < windows.length) {
-        const win = windows[fastForwardSkipped];
-        const hashes = win.msgs.map(m => {
-            const text = (m.mes || '').trim();
-            return m.hash ?? _djb2(`${m.name || ''}:${text}`);
-        });
-        const isDone = await isWindowAlreadyExtracted(hashes, null, settings, uuid);
-        if (!isDone) break;
-        fastForwardSkipped++;
-    }
-    // Tip-based fallback: if the fingerprint cache gave 0 skips (cache empty/stale)
-    // and a collection exists, read persisted vectorizationTip synchronously to
-    // fast-forward past already-covered windows without probing the backend.
-    const useTipFallback = shouldUseTipFallback({
-        skipTipFallback,
-        fastForwardSkipped,
-        hasCollection: !!collectionId,
+    const { windows, firstIdx } = await planWindows({
+        messages, uuid, settings, config, startPos, indexOffset, skipTipFallback, hasCollection: !!collectionId,
     });
-    if (!useTipFallback && skipTipFallback) {
-        log.lifecycle('[EventBase] shouldUseTipFallback=false — caller explicitly opted out (skipTipFallback=true)');
-    }
-    if (useTipFallback) {
-        try {
-            const tip = getVectorizationTip(uuid);
-            if (typeof tip === 'number' && tip > 0) {
-                let i = 0;
-                while (i < windows.length && windows[i].end < tip) {
-                    const win = windows[i];
-                    const hashes = win.msgs.map(_msgHash);
-                    markWindowExtracted(hashes, uuid);
-                    i++;
-                }
-                if (i > 0) {
-                    fastForwardSkipped = i;
-                    log.lifecycle(`[EventBase] Tip-based fast-forward: skipped ${i} window(s) already in collection (tip=${tip}), starting at window ${i}`);
-                }
-            }
-        } catch (e) {
-            log.warn('[EventBase] Tip-based fast-forward failed, will re-extract from start:', e?.message || e);
-        }
-    }
+    totals.windowsSkipped = firstIdx;
 
-    if (fastForwardSkipped > 0) {
-        windowsSkipped = fastForwardSkipped;
-        log.lifecycle(`[EventBase] Fast-forward: skipped ${fastForwardSkipped} already-extracted window(s), starting at window ${fastForwardSkipped}`);
-    }
-    // -----------------------------------------------------------------------
-    // Pipelined extract/insert loop.
-    //
-    // Today's serial barrier was: dispatch 8 extracts → await all → await insert
-    // → next 8. The slow tail of the extract phase + the insert phase were
-    // additive, leaving the LLM lane idle while Qdrant wrote.
-    //
-    // The coordinator below runs ONE extract and ONE insert concurrently, with
-    // a single-slot queue between them. Steady-state cycle becomes
-    // max(extract_phase, insert_phase) instead of extract+insert. Per the
-    // user's reference run (10.8s extract, 5.8s insert), ~35% wall-time win.
-    //
-    // Three helpers, three responsibilities:
-    //   _runOneExtractBatch  — the existing per-window extract logic, moved
-    //                          intact into a function so the coordinator can
-    //                          call it as a black box.
-    //   _insertWithRetry     — wraps insertEvents with up to 3 attempts +
-    //                          exponential-ish backoff. Per user spec: insert
-    //                          failures after 3 retries are fatal — surface
-    //                          Qdrant's error to the user and bubble.
-    //   _finalizeBatch       — the existing insert + mark + tip + progress
-    //                          logic, moved intact. Calls _insertWithRetry.
-    //                          State-mutation order preserved (insert →
-    //                          markWindowExtracted → setVectorizationTip →
-    //                          progress) so "no corrupted state" invariant
-    //                          holds even if the user clicks Stop mid-pipeline.
-    //
-    // The coordinator drives 4 state variables: nextBatchFirstIdx (cursor),
-    // pendingExtract (Promise|null), pendingInsert (Promise|null),
-    // queuedResult (ExtractResult|null). The single-slot queue means at most
-    // ONE batch is extracted-but-not-inserted at any time — deeper queue
-    // would not help (slow stage gates throughput) and only adds memory +
-    // complicates abort.
-    // -----------------------------------------------------------------------
+    const run = {
+        messages, uuid, settings, collectionId, isAutoSync, abortSignal, progressPlan, config, windows, totals,
+        concurrency: Math.min(8, Math.max(1, parallelWindows)),
+        // "Serial extract→insert" checkbox. Only an explicit true turns the overlap off.
+        serial: settings.eventbase_disable_pipeline === true,
+        // Still true while no window of this chat has produced an event.
+        noEventsYet: hasNoEventsYet(uuid) || !_hasExtractedWindows(uuid),
+        onStored: () => _verifiedNonEmptyCollections.add(collectionId),
+        nextIdx: firstIdx,
+        failures: { windows: [], inARow: 0, lastReason: '' },
+    };
+    _startProgress(run);
+    if (!await runBatches(run)) return totals;
+    await _verifyStored(run);
 
-    /**
-     * Per-batch extractor — moved verbatim from the original loop. Runs N
-     * windows in parallel via Promise.allSettled, builds the {events, hashes,
-     * ends} packet the finalizer needs. Throws EventBaseFatalError only when
-     * the underlying LLM call surfaces one (auth/config errors).
-     *
-     * @param {object[]} windowsSlice
-     * @param {number}   batchFirstIdx  Absolute index of this batch's first window
-     * @returns {Promise<object>} ExtractResult
-     */
-    async function _runOneExtractBatch(windowsSlice, batchFirstIdx) {
-        const batchStartedAt = performance.now();
-        const batchLastIdx = batchFirstIdx + windowsSlice.length - 1;
-        log.verbose(`[EventBase concurrency] Dispatching batch: windows ${batchFirstIdx}-${batchLastIdx} (size=${windowsSlice.length}, CONCURRENCY=${CONCURRENCY}) at t=${batchStartedAt.toFixed(1)}ms`);
-
-        const batchResults = await Promise.allSettled(
-            windowsSlice.map(async (win, batchOffset) => {
-                const wIdx = batchFirstIdx + batchOffset;
-                const winStartedAt = performance.now();
-                log.verbose(`[EventBase concurrency] Window ${wIdx}: dispatched at +${(winStartedAt - batchStartedAt).toFixed(1)}ms`);
-
-                if (abortSignal?.aborted) return { skipped: true };
-
-                // Compute source hashes for dedup check
-                const sourceHashes = win.msgs.map(m => {
-                    const text = (m.mes || '').trim();
-                    return m.hash ?? _djb2(`${m.name || ''}:${text}`);
-                });
-
-                // Skip if already extracted
-                const alreadyDone = await isWindowAlreadyExtracted(
-                    sourceHashes,
-                    win.msgs.map((_, i) => win.start + i),
-                    settings,
-                    uuid,
-                );
-                if (alreadyDone) {
-                    // Per-window skip log removed — the "Ingestion complete: skipped=N"
-                    // summary at the end already conveys this. For a 720-message chat
-                    // with windowSize=2, this used to spam ~360 lines per AI reply.
-                    return { skipped: true };
-                }
-
-                // LLM extraction
-                let rawEvents;
-                const extractStart = performance.now();
-                try {
-                    rawEvents = await extractEvents({
-                        messages: win.msgs,
-                        windowStart: win.start,
-                        windowEnd: win.end,
-                        settings,
-                        windowIndex: wIdx,
-                    });
-                    const extractMs = performance.now() - extractStart;
-                    log.verbose(`[EventBase concurrency] Window ${wIdx}: LLM extract done in ${extractMs.toFixed(0)}ms (finished at +${(performance.now() - batchStartedAt).toFixed(1)}ms from batch start)`);
-                } catch (err) {
-                    // User/request cancellation is expected and should not be logged as a failure.
-                    if (err?.name === 'AbortError' || abortSignal?.aborted) {
-                        log.verbose(`[EventBase] Window ${wIdx}: request aborted`);
-                        return { skipped: true };
-                    }
-                    if (err instanceof EventBaseFatalError) throw err; // propagate
-                    if (err instanceof EventBaseExtractionError) {
-                        log.warn(`[EventBase] Window ${wIdx}: extraction error (skipped) — ${err.message}`);
-                        return { skipped: false, events: [] };
-                    }
-                    log.warn(`[EventBase] Window ${wIdx}: unexpected error (skipped) — ${err.message}`);
-                    return { skipped: false, events: [] };
-                }
-
-                // Attach chat_uuid to each event
-                const annotated = rawEvents.map(e => ({ ...e, chat_uuid: uuid }));
-
-                // Filter by minimum importance
-                const toStore = annotated.filter(e => e.importance >= minImportanceStore);
-                if (toStore.length < annotated.length) {
-                    log.verbose(`[EventBase] Window ${wIdx}: dropped ${annotated.length - toStore.length} event(s) below minImportance=${minImportanceStore}`);
-                }
-
-                return { skipped: false, events: toStore, sourceHashes, windowEnd: win.end };
-            }),
-        );
-
-        const extractPhaseEndedAt = performance.now();
-        log.verbose(`[EventBase concurrency] Batch extract phase complete: ${(extractPhaseEndedAt - batchStartedAt).toFixed(0)}ms wall (${windowsSlice.length} window(s))`);
-
-        // Reduce per-window results into the {events, hashes, ends} packet the
-        // finalizer needs to write. Same coalescing as the original loop.
-        const allEvents = [];
-        const hashesToMark = [];
-        const endsExtracted = [];
-        for (const r of batchResults) {
-            if (r.status !== 'fulfilled' || r.value?.skipped) continue;
-            const { events: winEvents, sourceHashes: winHashes, windowEnd } = r.value;
-            if (!winHashes) continue; // extraction failed — do not mark
-            if (winEvents?.length > 0) {
-                allEvents.push(...winEvents);
-            }
-            hashesToMark.push(winHashes);
-            if (typeof windowEnd === 'number') endsExtracted.push(windowEnd);
-        }
-
-        return {
-            batchFirstIdx,
-            batchLastIdx,
-            batchResults,
-            allEvents,
-            hashesToMark,
-            endsExtracted,
-            batchStartedAt,
-            extractPhaseEndedAt,
-        };
-    }
-
-    /**
-     * Wraps insertEvents with up to 3 attempts. Backoff between attempts is
-     * short (500ms / 1000ms) — these retries exist for transient Qdrant
-     * hiccups, not for sustained outages. On exhaustion, throws an
-     * EventBaseFatalError tagged "insert_failed_max_retries" so the UI can
-     * popup the underlying Qdrant message (which is what the user actually
-     * needs to debug). Pre-flight abort check before each attempt avoids
-     * pointless retries when the user already pressed Stop.
-     */
-    async function _insertWithRetry(events, batchFirstIdx) {
-        let lastErr;
-        for (let attempt = 1; attempt <= 3; attempt++) {
-            if (abortSignal?.aborted) {
-                const err = new Error('Aborted before insert attempt');
-                err.name = 'AbortError';
-                throw err;
-            }
-            try {
-                await insertEvents(events, settings, abortSignal, collectionId);
-                // If we got here after a retry, signal recovery to the user so the
-                // earlier toast ("retrying...") gets a closing parenthesis.
-                if (attempt > 1) {
-                    try { toastr.success(`Insert recovered on attempt ${attempt}/3`, 'VectFox', { timeOut: 4000 }); } catch (_) {}
-                }
-                return; // success
-            } catch (err) {
-                if (err?.name === 'AbortError' || abortSignal?.aborted) throw err;
-                // Hedge-fatal bypass: the inner hedge already burned ~60s on 4 fresh-connection
-                // attempts in parallel. Outer retry would just trigger another 60s of identical
-                // hedging — same upstream, same routing pool, no new information. Throw up to
-                // the coordinator so user can press Continue later when conditions improve.
-                if (err?.isHedgeFatal === true) throw err;
-                lastErr = err;
-                log.warn(`[EventBase] Insert batch starting at window ${batchFirstIdx} attempt ${attempt}/3 failed: ${err?.message || err}`);
-                if (attempt < 3) {
-                    // Backoff bumped from 500/1000ms to 5s/10s. The shorter delays
-                    // were too aggressive for the common failure mode we hit in
-                    // practice: Qdrant under transient load returning truncated
-                    // JSON. 5-10s gives the server time to settle instead of
-                    // pounding it again immediately. See Doc/log.txt 2026-05-30
-                    // 01:18:34 incident — Similharity threw "Unexpected end of
-                    // JSON input" which is a truncated-response symptom.
-                    const backoffMs = attempt === 1 ? 5000 : 10000;
-                    // Visibility: tell the user this is a retry, not a hang.
-                    // Without this signal, retry attempts look identical to a
-                    // stall and users press Stop unnecessarily (which throws
-                    // away an in-flight retry that probably would have worked).
-                    try {
-                        toastr.warning(
-                            `Insert failed (attempt ${attempt}/3), retrying in ${backoffMs/1000}s. Server said: ${(err?.message || '').slice(0, 120)}`,
-                            'VectFox — retrying',
-                            { timeOut: backoffMs + 500 },
-                        );
-                    } catch (_) {}
-                    progressTracker.updateProgress(
-                        nextBatchFirstIdx,
-                        `Insert retry ${attempt}/3 — waiting ${backoffMs/1000}s...`,
-                    );
-                    await new Promise(r => setTimeout(r, backoffMs));
-                }
-            }
-        }
-        throw new EventBaseFatalError(
-            `EventBase: insert failed after 3 retries — ${lastErr?.message || lastErr}`,
-            'insert_failed_max_retries',
-        );
-    }
-
-    /**
-     * Per-batch finalizer — calls _insertWithRetry, then marks windows
-     * extracted + bumps tip + updates progress, IN THAT ORDER. The order is
-     * the "no corrupted state" invariant: we never mark a window as covered
-     * before its events are durable in Qdrant.
-     *
-     * Returns a tally the coordinator merges into the run totals. Fatal
-     * insert errors bubble (Promise.race in the coordinator surfaces them).
-     */
-    async function _finalizeBatch(extractResult) {
-        const { batchFirstIdx, batchResults, allEvents, hashesToMark, endsExtracted, batchStartedAt, extractPhaseEndedAt } = extractResult;
-
-        let didInsert = false;
-        if (!abortSignal?.aborted && allEvents.length > 0) {
-            await _insertWithRetry(allEvents, batchFirstIdx);
-            didInsert = true;
-            if (collectionId) _verifiedNonEmptyCollections.add(collectionId);
-        }
-        // Mark windows once insert succeeded (even if abortSignal flipped while
-        // the POST was on the wire — those events ARE durable in Qdrant, so not
-        // marking would cause duplicate re-extraction on resume), or when there
-        // were zero events and we were not aborted.
-        if (didInsert || (!abortSignal?.aborted && allEvents.length === 0)) {
-            for (const winHashes of hashesToMark) {
-                markWindowExtracted(winHashes, uuid);
-            }
-            for (const end of endsExtracted) {
-                setVectorizationTip(uuid, end + 1);
-            }
-        }
-
-        const batchEndedAt = performance.now();
-        const insertPhaseMs = batchEndedAt - extractPhaseEndedAt;
-        const extractPhaseMs = extractPhaseEndedAt - batchStartedAt;
-        log.lifecycle(`[EventBase concurrency] Batch DONE: total=${(batchEndedAt - batchStartedAt).toFixed(0)}ms (extract=${extractPhaseMs.toFixed(0)}ms parallel, insert=${insertPhaseMs.toFixed(0)}ms — 1 batched POST with ${allEvents.length} event(s))`);
-
-        // Tally results, watch for fatal LLM errors (extract-side fatals
-        // arrive as rejected promises in batchResults).
-        const tally = { eventsAdded: 0, windowsProcessed: 0, windowsSkipped: 0, fatalError: null };
-        for (const result of batchResults) {
-            if (result.status === 'rejected') {
-                const err = result.reason;
-                if (err instanceof EventBaseFatalError) {
-                    tally.fatalError = err;
-                    return tally; // coordinator handles the fatal
-                }
-                log.warn('[EventBase] Batch window error:', err?.message || err);
-            } else {
-                if (result.value?.skipped) {
-                    tally.windowsSkipped++;
-                } else {
-                    tally.windowsProcessed++;
-                    tally.eventsAdded += (result.value?.events?.length || 0);
-                }
-            }
-        }
-
-        return tally;
-    }
-
-    /**
-     * Update progress display for one finalized batch. Called by the
-     * coordinator after each insert resolves — matches the user's "show
-     * stored, not extracted" preference (decision #2 in the design chat).
-     * The `batchLastIdx + 1` value is the next window to process; passing it
-     * to updateProgress keeps the progress bar advancing at the rhythm of
-     * inserts, not extracts.
-     */
-    function _updateProgressAfterFinalize(extractResult) {
-        if (totalLegacyChunks > 0) {
-            const advancedWindowIdx = extractResult.batchLastIdx + 1;
-            const coveredMessages = Math.min(messages.length, (advancedWindowIdx * step) + windowOverlap);
-            const processedLegacyChunks = _estimateProcessedLegacyChunks({
-                coveredMessages,
-                totalMessages: messages.length,
-                totalChunks: totalLegacyChunks,
-                strategy: legacyStrategy,
-                batchSize: legacyBatchSize,
-            });
-            progressTracker.updateEmbeddingProgress(processedLegacyChunks, totalLegacyChunks);
-        }
-
-        progressTracker.updateChunks(eventsExtracted);
-        progressTracker.updateProgress(
-            extractResult.batchLastIdx + 1,
-            `${eventsExtracted} event(s) found, processing windows...`,
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // Coordinator — single-slot pipelined loop.
-    // -----------------------------------------------------------------------
-    let nextBatchFirstIdx = fastForwardSkipped;
-    let pendingExtract = null;  // Promise<ExtractResult> | null
-    let pendingInsert  = null;  // Promise<Tally> | null
-    let queuedResult   = null;  // ExtractResult waiting for insert slot | null
-    // Race-wrapper promises tagged with kind so Promise.race can tell which
-    // side finished. They wrap pendingExtract / pendingInsert respectively;
-    // a winner.kind === 'extract' result discharges pendingExtract, and
-    // 'insert' discharges pendingInsert.
-    let extractKey = null;
-    let insertKey  = null;
-
-    while (true) {
-        if (abortSignal?.aborted) {
-            // Per design: drain in-flight insert so what landed in Qdrant is
-            // accompanied by its mark+tip writes. Discard any in-flight
-            // extract (its events were never inserted). Discard queuedResult
-            // (same reason). On the next run, those windows re-extract from
-            // a clean state.
-            if (pendingInsert) {
-                try { await pendingInsert; } catch (_) { /* swallow — we're stopping */ }
-            }
-            if (pendingExtract) {
-                try { await pendingExtract; } catch (_) { /* swallow */ }
-            }
-            progressTracker.complete(false, 'Stopped by user');
-            return { eventsExtracted, windowsProcessed, windowsSkipped };
-        }
-
-        // Decide what can start this iteration. Order is load-bearing:
-        // start the insert FIRST so queuedResult clears, then start the
-        // extract against the updated state. Doing extract first would let
-        // queuedResult block the new extract in the same tick that the
-        // insert was about to consume it — which was the bug the first
-        // pipeline iteration shipped with: extract N+1 always waited a
-        // full extra cycle for the in-flight insert to finish, instead of
-        // running alongside it. Net effect: serial barrier reappeared and
-        // wall time matched pre-pipeline.
-        if (!pendingInsert && queuedResult !== null) {
-            const toInsert = queuedResult;
-            queuedResult = null;
-            pendingInsert = _finalizeBatch(toInsert);
-            insertKey = pendingInsert.then(
-                t => ({ kind: 'insert', tally: t, extractResult: toInsert }),
-                e => ({ kind: 'insert', error: e, extractResult: toInsert }),
-            );
-        }
-
-        // Single-slot invariant — three gates on starting a new extract:
-        //   (a) !pendingExtract        — no extract currently running
-        //   (b) queuedResult === null  — no PRIOR extract result waiting to be
-        //                                 inserted. Without this gate, when
-        //                                 insert is much slower than extract,
-        //                                 each new extract silently overwrites
-        //                                 the previously-queued extract result
-        //                                 in the race resolver (queuedResult =
-        //                                 winner.result), and those events are
-        //                                 lost. Symptoms: ~50% recall vs serial
-        //                                 mode, no errors logged, pipeline
-        //                                 dispatches batches unboundedly while
-        //                                 inserts stack up. See 2026-05-30
-        //                                 investigation in conversation logs.
-        //   (c) !insertBarrier         — pipelined opt-out (serial mode)
-        //                                 additionally blocks on in-flight
-        //                                 insert. Used purely as a diagnostic
-        //                                 fallback now that (b) is correct.
-        // The first if (insert-start) above will consume queuedResult if it can.
-        // So if queuedResult is still non-null here, it means insert IS in
-        // flight — we MUST NOT start a new extract because there's nowhere to
-        // put its result. Correct single-slot behavior: at most one extract
-        // + one insert in flight + one queued result.
-        const insertBarrier = disablePipeline && pendingInsert !== null;
-        if (!pendingExtract && queuedResult === null && !insertBarrier && nextBatchFirstIdx < windows.length) {
-            const slice = windows.slice(nextBatchFirstIdx, nextBatchFirstIdx + CONCURRENCY);
-            const sliceFirstIdx = nextBatchFirstIdx;
-            nextBatchFirstIdx += slice.length;
-            pendingExtract = _runOneExtractBatch(slice, sliceFirstIdx);
-            extractKey = pendingExtract.then(
-                r => ({ kind: 'extract', result: r }),
-                e => ({ kind: 'extract', error: e }),
-            );
-        }
-
-        // Terminal state: nothing pending, nothing queued, no more windows.
-        if (!pendingExtract && !pendingInsert) break;
-
-        // Race whichever is in flight.
-        const inFlight = [];
-        if (pendingExtract) inFlight.push(extractKey);
-        if (pendingInsert)  inFlight.push(insertKey);
-
-        const winner = await Promise.race(inFlight);
-
-        if (winner.kind === 'extract') {
-            pendingExtract = null;
-            extractKey = null;
-            if (winner.error) {
-                // Extract-side fatal (auth/config). Drain any in-flight insert
-                // — that data is already on the wire, we must not tear it
-                // down. Then surface the fatal.
-                if (pendingInsert) {
-                    try { await pendingInsert; } catch (_) { /* secondary */ }
-                }
-                progressTracker.complete(false, `EventBase fatal error: ${winner.error.message}`);
-                throw winner.error;
-            }
-            queuedResult = winner.result;
-        } else {
-            // insert-side resolution
-            pendingInsert = null;
-            insertKey = null;
-            if (winner.error) {
-                // _insertWithRetry threw — either max-retries fatal (already
-                // an EventBaseFatalError) or an AbortError. Drain in-flight
-                // extract before surfacing.
-                if (pendingExtract) {
-                    try { await pendingExtract; } catch (_) { /* swallow */ }
-                }
-                if (winner.error?.name === 'AbortError') {
-                    progressTracker.complete(false, 'Stopped by user');
-                    return { eventsExtracted, windowsProcessed, windowsSkipped };
-                }
-                // Surface the Qdrant error to the user. EventBaseFatalError
-                // is caught at the UI layer and turned into a popup.
-                const errMsg = winner.error?.message || String(winner.error);
-                progressTracker.complete(false, `Stopped — ${errMsg}`);
-                throw winner.error;
-            }
-            // Insert succeeded — fold tally and update progress.
-            const tally = winner.tally;
-            if (tally.fatalError) {
-                // Extract-side fatal that came through batchResults rather
-                // than as a rejected promise. Same handling as above.
-                if (pendingExtract) {
-                    try { await pendingExtract; } catch (_) { /* swallow */ }
-                }
-                progressTracker.complete(false, `EventBase fatal error: ${tally.fatalError.message}`);
-                throw tally.fatalError;
-            }
-            eventsExtracted  += tally.eventsAdded;
-            windowsProcessed += tally.windowsProcessed;
-            windowsSkipped   += tally.windowsSkipped;
-            _updateProgressAfterFinalize(winner.extractResult);
-        }
-    }
-
-    // End-of-run silent-loss check. The per-batch hash uniqueness assertion in
-    // eventbase-store.js insertEvents() catches intra-batch collisions; this
-    // catches CROSS-batch collisions or any other loss mechanism in the layers
-    // beneath us (Similharity plugin silently dropping items, payload validation
-    // rejecting fields, Qdrant accepting but not persisting, etc.).
-    //
-    // History: in May 2026 we discovered a 32-bit djb2 hash collision bug that
-    // silently dropped ~40% of events from a 2382-message backfill. The plugin
-    // logged "Inserted N", Qdrant returned 200, the events were just gone.
-    // The hash was widened to 53 bits — but a "rare" silent-loss bug is worse
-    // than a loud one, so we now actively verify what landed at the end of
-    // every run.
-    //
-    // Cost: one extra HTTP round-trip per ingestion run (not per batch). For a
-    // 25-minute backfill, +0.5s is irrelevant. Skipped on the Standard backend
-    // since this path only exists for Qdrant collections; the Standard backend
-    // has its own atomicity story.
-    // Skip on Auto-Sync (runs every turn; per-batch insert errors already fail loudly)
-    // and use the lightweight stats probe on manual backfills.
-    if (!isAutoSync && collectionId && eventsExtracted > 0 && settings?.vector_backend === 'qdrant') {
-        try {
-            const storedCount = await _probeCollectionPointCount(collectionId, settings);
-            if (typeof storedCount === 'number' && storedCount < eventsExtracted) {
-                log.warn(
-                    `[EventBase] SILENT LOSS DETECTED: this run inserted ${eventsExtracted} events, ` +
-                    `but the collection holds only ${storedCount} total points. At least ` +
-                    `${eventsExtracted - storedCount} events were dropped between the workflow ` +
-                    `and Qdrant. Investigate the Similharity plugin log for the time range ` +
-                    `of this run.`,
-                );
-                progressTracker.complete(false,
-                    `Silent loss detected: ${eventsExtracted - storedCount} event(s) inserted but not stored. Check console.`,
-                );
-                throw Object.assign(
-                    new Error(`EventBase: silent insert loss — sent ${eventsExtracted} events, only ${storedCount} stored in collection.`),
-                    { code: 'insert_verification_failed', name: 'EventBaseFatalError' },
-                );
-            }
-            log.lifecycle(`[EventBase] Verification: ${eventsExtracted} inserted this run, ${storedCount ?? 'unknown'} total stored.`);
-        } catch (verifyErr) {
-            // Only re-throw our own verification failure. Network errors on the
-            // verification round-trip itself shouldn't kill an otherwise-successful
-            // run — they're advisory only.
-            if (verifyErr?.code === 'insert_verification_failed') throw verifyErr;
-            log.warn('[EventBase] Verification probe failed (advisory, not fatal):', verifyErr?.message || verifyErr);
-        }
-    }
-
+    const { eventsExtracted, windowsProcessed, windowsSkipped } = totals;
     progressTracker.complete(true, `EventBase: extracted ${eventsExtracted} event(s) from ${windowsProcessed} window(s)`);
-
     log.lifecycle(`[EventBase] Ingestion complete: extracted=${eventsExtracted}, processed=${windowsProcessed}, skipped=${windowsSkipped}`);
+    _warnAboutFailures(run);
 
-    // Record the window size used for this successful run (diagnostic only).
-    // Stamp only when extraction actually ran — pure-skip runs don't reset it.
-    if (uuid && windowsProcessed > 0) {
-        const { setLastUsedWindowSize } = await import('./eventbase-store.js');
-        setLastUsedWindowSize(uuid, windowSize);
-    }
+    // Diagnostic only; runs that skipped everything don't change it.
+    if (windowsProcessed > 0) setLastUsedWindowSize(uuid, config.windowSize);
 
-    // Notify the UI so the Chat Auto-Sync LED can flip from yellow → green.
-    // Cheap signal; listeners just re-evaluate state, they don't read this payload.
+    // Lets the Chat Auto-Sync LED re-read its state.
     if (typeof document !== 'undefined' && typeof CustomEvent === 'function') {
         document.dispatchEvent(new CustomEvent('vectfox:eventbase-synced', {
-            detail: { collectionId, eventsExtracted, windowsProcessed }
+            detail: { collectionId, eventsExtracted, windowsProcessed },
         }));
     }
-
-    return { eventsExtracted, windowsProcessed, windowsSkipped };
+    return totals;
 }
 
 // ---------------------------------------------------------------------------
@@ -1154,84 +601,21 @@ export async function runEventBaseRetrieval({ chat, searchText, settings, chatUU
 }
 
 // ---------------------------------------------------------------------------
-// Utilities
+// Auto-Sync status
 // ---------------------------------------------------------------------------
 
 /**
- * Estimate how many legacy chunks are effectively processed based on covered messages.
- * This keeps EventBase progress aligned with the Vectorize Content chunk semantics.
- *
- * @param {object} params
- * @param {number} params.coveredMessages
- * @param {number} params.totalMessages
- * @param {number} params.totalChunks
- * @param {string} params.strategy
- * @param {number} params.batchSize
- * @returns {number}
+ * True when Auto-Sync has nothing left to do: every complete window after its
+ * marker is extracted, and no failed window is waiting for a retry.
  */
-function _estimateProcessedLegacyChunks({ coveredMessages, totalMessages, totalChunks, strategy, batchSize }) {
-    if (totalChunks <= 0 || totalMessages <= 0) return 0;
-
-    const covered = Math.max(0, Math.min(totalMessages, coveredMessages));
-    let processed = 0;
-
-    switch (strategy) {
-        case 'per_message':
-            processed = covered;
-            break;
-        case 'conversation_turns':
-            processed = Math.ceil(covered / 2);
-            break;
-        case 'message_batch':
-            processed = Math.ceil(covered / Math.max(1, batchSize));
-            break;
-        default: {
-            // Fallback to proportional estimate for size-based strategies.
-            const ratio = covered / totalMessages;
-            processed = Math.round(totalChunks * ratio);
-            break;
-        }
-    }
-
-    return Math.max(0, Math.min(totalChunks, processed));
-}
-
-/**
- * Minimal djb2 hash (matches eventbase-extractor.js — kept local to avoid circular dep).
- * @param {string} str
- * @returns {number}
- */
-function _djb2(str) {
-    let h = 5381;
-    for (let i = 0; i < str.length; i++) {
-        h = ((h << 5) + h) ^ str.charCodeAt(i);
-        h >>>= 0;
-    }
-    return h;
-}
-
-/**
- * Returns true if every complete window of the given messages has already been
- * extracted for this chat. Uses the same hash + window parameters as the main
- * ingestion loop so the result is authoritative.
- *
- * Returns false when messages.length < windowSize (nothing extractable yet).
- *
- * @param {object[]} messages  - Filtered chat messages (non-empty)
- * @param {object}   settings  - VectFox settings
- * @param {string}   chatUUID  - Current chat UUID
- * @returns {boolean}
- */
-function isChatFullyVectorized(messages, settings, chatUUID, windowSizeOverride = undefined, windowOverlapOverride = undefined) {
-    const windowSize = windowSizeOverride != null
-        ? Math.max(2, windowSizeOverride)
-        : Math.max(2, settings.eventbase_window_size || 4);
-    const windowOverlap = windowOverlapOverride != null
-        ? Math.max(0, Math.min(windowSize - 1, windowOverlapOverride))
-        : Math.max(0, Math.min(windowSize - 1, settings.eventbase_window_overlap ?? 0));
-    const step = windowSize - windowOverlap;
-    const msgHash = m => { const t = (m.mes || '').trim(); return m.hash ?? _djb2(`${m.name || ''}:${t}`); };
-    return isLastWindowExtracted(messages, windowSize, step, chatUUID, msgHash);
+function _isFullyVectorized(messages, settings, uuid) {
+    if (locateFailedWindows(messages, uuid).found.length > 0) return false;
+    const turns = Math.max(1, Math.min(20, Number(settings?.eventbase_autosync_window_turns) || 1));
+    const windowSize = turns * 2; // Auto-Sync windows don't overlap
+    const start = markerPosition(uuid);
+    const remaining = messages.slice(start);
+    if (start > 0 && remaining.length < windowSize) return true;
+    return isLastWindowExtracted(remaining, windowSize, windowSize, uuid, messageHash);
 }
 
 /**
@@ -1275,12 +659,10 @@ export function getChatAutoSyncStatus(settings) {
         };
     }
 
-    const turns = Math.max(1, Math.min(20, Number(settings?.eventbase_autosync_window_turns) || 1));
-    const fullyVectorized = isChatFullyVectorized(messages, settings, uuid, turns * 2, 0);
     const vectorizationTip = getVectorizationTip(uuid);
 
     return {
-        state: fullyVectorized ? 'fully-vectorized' : 'partial',
+        state: _isFullyVectorized(messages, settings, uuid) ? 'fully-vectorized' : 'partial',
         collectionId: match.collectionId,
         registryKey: match.registryKey,
         chatMessageCount,

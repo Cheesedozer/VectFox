@@ -440,6 +440,74 @@ export function markWindowExtracted(sourceHashes, chatUUID) {
         store.eventbase_extracted_windows[uuid].push(fp);
         saveSettingsDebounced();
     }
+    forgetFailedWindow(sourceHashes, uuid);
+}
+
+// ---------------------------------------------------------------------------
+// Failed windows — windows whose LLM call failed, to be extracted by a later run
+// ---------------------------------------------------------------------------
+// The tip, the last-window check and the auto-sync marker all assume that
+// everything before them is done, so a failed window has to be remembered
+// explicitly. It is stored by message hashes, which survive index shifts.
+
+/**
+ * @param {string} chatUUID
+ * @returns {{ hashes: string[], tries: number }[]} hashes in message order; tries = failed runs
+ */
+export function getFailedWindows(chatUUID) {
+    const list = extension_settings?.vectfox?.eventbase_failed_windows?.[chatUUID];
+    return Array.isArray(list) ? list : [];
+}
+
+/** The record for exactly this window, if its extraction failed before. */
+export function findFailedWindow(sourceHashes, chatUUID) {
+    const fp = windowFingerprint(sourceHashes);
+    return getFailedWindows(chatUUID).find(w => windowFingerprint(w.hashes) === fp);
+}
+
+/**
+ * @param {(number|string)[]} sourceHashes
+ * @param {string} chatUUID
+ * @param {boolean} [countTry] false when the window itself is not to blame (e.g. a bad API key)
+ */
+export function recordFailedWindow(sourceHashes, chatUUID, countTry = true) {
+    const store = extension_settings?.vectfox;
+    if (!store || !chatUUID || !sourceHashes?.length) return;
+    let record = findFailedWindow(sourceHashes, chatUUID);
+    if (!record) {
+        record = { hashes: sourceHashes.map(String), tries: 0 };
+        store.eventbase_failed_windows ??= {};
+        (store.eventbase_failed_windows[chatUUID] ??= []).push(record);
+    }
+    if (countTry) record.tries++;
+    saveSettingsDebounced();
+}
+
+export function forgetFailedWindow(sourceHashes, chatUUID) {
+    const record = findFailedWindow(sourceHashes, chatUUID);
+    if (!record) return;
+    const all = extension_settings.vectfox.eventbase_failed_windows;
+    all[chatUUID] = all[chatUUID].filter(w => w !== record);
+    if (all[chatUUID].length === 0) delete all[chatUUID];
+    saveSettingsDebounced();
+}
+
+// ---------------------------------------------------------------------------
+// "No events yet" — tells an empty collection from a deleted one
+// ---------------------------------------------------------------------------
+
+/** True when this chat's extracted windows have produced no events so far. */
+export function hasNoEventsYet(chatUUID) {
+    return extension_settings?.vectfox?.eventbase_no_events_yet?.[chatUUID] === true;
+}
+
+export function setNoEventsYet(chatUUID, value) {
+    const store = extension_settings?.vectfox;
+    if (!store || !chatUUID || hasNoEventsYet(chatUUID) === value) return;
+    store.eventbase_no_events_yet ??= {};
+    if (value) store.eventbase_no_events_yet[chatUUID] = true;
+    else delete store.eventbase_no_events_yet[chatUUID];
+    saveSettingsDebounced();
 }
 
 /**
@@ -459,8 +527,9 @@ export function clearWindowCacheForChat(chatUUID) {
 }
 
 /**
- * Drops BOTH "already-extracted" caches for a chat — the persisted window
- * fingerprint Set and the in-memory vectorization tip. These are two
+ * Drops everything remembered about a chat's extraction: the window
+ * fingerprint Set, the vectorization tip, the failed windows and the "no
+ * events yet" flag. The first two are
  * representations of the same fact ("how far this chat is already extracted"),
  * so they must always be cleared together: clearing one but not the other was
  * the stale-tip bug where re-vectorizing a deleted collection fast-forwarded
@@ -481,6 +550,11 @@ export function clearExtractionCachesForChat(chatUUID) {
     if (!uuid) return;
     clearWindowCacheForChat(uuid);
     clearVectorizationTip(uuid);
+    setNoEventsYet(uuid, false);
+    if (getFailedWindows(uuid).length > 0) {
+        delete extension_settings.vectfox.eventbase_failed_windows[uuid];
+        saveSettingsDebounced();
+    }
 }
 
 /**
@@ -694,7 +768,7 @@ export async function ensureEventBaseIndexes(settings) {
 // Qdrant — a 40% silent data loss rate. Widening to 53 bits eliminates this
 // class of bug for any realistically-sized collection (birthday-bound collision
 // at ~1.3M points vs ~93k for 32-bit). Combined with the post-insert count
-// verification in eventbase-workflow.js _finalizeBatch, any future silent loss
+// verification in eventbase-workflow.js _verifyStored, any future silent loss
 // surfaces as a fatal popup instead of accumulating quietly.
 function _eventHash(id) {
     let h1 = 5381;

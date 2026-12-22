@@ -219,6 +219,8 @@ const defaultSettings = {
     // Keyed by chat UUID.
     eventbase_autosync_start_marker: {},
     eventbase_vectorization_tip: {},              // chatUUID -> number (max source_window_end + 1)
+    eventbase_failed_windows: {},                 // chatUUID -> [{ hashes, tries }]: windows a later run must retry
+    eventbase_no_events_yet: {},                  // chatUUID -> true while extracted windows have produced no events
     eventbase_autosync_window_turns: 1,           // Auto-sync window in turns (1 turn = 2 messages)
     eventbase_inject_last_n_enabled: false,       // Inject last N EventBase summaries chronologically every turn
     eventbase_inject_last_n_count: 10,            // Number of recent turn summaries to inject (1-30)
