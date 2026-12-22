@@ -12,13 +12,11 @@ import { clearSearchField, keepFocusInside, topWindow } from './shell.js';
 import { initSettings, revealSetting, settingsMarkup, showSettings } from './settings/panel.js';
 
 const TABS = { archive: 'Archive', add: 'Add content', settings: 'Settings' };
-const FOCUSABLE = 'button, input, select, textarea, a[href], [tabindex="0"]';
 
 let root = null;
 let returnFocusTo = null;
 let closeTimer = null;
 
-const isVisible = el => el.getClientRects().length > 0;
 
 const markup = () => `
     <header>
@@ -60,15 +58,6 @@ const isShown = tab => isConsoleOpen() && !document.getElementById(`VectFox_pane
 
 function onKeydown(event) {
     if (topWindow()) return; // It has the keys.
-    // An older window on top: it gets the keys, and Tab moves into it.
-    const above = [...document.querySelectorAll('.vectfox-modal, .vectfox-visualizer-modal')].filter(isVisible).at(-1);
-    if (above) {
-        if (event.key !== 'Tab') return;
-        event.preventDefault();
-        [...above.querySelectorAll(FOCUSABLE)].find(isVisible)?.focus();
-        return;
-    }
-
     // The host's shortcuts (swipe, edit, stop generating) must not run behind the window.
     event.stopPropagation();
 

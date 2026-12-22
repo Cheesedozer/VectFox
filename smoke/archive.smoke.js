@@ -96,7 +96,7 @@ test('collections can be found, used, opened and changed', async ({ page }) => {
         await expect(page.locator('.vf-list h2')).toHaveText('The Lantern Road');
 
         await button(page, 'Switch embedding model (2)').click();
-        await page.locator('.vectfox-model-select-btn').click();
+        await page.locator('#vectfox_model_switcher_modal [data-model]').click();
         await expect(page.locator('.vf-list > header')).toContainText('1 entry');
 
         for (const [name, popup] of [['Settings and locks', '#vectfox_activation_editor_modal'], ['Edit entries', '#VectFox_visualizer_modal']]) {

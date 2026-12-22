@@ -80,6 +80,22 @@ Three rules still apply:
 - **The "Last Search" window (`ui/search-debug.js`) shows recorded reasons
   only** (`explainOutcome`): a step that drops a chunk or lorebook entry must
   call `recordChunkFate`. EventBase records nothing there.
+- **Every window on top of the main one is made by `openWindow`**
+  (`ui/console/shell.js`), which handles focus, keys, clicks outside and
+  closing (`beforeClose` asks about unsaved changes). A closing window loses its
+  IDs at once and fades out, so it can be opened again. What windows look like
+  is in `ui/console/` (`form.js` has the shared rows and buttons), what they do
+  in `ui/`. Questions (`confirmDialog`) are still the host's own popups.
+- **`styles/mobile.css`, `modals.css`, `badges.css`, `buttons.css`, `forms.css`
+  and `sleek-ui.css` style windows that are gone.** `mobile.css` also resizes
+  the host's own fields on phones. To be deleted in stage 7 of the plan.
+- **Add content is a tab** (`ui/console/add/markup.js`,
+  `ui/content-vectorizer.js`). Diagnostics is `ui/diagnostics.js`, the search
+  test `ui/query-tester.js`.
+- **Entry rules and collection rules share one editor** (`ui/console/rules.js`);
+  `readRule` also reads the older shapes that are stored.
+- **SillyBunny styles every `h3` with an ID in the selector**, so
+  `styles/console/windows.css` needs `!important` there.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
@@ -249,7 +265,7 @@ rename them without a settings migration.
 
 `deleteContentCollection` and `_purgeCollectionFolderForTestCleanup` are used
 only by the manual Playwright file `tests/Eventbase-test.spec.js`. `putPages`,
-`getPageBodies`, `addToBasket`, `buildReformatPrompt` and
+`getPageBodies`, `addToBasket`, `addCustomPattern`, `buildReformatPrompt` and
 `getReformatCheckpoint` are used only by unit tests.
 
 `backends/qdrant.js` `knownSources`, `core/providers.js`

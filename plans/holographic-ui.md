@@ -143,7 +143,7 @@ devices. The code is `ui/console/archive/map.js` and `scene.js`. At most 24 coll
 a phone. One change from the plan: without WebGL or a real graphics card, the flat fox drawing of stage 4
 stays instead of a wider list.
 
-## Stage 6: The other windows
+## Stage 6: The other windows (done)
 
 Restyle in order of use, one commit each:
 
@@ -152,6 +152,10 @@ Restyle in order of use, one commit each:
 3. Auto-Reformat review
 4. Last Search, Query Tester, Diagnostics, Health
 5. Wiki Picker, Text Cleaning, size check, small dialogs
+
+**Result:** all of them, in both hosts. They share one frame (`ui/console/shell.js`). Windows with unsaved
+work ask before they close. Yes/no questions still use the host's own popup. The old style files are no
+longer used and go in stage 7, `styles/mobile.css` first: it also changes the host's own fields on phones.
 
 ## Stage 7: Finish and release
 

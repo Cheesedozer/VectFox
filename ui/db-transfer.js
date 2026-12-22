@@ -7,6 +7,8 @@
  * ============================================================================
  */
 
+import { esc } from "./console/form.js";
+import { closeWindow, openWindow } from "./console/shell.js";
 import { confirmDialog } from "./popup-dialogs.js";
 import { setCollectionMeta } from "../core/collection-metadata.js";
 import {
@@ -27,7 +29,6 @@ import {
   readPNGFile,
   convertToPNG,
 } from "../core/png-export.js";
-import StringUtils from "../utils/string-utils.js";
 
 function _formatBytes(bytes) {
   if (!bytes) return "0 B";
@@ -36,9 +37,6 @@ function _formatBytes(bytes) {
   const i = Math.floor(Math.log(bytes) / Math.log(k));
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
-
-let _renameOpener = null;
-let _modelSwitcherOpener = null;
 
 // ============================================================================
 // IMPORT / EXPORT
@@ -179,7 +177,7 @@ export async function startPngExport(collection, { getState, triggerImagePicker 
     if (typeof callGenericPopup === "function") {
       choice = await callGenericPopup(
         `<div style="text-align:left; line-height:1.5;">
-          <p><strong>Export "${StringUtils.escapeHtml(collection.name)}" as a shareable PNG?</strong></p>
+          <p><strong>Export "${esc(collection.name)}" as a shareable PNG?</strong></p>
           <p>Choose whether to embed the collection inside the default VectFox card image or pick your own image file.</p>
         </div>`,
         POPUP_TYPE.CONFIRM,
@@ -253,7 +251,7 @@ export async function performPngExport(imageFile, { getState }) {
 }
 
 // ============================================================================
-// RENAME DIALOG
+// RENAME, SWITCH MODEL
 // ============================================================================
 
 export function openRenameDialog(
@@ -261,184 +259,70 @@ export function openRenameDialog(
   currentName,
   { findCollectionByKey, refreshCollections, openerEl = null },
 ) {
-  _renameOpener = openerEl || document.activeElement;
+  const id = "vectfox_rename_modal";
+  const root = openWindow({
+    id,
+    title: "Rename",
+    subtitle: currentName || "",
+    place: "collection",
+    size: "small",
+    closeId: "vectfox_rename_close",
+    opener: openerEl ?? undefined,
+    body: `<form id="vectfox_rename_form">
+      <label for="vectfox_rename_input"><b>New name</b></label>
+      <input type="text" class="vf-field" id="vectfox_rename_input" value="${esc(currentName)}" autocomplete="off">
+      <p class="vf-note">Leave it empty to go back to the first name.</p>
+    </form>`,
+    footer: '<button class="vf-btn vf-btn-main" id="vectfox_rename_save" form="vectfox_rename_form">Save</button>',
+  });
+  const input = root.querySelector("#vectfox_rename_input");
+  input.focus();
+  input.select();
 
-  if ($("#vectfox_rename_modal").length === 0) {
-    const modalHtml = `
-      <div id="vectfox_rename_modal" class="vectfox-modal vectfox-modal-tier-sub" role="dialog" aria-modal="true" aria-labelledby="vectfox_rename_title">
-        <div class="vectfox-modal-content vectfox-rename-dialog">
-          <div class="vectfox-modal-header">
-            <h3 id="vectfox_rename_title"><i class="fa-solid fa-pen"></i> Rename Collection</h3>
-            <button type="button" class="vectfox-btn-icon" id="vectfox_rename_close" aria-label="Close rename dialog">
-              <i class="fa-solid fa-xmark"></i>
-            </button>
-          </div>
-          <div class="vectfox-rename-body">
-            <label for="vectfox_rename_input">Display name:</label>
-            <input type="text" id="vectfox_rename_input" placeholder="Enter a clear display name…" autocomplete="off">
-            <small class="vectfox-rename-hint">Leave blank to reset to the default name. This only changes the label, not your stored entries.</small>
-          </div>
-          <div class="vectfox-modal-footer">
-            <button type="button" class="vectfox-btn" id="vectfox_rename_cancel">Cancel</button>
-            <button type="button" class="vectfox-btn vectfox-btn-primary" id="vectfox_rename_save">Save Name</button>
-          </div>
-        </div>
-      </div>
-    `;
-    $("body").append(modalHtml);
+  root.querySelector("form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const newName = input.value.trim();
+    setCollectionMeta(collectionKey, { displayName: newName || null });
+    const collection = findCollectionByKey(collectionKey);
+    if (collection && newName) collection.name = newName;
 
-    $("#vectfox_rename_close, #vectfox_rename_cancel").on("click", closeRenameDialog);
-    $("#vectfox_rename_modal").on("mousedown touchstart", (e) => e.stopPropagation());
-    $("#vectfox_rename_modal").on("click", function (e) {
-      if (e.target === this) closeRenameDialog();
-    });
-    $("#vectfox_rename_input").on("keydown", function (e) {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        $("#vectfox_rename_save").click();
-      }
-    });
-  }
-
-  $("#vectfox_rename_modal").data("collection-key", collectionKey);
-  $("#vectfox_rename_input").val(currentName || "");
-
-  $("#vectfox_rename_save")
-    .off("click")
-    .on("click", async function () {
-      const newName = ($("#vectfox_rename_input").val() || "").trim();
-      const key = $("#vectfox_rename_modal").data("collection-key");
-
-      setCollectionMeta(key, { displayName: newName || null });
-
-      const collection = findCollectionByKey(key);
-      if (collection && newName) {
-        collection.name = newName;
-      }
-
-      closeRenameDialog();
-      await refreshCollections(false);
-
-      if (newName) {
-        toastr.success(`Renamed to "${newName}"`, "VectFox");
-      } else {
-        toastr.success("Reset to default name", "VectFox");
-      }
-    });
-
-  $("#vectfox_rename_modal").fadeIn(150, function () {
-    $("#vectfox_rename_input").focus().select();
+    await closeWindow(id);
+    await refreshCollections(false);
+    toastr.success(newName ? `Renamed to "${esc(newName)}"` : "It has its first name again", "VectFox");
   });
 }
 
-export function closeRenameDialog() {
-  $("#vectfox_rename_modal").fadeOut(150);
-  if (_renameOpener && typeof _renameOpener.focus === "function") {
-    try {
-      _renameOpener.focus();
-    } catch {}
-  }
-  _renameOpener = null;
-}
-
-// ============================================================================
-// MODEL SWITCHER DIALOG
-// ============================================================================
-
+/** For a Standard collection that was saved with several embedding models: which of the versions to use. */
 export function openModelSwitcher(collection, { renderCollections, invalidateSearchCache, openerEl = null }) {
-  _modelSwitcherOpener = openerEl || document.activeElement;
+  const id = "vectfox_model_switcher_modal";
+  const models = collection.models || [];
+  const root = openWindow({
+    id,
+    title: "Choose a version",
+    subtitle: collection.name || collection.id,
+    place: "collection",
+    size: "small",
+    closeId: "vectfox_model_switcher_close",
+    opener: openerEl ?? undefined,
+    body: `<p>This collection was saved with several embedding models. Choose the one that your settings use now.</p>
+      <ul class="vf-rows">${models.map((model, i) => `
+        <li><span><b>${esc(model.name || "(default)")}</b> <span class="vf-note">${model.chunkCount} ${model.chunkCount === 1 ? "entry" : "entries"}</span></span>
+          ${model.path === collection.model ? '<span class="vf-warning">In use</span>' : `<button type="button" class="vf-btn" data-model="${i}">Use this</button>`}</li>`).join("")}</ul>`,
+  });
 
-  if ($("#vectfox_model_switcher_modal").length === 0) {
-    const modalHtml = `
-      <div id="vectfox_model_switcher_modal" class="vectfox-modal vectfox-modal-tier-sub" role="dialog" aria-modal="true" aria-labelledby="vectfox_model_switcher_title">
-        <div class="vectfox-modal-content vectfox-model-switcher-content">
-          <div class="vectfox-modal-header">
-            <h3 id="vectfox_model_switcher_title"><i class="fa-solid fa-code-branch"></i> Switch Embedding Model</h3>
-            <button type="button" class="vectfox-btn-icon" id="vectfox_model_switcher_close" aria-label="Close model switcher">
-              <i class="fa-solid fa-xmark"></i>
-            </button>
-          </div>
-          <div class="vectfox-modal-body">
-            <p class="vectfox-model-switcher-desc">
-              This local collection has vectors stored under multiple embedding models. Pick which version VectFox should read from.
-            </p>
-            <div id="vectfox_model_list" class="vectfox-model-list"></div>
-          </div>
-        </div>
-      </div>
-    `;
-    $("body").append(modalHtml);
+  root.addEventListener("click", async ({ target }) => {
+    const model = models[target.dataset.model];
+    if (!model) return;
+    collection.model = model.path;
+    collection.chunkCount = model.chunkCount;
+    const key = collection.registryKey || collection.id;
+    setCollectionMeta(key, { preferredModel: model.path });
+    if (invalidateSearchCache) invalidateSearchCache(key);
 
-    $("#vectfox_model_switcher_close").on("click", closeModelSwitcher);
-    $("#vectfox_model_switcher_modal").on("mousedown touchstart", (e) => e.stopPropagation());
-    $("#vectfox_model_switcher_modal").on("click", function (e) {
-      if (e.target === this) closeModelSwitcher();
-    });
-  }
-
-  $("#vectfox_model_switcher_modal").data("collection", collection);
-
-  const modelListHtml = (collection.models || [])
-    .map((model) => {
-      const isActive = model.path === collection.model;
-      const modelName = model.name || "(default)";
-      const entryLabel = model.chunkCount === 1 ? "entry" : "entries";
-
-      return `
-        <div class="vectfox-model-item ${isActive ? "vectfox-model-active" : ""}"
-             data-model-path="${StringUtils.escapeHtml(model.path || "")}">
-          <div class="vectfox-model-item-info">
-            <span class="vectfox-model-name">
-              ${isActive ? '<i class="fa-solid fa-check"></i>' : '<i class="fa-solid fa-cube"></i>'}
-              ${StringUtils.escapeHtml(modelName)}
-            </span>
-            <span class="vectfox-model-chunks">${model.chunkCount} ${entryLabel}</span>
-          </div>
-          ${
-            isActive
-              ? '<span class="vectfox-model-badge-current">Current</span>'
-              : '<button type="button" class="vectfox-db-btn vectfox-db-btn-sm vectfox-model-select-btn">Use This Version</button>'
-          }
-        </div>
-      `;
-    })
-    .join("");
-
-  $("#vectfox_model_list").html(modelListHtml);
-
-  $(".vectfox-model-select-btn")
-    .off("click")
-    .on("click", function (e) {
-      e.stopPropagation();
-      const modelPath = $(this).closest(".vectfox-model-item").attr("data-model-path");
-      const coll = $("#vectfox_model_switcher_modal").data("collection");
-
-      coll.model = modelPath;
-      const modelInfo = (coll.models || []).find((m) => m.path === modelPath);
-      if (modelInfo) {
-        coll.chunkCount = modelInfo.chunkCount;
-      }
-
-      const key = coll.registryKey || coll.id;
-      setCollectionMeta(key, { preferredModel: modelPath });
-      if (invalidateSearchCache) invalidateSearchCache(key);
-
-      toastr.success(`Switched embedding model to ${modelPath || "(default)"}`, "VectFox");
-      closeModelSwitcher();
-      renderCollections();
-    });
-
-  $("#vectfox_model_switcher_modal").fadeIn(150);
-}
-
-export function closeModelSwitcher() {
-  $("#vectfox_model_switcher_modal").fadeOut(150);
-  if (_modelSwitcherOpener && typeof _modelSwitcherOpener.focus === "function") {
-    try {
-      _modelSwitcherOpener.focus();
-    } catch {}
-  }
-  _modelSwitcherOpener = null;
+    toastr.success(`Now using ${esc(model.name || "(default)")}`, "VectFox");
+    await closeWindow(id);
+    renderCollections();
+  });
 }
 
 // ============================================================================

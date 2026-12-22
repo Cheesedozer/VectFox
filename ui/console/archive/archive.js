@@ -4,10 +4,10 @@
  */
 import { openContentVectorizer } from '../../content-vectorizer.js';
 import {
-    clearReformatOriginalsWithConfirm, closeModelSwitcher, closeRenameDialog, handleImportFile, performPngExport,
+    clearReformatOriginalsWithConfirm, handleImportFile, performPngExport,
 } from '../../db-transfer.js';
 import { showPluginSetupGuide } from '../../plugin-setup-guide.js';
-import { closeSizeInspectorModal, isSizeInspectorOpen, openSizeInspectorModal } from '../../size-inspector.js';
+import { openSizeInspectorModal } from '../../size-inspector.js';
 import { collectionMark, coreDrawing } from '../icons.js';
 import { BULK_ACTIONS, COLLECTION_ACTIONS, editEntries } from './actions.js';
 import { applyDeletion, applyEdit, readEntries } from './entries.js';
@@ -265,7 +265,6 @@ const ACTIONS = {
     'clear-filters': () => { Object.assign(state.filters, { status: 'all', type: 'all' }); resetSearch(); draw(); },
     'clear-sources': clearReformatOriginalsWithConfirm,
     sizes: openerEl => openSizeInspectorModal({
-        collections: state.collections,
         openerEl,
         onJumpToEntry: (key, hash) => {
             const collection = findCollection(key);
@@ -376,19 +375,6 @@ function onArrow(event) {
     next.scrollIntoView({ block: 'nearest' });
 }
 
-/** Escape closes the topmost of the older windows that this tab opens. */
-function closeWindowAbove(event) {
-    if (event.key !== 'Escape' || event.defaultPrevented) return;
-    const isOpen = id => Boolean(byId(id)?.getClientRects().length);
-    if (document.querySelector('dialog.popup[open]')) return; // The host closes its own question.
-    const close = isOpen('vectfox_rename_modal') ? closeRenameDialog
-        : isOpen('vectfox_model_switcher_modal') ? closeModelSwitcher
-            : isSizeInspectorOpen() ? closeSizeInspectorModal : null;
-    if (!close) return;
-    event.preventDefault();
-    close();
-}
-
 /** @param {HTMLElement} element The tab's panel, holding archiveMarkup() */
 export function initArchive(element) {
     panel = element;
@@ -403,7 +389,6 @@ export function initArchive(element) {
         clearTimeout(filterTimer);
         startSearch();
     });
-    document.addEventListener('keydown', closeWindowAbove);
     document.addEventListener('vectfox:chat-status', draw);
     document.addEventListener('vectfox:collections-updated', ({ detail }) => {
         if (!isFresh) return; // The list is loaded when the tab shows.

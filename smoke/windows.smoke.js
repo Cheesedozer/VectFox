@@ -37,6 +37,8 @@ const WINDOWS = [
     ['Rename', call('db-transfer.js', 'openRenameDialog', [collection.registryKey, collection.name]), '#vectfox_rename_modal', '#vectfox_rename_close'],
     ['Switch Model', call('db-transfer.js', 'openModelSwitcher', [collection]), '#vectfox_model_switcher_modal', '#vectfox_model_switcher_close'],
     ['Auto-Reformat Review', call('reformat-review.js', 'openReformatReview', [{ chunks: [{ name: 'Gate', body: 'The guard lives by the gate.' }], sourceName: 'Test' }]), '#vectfox_rr_modal', null],
+    ['Server Plugin Guide', call('plugin-setup-guide.js', 'showPluginSetupGuide', []), '#vectfox_plugin_guide_modal', '#vectfox_plugin_guide_modal_close'],
+    ['Renamed Lorebook', call('lorebook-rename-popup.js', 'askAboutRenamedLorebooks', [[{ id: 'a', sourceName: '<b>Vael</b>' }]]), '#vectfox_lorebook_rename_modal', '#vectfox_lorebook_rename_modal_close'],
     ['Progress', page => page.evaluate(async () => {
         const { progressTracker } = await import('/scripts/extensions/third-party/VectFox/ui/progress-tracker.js');
         progressTracker.show('Test', 2);

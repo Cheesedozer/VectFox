@@ -17,7 +17,8 @@
 .vf-sheet > footer p:empty { display: none; }
 .vf-ui .vf-sheet > footer .vf-btn { min-width: 100px; white-space: nowrap; }
 .vf-ui.vf-window .vf-btn:disabled { opacity: .45; cursor: default; }
-.vf-ui.vf-window h3 { margin: 30px 0 8px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--vf-hi); font-size: 1.25em; line-height: 1.2; }
+/* !important: SillyBunny turns every h3 into a box, with an ID in its selector. */
+.vf-ui.vf-window h3 { display: block !important; min-height: 0 !important; margin: 30px 0 8px !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; background: none !important; box-shadow: none !important; color: var(--vf-hi) !important; font-size: 1.25em !important; line-height: 1.2; }
 .vf-window h3 + .vf-option { border-top: 0; }
 .vf-window summary { min-height: 44px; line-height: 44px; font-weight: 600; cursor: pointer; }
 .vf-window .vf-loaded ul { max-height: none; margin: 6px 0 0; padding: 0; list-style: none; }
@@ -125,4 +126,33 @@
 .vf-results b { display: block; font-weight: 600; }
 @media (max-width: 600px) {
     .vf-ui.vf-window .vf-segment label { padding: 0 4px; font-size: .92em; text-align: center; }
+}
+
+/* The Wiki Picker. On phones, the chosen pages are a tab. */
+.vf-window-body:has(> .vf-wiki) { overflow: hidden; padding-block: 14px 0; display: grid; }
+.vf-wiki { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 340px; gap: 12px 28px; min-height: 0; }
+.vf-wiki-top { grid-column: 1; display: grid; gap: 10px; }
+.vf-wiki > section { grid-area: 2 / 1; min-height: 0; padding-bottom: 20px; overflow-y: auto; overscroll-behavior: contain; scrollbar-color: var(--vf-soft) transparent; }
+.vf-wiki > [data-wl-panel='chosen'] { grid-area: 1 / 2 / span 2; }
+.vf-wiki:not([data-tab='search'], [data-tab='chosen']) > [data-wl-panel='search'], .vf-wiki:not([data-tab='categories']) > [data-wl-panel='categories'],
+.vf-wiki:not([data-tab='cache']) > [data-wl-panel='cache'], .vf-wiki:not([data-tab='advanced']) > [data-wl-panel='advanced'] { display: none; }
+.vf-ui .vf-segment [data-wl-tab='chosen'] { display: none; }
+.vf-wiki-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; }
+.vf-wiki-status p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.vf-ui.vf-window .vf-wiki-status h3 { margin: 0 !important; }
+.vf-wiki .vf-loaded { margin-bottom: 10px; }
+.vf-ui .vf-wiki-pages li { padding: 0; }
+.vf-wiki-pages li > :is(label, button) { flex: 1; min-width: 0; padding: 8px 0; text-align: left; }
+.vf-wiki-pages li > button :is(b, .vf-note) { display: block; }
+.vf-wiki-pages li > button:hover { background: var(--vf-raise); }
+.vf-steps { padding-left: 22px; }
+.vf-steps li { margin-top: 12px; }
+.vf-window-body > .vf-fetch + textarea { margin-top: 8px; }
+@media (max-width: 960px) {
+    .vf-wiki { grid-template-columns: minmax(0, 1fr); }
+    .vf-wiki > section, .vf-wiki > [data-wl-panel='chosen'] { grid-area: 2 / 1; }
+    .vf-wiki:not([data-tab='chosen']) > [data-wl-panel='chosen'], .vf-wiki[data-tab='chosen'] > [data-wl-panel='search'] { display: none; }
+    .vf-ui .vf-segment [data-wl-tab='chosen'] { display: grid; }
+    .vf-wiki .vf-segment { flex-wrap: wrap; }
+    .vf-wiki .vf-segment label { flex: 1 1 30%; }
 }
