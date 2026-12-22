@@ -43,7 +43,7 @@
  * see VectFox/plans/review-fix.md §H-4 for the threat-model reasoning.
  * ─────────────────────────────────────────────────────────────────────────
  *
- * @version 3.4.0
+ * @version 3.4.1
  */
 
 import path from 'node:path';
@@ -51,7 +51,7 @@ import fs from 'node:fs/promises';
 import qdrantBackend from './qdrant-backend.js';
 
 const pluginName = 'similharity';
-const pluginVersion = '3.4.0';
+const pluginVersion = '3.4.1';
 
 // ─── Zero-install helpers ────────────────────────────────────────────────────
 // Similharity has zero required npm dependencies:

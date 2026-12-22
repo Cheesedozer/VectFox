@@ -795,17 +795,16 @@ class QdrantBackend {
             // sentinel-exclusion rule consistent with every other read path
             // (listItems, getSavedHashes, _buildHybridFilter).
             const searchPayload = {
-                vector: queryVector,
+                query: queryVector,
                 limit: topK,
                 with_payload: true,
                 filter: this._buildFilterExcludingSentinel(must),
             };
 
-            // Search
-            const response = await this._request('POST', `/collections/${mainCollection}/points/search`, searchPayload);
+            const points = await this._queryPoints(mainCollection, searchPayload);
 
             // Format results
-            return (response.result || []).map(result => ({
+            return points.map(result => ({
                 hash: result.payload.hash,
                 text: result.payload.text,
                 score: result.score,
@@ -819,9 +818,27 @@ class QdrantBackend {
 
 
     /**
+     * Plain vector search. Qdrant is retiring `/points/search` in favour of
+     * `/points/query`, which servers older than 1.10 don't have.
+     * @private
+     * @param {string} collection
+     * @param {object} body - `/points/query` request with a plain vector as `query`
+     * @returns {Promise<Array>} Scored points
+     */
+    async _queryPoints(collection, body) {
+        if (this.serverVersion && this._cmpVersion(this.serverVersion, '1.10.0') < 0) {
+            const { query, ...rest } = body;
+            const response = await this._request('POST', `/collections/${collection}/points/search`, { vector: query, ...rest });
+            return response.result || [];
+        }
+        const response = await this._request('POST', `/collections/${collection}/points/query`, body);
+        return response.result?.points || [];
+    }
+
+    /**
      * Canonical sentinel-exclusion filter builder.
      *
-     * Every read path that touches points-search or points-scroll MUST exclude
+     * Every read path that touches points-query or points-scroll MUST exclude
      * the per-collection sentinel point (which carries the CJK tokenizer mode
      * and other VectFox metadata, see {@link setCollectionMetadata}). Without
      * this exclusion the sentinel surfaces as a phantom result with
