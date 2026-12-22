@@ -124,7 +124,7 @@ that it was picked (`ui_preset`), and every control shows a preset's values at o
 (`smoke/archive.smoke.js`). The code is in `ui/console/archive/`. Searching by meaning had returned
 nothing in the old browser, whatever you typed; it works now and is the default.
 
-## Stage 5: The 3D archive
+## Stage 5: The 3D archive (built, waiting for the device check)
 
 - `ui/console/archive-3d.js`, ported from the mockup, loaded the first time the Archive opens.
 - Collections come from the registry: type sets the pattern, entry count the size, status the
@@ -137,6 +137,11 @@ nothing in the old browser, whatever you typed; it works now and is the default.
 
 **Done when** it runs smoothly on your phone and computer, and SillyTavern is no slower with the window
 closed. My container has no real graphics card, so this needs your devices.
+
+**Result so far:** all of it, in both hosts (`smoke/map.smoke.js`), except how smoothly it runs on real
+devices. The code is `ui/console/archive/map.js` and `scene.js`. At most 24 collections get a planet, 12 on
+a phone. One change from the plan: without WebGL or a real graphics card, the flat fox drawing of stage 4
+stays instead of a wider list.
 
 ## Stage 6: The other windows
 

@@ -1,7 +1,7 @@
 /* The Archive tab: search and the big line on the left, collections or results on the right. */
 .vf-archive { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 430px; min-height: 0; }
 
-.vf-find { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 24px 0; padding: 6px; border-radius: 10px; background: var(--vf-bar); }
+.vf-find { grid-area: 1 / 1; position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 24px 0; padding: 6px; border-radius: 10px; background: var(--vf-bar); }
 .vf-ui .vf-find > .vf-field { flex: 1 1 220px; width: auto; height: 46px; font: 500 1em var(--vf-text); }
 .vf-find > [id] { flex-basis: 100%; }
 .vf-ui .vf-find > .vf-btn { flex: none; min-height: 46px; }
@@ -10,6 +10,14 @@
 
 .vf-core { grid-area: 2 / 1; position: relative; min-height: 0; overflow: hidden; }
 .vf-core > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* The 3D map, behind the search and the big line. Without it, the drawing above stays. */
+.vf-map { grid-area: 1 / 1 / 3 / 2; position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.vf-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+.vf-map canvas:active { cursor: grabbing; }
+.vf-map span { position: absolute; top: 0; left: 0; max-width: 170px; padding: 1px 6px; border-radius: 3px; overflow: hidden; background: var(--vf-bar); color: var(--vf-dim); font: 500 .8em/1.5 var(--vf-mono); white-space: nowrap; text-overflow: ellipsis; opacity: 0; pointer-events: none; }
+.vf-map span.vf-lit, .vf-map span.vf-pointed { background: var(--vf-hi); color: var(--vf-hi-ink); }
+.vf-has-map .vf-core { pointer-events: none; }
+.vf-has-map .vf-core > :is(svg, .vf-core-mark) { display: none; }
 /* An opened collection's own mark, as large as it goes. */
 .vf-core-mark svg { position: absolute; right: 0; bottom: 0; width: 100%; height: auto; max-height: 55%; fill: var(--vf-art); }
 .vf-big { position: relative; margin: 22px 24px 0; color: var(--vf-on); }
@@ -57,7 +65,7 @@
 .vf-list ul { margin: 0; padding: 0; list-style: none; }
 .vf-list li { padding: 0; border-bottom: 1px solid var(--vf-soft); }
 .vf-list li:has(.vf-item) { display: flex; align-items: center; padding-right: 12px; }
-.vf-list li:has(> button:hover) { background: var(--vf-raise); }
+.vf-list li:is(.vf-pointed, :has(> button:hover)) { background: var(--vf-raise); }
 .vf-list li > .vf-switch { min-width: 56px; }
 .vf-ui .vf-list input[type='checkbox']:not(.vf-switch) { flex: none; width: 22px !important; height: 22px; min-height: 0; margin: 0; accent-color: var(--vf-hi); }
 .vf-list li > input[type='checkbox'] { margin-left: 20px !important; }

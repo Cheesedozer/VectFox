@@ -102,10 +102,18 @@ Three rules still apply:
 - **"Changed" compares with the last picked preset** (`ui_preset`), else with
   `defaultSettings` (`ui/console/settings/baseline.js`).
 - **The Archive tab is `ui/console/archive/`:** `archive.js` (draws, listens),
-  `state.js` (the list, filters), `list.js` (markup), `actions.js`, `search.js`
-  and `entries.js` (entry cache). `ui/db-search.js` does the searching and has
+  `state.js` (the list, filters), `list.js` (markup), `actions.js`, `search.js`,
+  `entries.js` (entry cache), `map.js` and `scene.js` (the 3D map). `ui/db-search.js` does the searching and has
   no interface. `draw()` replaces the markup, so find elements again after it.
   Class names are shared by the whole window: `.vf-row` is a setting.
+- **The 3D map is two files:** `map.js` decides what it shows, `scene.js` draws
+  it (WebGL2, no library) and is loaded when the Archive first opens. It stops
+  drawing when its canvas has no size, the page is hidden, or (Reduced, Off)
+  nothing moves; `smoke/map.smoke.js` checks that. It lowers its resolution for
+  good after many slow frames. Without WebGL2 or a real graphics card the SVG
+  drawing stays, so tests must override `failIfMajorPerformanceCaveat`. Long
+  runs reach it as `vectfox:progress`, sent by `ui/progress-tracker.js`. Speed
+  on real phones and computers is not measured yet.
 - **Whoever adds, removes or changes collections dispatches
   `vectfox:collections-updated`**, with `contentsChanged: true` when entry
   counts or contents changed.

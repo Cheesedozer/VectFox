@@ -147,3 +147,13 @@ export function filterCollections(collections, { status, type, sort, name }, isA
 }
 
 export const shownCollections = () => filterCollections(state.collections, state.filters, isActiveHere);
+
+/**
+ * The collections that get a planet: what the user looks at and uses first, then the largest.
+ * @param {object[]} collections
+ * @param {number} limit
+ * @param {(collection: object) => boolean} matters
+ */
+export const pickForMap = (collections, limit, matters) => [...collections]
+    .sort((a, b) => matters(b) - matters(a) || (b.chunkCount || 0) - (a.chunkCount || 0))
+    .slice(0, limit);

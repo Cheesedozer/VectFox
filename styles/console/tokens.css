@@ -22,7 +22,8 @@
     font: 400 calc(16px * var(--fontScale, 1))/1.5 var(--vf-text);
 }
 
-/* field: the background. on: text on it. hi, hi-ink: accent and text on it. art, art-2, line: the drawing. */
+/* field: the background. on: text on it. hi, hi-ink: accent and text on it. art, art-2, line: the drawing.
+   planet, shade, eye: the 3D map's collections in use, the others, and the fox's eyes. */
 .vf-ui[data-vf-place='archive'] {
     --vf-field: #080404;
     --vf-on: #ff2447;
@@ -31,6 +32,9 @@
     --vf-art: #ff4a1f;
     --vf-art-2: #ffe11f;
     --vf-line: #e39a1c;
+    --vf-planet: #ff2447;
+    --vf-shade: #3b0812;
+    --vf-eye: #080404;
 }
 .vf-ui[data-vf-place='collection'] {
     --vf-field: #f4008c;
@@ -40,6 +44,9 @@
     --vf-art: #ffe800;
     --vf-art-2: #2b0018;
     --vf-line: #ffe800;
+    --vf-planet: #ffe800;
+    --vf-shade: #8a0050;
+    --vf-eye: #160010;
 }
 .vf-ui[data-vf-place='search'] {
     --vf-field: #0a0af5;
@@ -49,6 +56,9 @@
     --vf-art: #00e63c;
     --vf-art-2: #02022e;
     --vf-line: #6fd2ff;
+    --vf-planet: #00e63c;
+    --vf-shade: #0505a0;
+    --vf-eye: #f1f6ff;
 }
 .vf-ui[data-vf-place='settings'] {
     --vf-field: #e6e600;
@@ -80,6 +90,9 @@
     --vf-art: var(--SmartThemeQuoteColor);
     --vf-art-2: var(--SmartThemeBodyColor);
     --vf-line: var(--vf-soft);
+    --vf-planet: var(--SmartThemeQuoteColor);
+    --vf-shade: var(--vf-raise);
+    --vf-eye: var(--vf-field);
     --vf-text: var(--mainFontFamily), sans-serif;
     --vf-mono: var(--mainFontFamily), sans-serif;
 }

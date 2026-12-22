@@ -18,7 +18,8 @@ vi.mock('../ui/db-search.js', () => ({ buildHighlightedSnippet: vi.fn() }));
 
 const { resolveAppearance } = await import('../ui/console/appearance.js');
 const { describeUse, entryTitle } = await import('../ui/console/archive/list.js');
-const { filterCollections } = await import('../ui/console/archive/state.js');
+const { placeNodes } = await import('../ui/console/archive/scene.js');
+const { filterCollections, pickForMap } = await import('../ui/console/archive/state.js');
 const { applyDeletion, applyEdit } = await import('../ui/console/archive/entries.js');
 
 describe('resolveAppearance', () => {
@@ -59,6 +60,26 @@ describe('entryTitle', () => {
         expect(entryTitle({ entryName: 'Harbour', eventbase: true })).toBe('Harbour');
         expect(entryTitle(undefined)).toBe('');
     });
+});
+
+describe('the 3D map', () => {
+    const nodes = count => Array.from({ length: count }, (_, i) => ({ key: `k${i}`, size: (i * 37) % 101 }));
+
+    it('shows the collections that matter first, then the largest', () => {
+        const collections = [{ id: 'small', chunkCount: 1 }, { id: 'big', chunkCount: 90 }, { id: 'used' }, { id: 'medium', chunkCount: 50 }];
+        expect(pickForMap(collections, 3, ({ id }) => id === 'used').map(({ id }) => id)).toEqual(['used', 'big', 'medium']);
+    });
+
+    it.each([1, 3, 12, 24])('keeps %i planets apart, and in place whatever their order', count => {
+        const places = placeNodes(nodes(count));
+        expect(places).toEqual(placeNodes(nodes(count).reverse()));
+        const all = [...places.values()];
+        all.forEach((a, i) => all.slice(i + 1).forEach(b => {
+            expect(Math.hypot(a.position[0] - b.position[0], a.position[2] - b.position[2])).toBeGreaterThan(a.radius + b.radius);
+        }));
+    });
+
+    it('copes with no collections', () => expect(placeNodes([]).size).toBe(0));
 });
 
 describe('filterCollections', () => {

@@ -13,6 +13,7 @@ import { collectionMark, coreDrawing } from '../icons.js';
 import { BULK_ACTIONS, COLLECTION_ACTIONS, editEntries } from './actions.js';
 import { applyDeletion, applyEdit, readEntries } from './entries.js';
 import { collectionActions, collectionHeader, count, entryCount, listMarkup, previewMarkup } from './list.js';
+import { drawMap, initMap, startMap } from './map.js';
 import { clearSearch, countResults, deleteResult, resultsHeader, resultsMarkup, runSearch, scopeOptions, search } from './search.js';
 import {
     findCollection, isActiveHere, isOutOfDate, keyOf, loadCollections, PAGE_SIZE, refreshListing, setRedraw, showsAllPersonas,
@@ -55,6 +56,7 @@ export const archiveMarkup = () => `
             <label title="How close in meaning an entry must be, from 0 (loose) to 1 (strict). Empty: what suits your embedding model.">Strictness, 0 to 1 <input type="text" inputmode="decimal" class="vf-field" id="VectFox_search_strictness" placeholder="Automatic"></label>
         </div>
     </form>
+    <div class="vf-map" aria-hidden="true"></div>
     <div class="vf-core">${coreDrawing()}<div class="vf-core-mark"></div><p class="vf-big"><b></b><span></span></p></div>
     <section class="vf-list" aria-label="Collections">
         <header></header>
@@ -166,6 +168,7 @@ function draw() {
     list.classList.toggle('vf-enter', nowDrawn !== lastDrawn);
     if (nowDrawn !== lastDrawn) body.scrollTop = 0;
     lastDrawn = nowDrawn;
+    drawMap();
 }
 
 async function loadPreview(collection) {
@@ -393,6 +396,7 @@ function closeWindowAbove(event) {
 export function initArchive(element) {
     panel = element;
     setRedraw(draw);
+    initMap(panel, openCollection);
     panel.addEventListener('click', onClick);
     panel.addEventListener('change', onChange);
     panel.addEventListener('input', onType);
@@ -428,6 +432,7 @@ export function showArchive() {
     draw();
     if (isFresh) return;
     isFresh = true;
+    startMap();
     void loadCollections(true);
 }
 

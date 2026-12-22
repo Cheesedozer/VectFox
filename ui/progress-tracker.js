@@ -12,6 +12,9 @@
 import { log } from '../core/log.js';
 import { setProgressDisplay } from '../core/progress.js';
 
+/** For the Archive's 3D map: a long run started or ended. */
+const announce = (running, success = false) => document.dispatchEvent(new CustomEvent('vectfox:progress', { detail: { running, success } }));
+
 /**
  * Progress Tracker - Manages progress panel UI
  */
@@ -54,6 +57,7 @@ export class ProgressTracker {
         this.isComplete = false;
         this.completedSuccess = false;
         this.isCancelling = false;
+        announce(true);
         this.stats = {
             totalItems: totalItems,
             processedItems: 0,
@@ -257,6 +261,7 @@ export class ProgressTracker {
         this.isComplete = true;
         this.completedSuccess = success;
         this.isCancelling = false;
+        announce(false, success);
         this.clearCancelHandler();
 
         // Stop the time updater

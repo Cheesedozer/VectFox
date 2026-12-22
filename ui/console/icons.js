@@ -17,7 +17,7 @@ export function collectionMark(name) {
 const mirrored = (tag, points, attributes) =>
     `<${tag} points="${points}" ${attributes}/><${tag} points="${points}" transform="scale(-1 1)" ${attributes}/>`;
 
-/** The fox at the centre of its orbits. Stage 5 replaces it with the 3D map. */
+/** The fox at the centre of its orbits. Shown where the 3D map (archive/scene.js) cannot be. */
 export const coreDrawing = () => {
     const orbits = [150, 205, 262, 322, 386, 455].map((r, i) => `
         <g class="vf-orbit" style="--t:${70 + i * 25}s"><circle r="${r}" stroke="var(${i ? '--vf-line' : '--vf-art'})" stroke-width="${i ? 2 : 3.5}" opacity="${1 - i * .13}"/>${i % 2 ? '' : `<g transform="rotate(${i * 67 + 25}) translate(${r})"><rect x="-9" y="-9" width="9" height="9"/><rect width="9" height="9"/></g>`}</g>`).join('');
