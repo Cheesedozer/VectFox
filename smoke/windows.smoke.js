@@ -36,7 +36,7 @@ const WINDOWS = [
     ['Settings & Locks', call('db-collection-settings.js', 'openCollectionSettings', [collection]), '#vectfox_activation_editor_modal', '#vectfox_activation_close'],
     ['Rename', call('db-transfer.js', 'openRenameDialog', [collection.registryKey, collection.name]), '#vectfox_rename_modal', '#vectfox_rename_close'],
     ['Switch Model', call('db-transfer.js', 'openModelSwitcher', [collection]), '#vectfox_model_switcher_modal', '#vectfox_model_switcher_close'],
-    ['Auto-Reformat Review', call('reformat-review.js', 'openReformatReview', [{ chunks: [{ text: 'The guard lives by the gate.', metadata: {} }], sourceName: 'Test', contentType: 'document' }]), '#vectfox_rr_modal', null],
+    ['Auto-Reformat Review', call('reformat-review.js', 'openReformatReview', [{ chunks: [{ name: 'Gate', body: 'The guard lives by the gate.' }], sourceName: 'Test' }]), '#vectfox_rr_modal', null],
     ['Progress', page => page.evaluate(async () => {
         const { progressTracker } = await import('/scripts/extensions/third-party/VectFox/ui/progress-tracker.js');
         progressTracker.show('Test', 2);

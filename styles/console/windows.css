@@ -91,3 +91,22 @@
     .vf-side { border-right: 0; }
     .vf-ui .vf-back { display: block; }
 }
+
+/* The review of Auto-Reformat's entries */
+.vf-review-tools { position: sticky; top: -18px; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px; margin: 12px -22px 0; padding: 12px 22px; border-bottom: 1px solid var(--vf-soft); background: var(--vf-panel); }
+.vf-ui .vf-review-tools > .vf-field { flex: 1 1 240px; width: auto; }
+.vf-review { padding: 16px 0; border-bottom: 1px solid var(--vf-soft); }
+.vf-review.vf-dimmed :is(.vf-field, p) { opacity: .5; }
+.vf-review > * + :is(p, textarea) { margin-top: 8px; }
+.vf-ui .vf-review textarea { font: 400 1em/1.5 var(--vf-text); }
+.vf-ui .vf-review > .vf-fetch > [data-field='name'] { font: 700 1.15em var(--vf-text); }
+.vf-review > .vf-fetch > p { flex: 1; min-width: 0; }
+.vf-ui .vf-review > .vf-fetch > select { flex: 0 0 170px; }
+.vf-ui.vf-window pre { max-height: 320px; margin: 6px 0 10px; padding: 12px 14px; border: 0; border-radius: 6px; overflow: auto; background: var(--vf-raise); color: var(--vf-ink); font: 400 .86em/1.5 var(--vf-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 960px) {
+    .vf-review-tools { top: -14px; margin-inline: -16px; padding-inline: 16px; }
+    .vf-review-tools .vf-segment label { padding: 0 8px; }
+    .vf-review > .vf-fetch { flex-wrap: wrap; }
+    .vf-ui .vf-review > .vf-fetch > :is([data-field='name'], p) { flex: 1 1 100%; }
+    .vf-ui .vf-review > .vf-fetch > select { flex: 1; }
+}

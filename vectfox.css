@@ -36,4 +36,3 @@
 
 /* Mobile responsive styles - must be last to override */
 @import url('./styles/mobile.css');
-@import url('./ui/reformat-review.css');
