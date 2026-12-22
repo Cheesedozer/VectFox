@@ -60,7 +60,8 @@ async function fetchCollectionMetadata(actualCollectionId) {
 }
 
 /**
- * Invalidate the cached sentinel for a collection (e.g. after migration or purge).
+ * Forget the cached sentinel for a collection. Every path that inserts into or
+ * purges a Qdrant collection must call this.
  */
 export function invalidateCollectionMetadata(actualCollectionId) {
     metadataCache.delete(actualCollectionId);

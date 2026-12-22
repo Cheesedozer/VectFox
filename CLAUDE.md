@@ -48,10 +48,6 @@ Three rules still apply:
 - **Pointless local aliases:** `content-vectorization.js` `baseName =
   sourceName`, `eventbase-extractor.js` `prompt = basePrompt`,
   `collection-loader.js` `cacheKey = registryKey`.
-- **`core/tokenizer-lock.js` `invalidateCollectionMetadata` is never called**
-  outside tests, although its comment says to call it after a migration or
-  purge. The cached tokenizer mode may therefore be stale until the page is
-  reloaded. Not confirmed in a running host.
 - **Auto-Reformat v2 architecture (`core/reformat-idb.js`,
   `core/reformat-store.js`, `core/reformat-dedup.js`, `ui/reformat-review.js`):**
   Batches run in sequence against a **28,000-character hard-bounded ledger**
@@ -146,7 +142,7 @@ receives plugin backend names (no remap needed); the `String()` coercions in
 extension. Do not delete it as unused.
 
 The `summarize_*` settings are the shared LLM config (EventBase, Agent Mode,
-Auto-Reformat). The summarizer they were named after is gone; do not remove or
+Auto-Reformat). The UI calls them "Main LLM". The summarizer they were named after is gone; do not remove or
 rename them without a settings migration.
 
 `deleteContentCollection` and `_purgeCollectionFolderForTestCleanup` are used

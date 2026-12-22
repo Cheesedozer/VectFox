@@ -556,6 +556,56 @@ describe('QdrantBackend', () => {
         });
     });
 
+    describe('tokenizer lock cache', () => {
+        // Stands in for the plugin: it records the tokenizer mode on the first
+        // insert into a collection and drops the record with the collection.
+        const ID = 'vf_eventbase_qdrant_user_lockcache';
+        const at = (mode) => ({ ...defaultSettings, cjk_tokenizer_mode: mode });
+        let saved;
+
+        beforeEach(async () => {
+            const { invalidateCollectionMetadata } = await import('../core/tokenizer-lock.js');
+            invalidateCollectionMetadata(ID);
+            saved = null;
+            fetchMock.mockImplementation(async (url, init) => {
+                if (url.endsWith('/collection-metadata')) {
+                    return mockFetchResponse({ payload: saved && { cjk_tokenizer_mode: saved } });
+                }
+                if (url.endsWith('/chunks/insert')) saved ??= JSON.parse(init.body).cjkTokenizerMode;
+                if (url.endsWith('/chunks/purge')) saved = null;
+                return mockFetchResponse({ results: [] });
+            });
+        });
+
+        const mismatch = async (mode) => {
+            const { detectTokenizerMismatch } = await import('../core/tokenizer-lock.js');
+            return detectTokenizerMismatch(at(mode), ID);
+        };
+
+        it('does not warn after a collection is purged and rebuilt with the new tokenizer', async () => {
+            await backend.insertVectorItems(ID, sampleItems, at('intl'));
+            expect(await mismatch('jieba')).toEqual({ saved: 'intl', current: 'jieba' });
+
+            await backend.purgeVectorIndex(ID, at('jieba'));
+            expect(await mismatch('jieba')).toBeNull();
+
+            await backend.insertVectorItems(ID, sampleItems, at('jieba'));
+            expect(await mismatch('jieba')).toBeNull();
+        });
+
+        it('warns about a real mismatch when the collection was queried before it existed', async () => {
+            expect(await mismatch('intl')).toBeNull();
+            await backend.insertVectorItems(ID, sampleItems, at('intl'));
+            expect(await mismatch('jieba')).toEqual({ saved: 'intl', current: 'jieba' });
+        });
+
+        it('keeps the cached value while nothing is written', async () => {
+            await mismatch('intl');
+            await mismatch('intl');
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('hybridQuery', () => {
         it('should call hybrid endpoint with options', async () => {
             // hybridQuery now makes a sentinel-metadata fetch first (tokenizer-lock check),

@@ -32,6 +32,7 @@ import {
 import { buildRegistryKey, normalizeBackendForId, remapCollectionIdToBackend, getRegistryBackend } from './collection-ids.js';
 import { getModelFromSettings } from './providers.js';
 import { encodeSparseVector } from './sparse-vector-encoder.js';
+import { invalidateCollectionMetadata } from './tokenizer-lock.js';
 import { progressTracker } from '../ui/progress-tracker.js';
 import { getStringHash } from '../../../../utils.js';
 import { log } from './log.js';
@@ -481,6 +482,7 @@ async function insertChunksWithVectors(collectionId, chunks, settings, onBatchPr
             statsMod.clearCorpusStatsCache(collectionId);
         } catch (_) { /* silent: stale stats are acceptable, write failure is not */ }
         clearSavedHashesMetaCache(collectionId);
+        if (backendName === 'qdrant') invalidateCollectionMetadata(collectionId);
     }
 }
 

@@ -33,6 +33,7 @@ import { getModelFromSettings, getEmbeddingRequestParams } from '../core/provide
 import { throwIfModelConfigError } from '../core/model-http-errors.js';
 import { VECTOR_LIST_LIMIT } from '../core/constants.js';
 import { getQdrantApiKey } from '../core/api-keys.js';
+import { invalidateCollectionMetadata } from '../core/tokenizer-lock.js';
 import { log } from '../core/log.js';
 
 const BACKEND_TYPE = 'qdrant';
@@ -332,6 +333,9 @@ export class QdrantBackend extends VectorBackend {
                 throw new Error(`[Qdrant] Failed to insert ${items.length} vectors into ${actualCollectionId}: ${response.status} ${response.statusText} - ${errorBody}`);
             }
 
+            // The first insert records the tokenizer mode, so re-read it next time.
+            invalidateCollectionMetadata(actualCollectionId);
+
             log.verbose(`VectFox Qdrant: Batch ${batchNum}/${batches.length} completed (${batch.length} vectors)`);
         }
         try {
@@ -494,6 +498,8 @@ export class QdrantBackend extends VectorBackend {
             throw new Error(`[Qdrant] Failed to purge collection ${collectionId}: ${response.status} ${response.statusText} - ${errorBody}`);
         }
 
+        // The recorded tokenizer mode went with the collection.
+        invalidateCollectionMetadata(actualCollectionId);
         log.lifecycle(`VectFox Qdrant: Purged ${actualCollectionId}`);
     }
 
