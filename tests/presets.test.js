@@ -6,6 +6,8 @@ import { describe, it, expect } from 'vitest';
 import {
     PRESET_DEFINITIONS,
     recommendedMinSimilarityForModel,
+    resolveMinSimilarity,
+    migrateDefaultMinSimilarity,
     buildPresetPatch,
     applyPreset,
     detectActivePreset,
@@ -32,7 +34,46 @@ describe('core/presets', () => {
         });
     });
 
+    describe('EventBase relevance floor', () => {
+        const gemini = { source: 'openrouter', openrouter_model: 'google/gemini-embedding-2' };
+
+        it('follows the embedding model until a value is set', () => {
+            expect(resolveMinSimilarity({ ...gemini, eventbase_min_similarity: null })).toBe(0.60);
+            expect(resolveMinSimilarity({ source: 'transformers', eventbase_min_similarity: null })).toBe(0);
+            expect(resolveMinSimilarity({ ...gemini, eventbase_min_similarity: 0 })).toBe(0);
+            expect(resolveMinSimilarity({ source: 'transformers', eventbase_min_similarity: 0.3 })).toBe(0.3);
+        });
+
+        it('ignores unusable values', () => {
+            expect(resolveMinSimilarity({ eventbase_min_similarity: 'x' })).toBe(0);
+            expect(resolveMinSimilarity({ eventbase_min_similarity: -1 })).toBe(0);
+            expect(resolveMinSimilarity({ eventbase_min_similarity: 2 })).toBe(1);
+        });
+
+        it('clears the old 0.60 default once and leaves other values alone', () => {
+            const settings = { eventbase_min_similarity: 0.60 };
+            expect(migrateDefaultMinSimilarity(settings)).toBe(true);
+            expect(settings.eventbase_min_similarity).toBeNull();
+            settings.eventbase_min_similarity = 0.60; // chosen by the user afterwards
+            expect(migrateDefaultMinSimilarity(settings)).toBe(false);
+            expect(settings.eventbase_min_similarity).toBe(0.60);
+
+            for (const value of [0, 0.45, 0.61]) {
+                const own = { eventbase_min_similarity: value };
+                migrateDefaultMinSimilarity(own);
+                expect(own.eventbase_min_similarity).toBe(value);
+            }
+        });
+    });
+
     describe('applyPreset & detectActivePreset', () => {
+        it('recognises a preset while the relevance floor is automatic', () => {
+            const settings = { source: 'openrouter', openrouter_model: 'google/gemini-embedding-2' };
+            applyPreset('balanced_rp', settings);
+            settings.eventbase_min_similarity = null;
+            expect(detectActivePreset(settings)).toBe('balanced_rp');
+        });
+
         it('applies balanced_rp calibrated to Gemini Embedding 2 and preserves user keys/models', () => {
             const settings = {
                 vector_backend: 'qdrant',

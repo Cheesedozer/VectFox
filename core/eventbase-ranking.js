@@ -146,16 +146,6 @@ function _resolveAnchorBoostAmount(settings) {
 }
 
 /**
- * Resolve the relevance floor from settings: the minimum cosine similarity
- * between the query and an event for the event to be injected. 0 = off.
- * The useful value depends on the embedding model (core/presets.js).
- */
-export function resolveMinSimilarity(settings) {
-    const value = Number(settings.eventbase_min_similarity);
-    return Number.isFinite(value) && value > 0 ? Math.min(1, value) : 0;
-}
-
-/**
  * Relevance floor for the JS path (Standard backend, archive events, the
  * fallback when native rerank is unavailable). Native-rerank candidates were
  * filtered by the plugin. A candidate whose cosine similarity is not known

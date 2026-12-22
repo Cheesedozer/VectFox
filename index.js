@@ -42,6 +42,7 @@ import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, e
 // VectFox modules - Cotton-Tales Integration
 import './core/emotion-classifier.js'; // Exposes window.VectFoxEmotionClassifier
 import { log } from './core/log.js';
+import { migrateDefaultMinSimilarity } from './core/presets.js';
 import { getSettings, installSettingsUnloadFlush } from './core/settings-store.js';
 import { confirmDialog } from './ui/popup-dialogs.js';
 
@@ -231,7 +232,8 @@ const defaultSettings = {
     eventbase_max_events_per_window: 3,           // Hard cap on events returned per LLM call
     eventbase_retrieval_top_k: 8,                 // Events to retrieve per generation
     eventbase_retrieval_min_importance: 1,        // Minimum importance for retrieval
-    eventbase_min_similarity: 0.60,               // Relevance floor: min cosine similarity between query and event (0.60 calibrated for Gemini Embedding 2; 0 = off)
+    eventbase_min_similarity: null,               // Relevance floor: min cosine similarity between query and event (null = recommended for the embedding model, 0 = off)
+    eventbase_min_similarity_auto_migrated: true, // See migrateDefaultMinSimilarity
     eventbase_injection_format: 'compact',        // Injection format: 'compact' (chronological), 'densetext', or 'jsonarray'
     eventbase_max_tokens_inject: 1500,            // Soft token budget for EventBase injection (0 = unlimited)
     eventbase_autosync_popup: false,              // Show popup toast when auto-sync extraction runs
@@ -521,6 +523,9 @@ jQuery(async () => {
     // over to the per-provider keys, and drop settings only removed providers
     // read. Shares the synchronous save below. See migrateRemovedProviderSettings.
     if (migrateRemovedProviderSettings(_ebs).changed) {
+        _ebMutated = true;
+    }
+    if (migrateDefaultMinSimilarity(_ebs)) {
         _ebMutated = true;
     }
     // chat_lock_index was a reverse chatId -> [collectionId] map that nothing

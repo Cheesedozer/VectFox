@@ -589,22 +589,62 @@ describe('retrieveEvents', () => {
         });
     });
 
-    // Current behaviour that is wrong; fixing it means changing these on purpose.
-    describe('known defects', () => {
+    // The backend applies the floor per query, on the real similarity.
+    describe('relevance floor in the backend', () => {
         const floor = { ...baseSettings, eventbase_min_similarity: 0.6 };
 
-        it('the relevance floor drops everything when the backend returns no scores', async () => {
+        it('goes along with every query, unless it is off', async () => {
+            queryCollectionMock.mockResolvedValue(hits());
+            await retrieve({ settings: floor });
+            expect(queryCollectionMock.mock.calls.map(c => c[4])).toEqual([{ minSimilarity: 0.6 }, { minSimilarity: 0.6 }]);
+            queryCollectionMock.mockClear();
+            await retrieve({ settings: { ...floor, eventbase_min_similarity: 0 } });
+            expect(queryCollectionMock.mock.calls.map(c => c[4])).toEqual([{}, {}]);
+        });
+
+        it('keeps what the host returns when the backend reports no scores', async () => {
             checkPluginAvailableMock.mockResolvedValue(false);
             // What queryCollection returns on Standard without the plugin: similarity 0 for all.
             queryCollectionMock.mockResolvedValue(hits(makeEvent(1, { score: 0.5, vectorScore: 0 })));
-            expect(ids(await retrieve({ settings: floor }))).toEqual([]);
+            expect(ids(await retrieve({ settings: floor }))).toEqual(['evt_1']);
         });
 
-        it('the relevance floor can judge an event by the less similar of its two hits', async () => {
-            queryCollectionMock.mockImplementation(async (_, text) => hits(text === 'last message'
-                ? makeEvent(1, { score: 0.78, vectorScore: 0.56 })  // blended with a high keyword score
-                : makeEvent(1, { score: 0.40, vectorScore: 0.70 })));
-            expect(ids(await retrieve({ settings: floor }))).toEqual([]);
+        it('keeps an event that only one of the two queries is similar enough to', async () => {
+            const similarity = { 'last message': 0.56, 'wide context': 0.70 };
+            queryCollectionMock.mockImplementation(async (_, text, _topK, _settings, { minSimilarity }) =>
+                similarity[text] < minSimilarity ? hits() : hits(makeEvent(1, { score: 0.4, vectorScore: similarity[text] })));
+            expect(ids(await retrieve({ settings: floor }))).toEqual(['evt_1']);
+        });
+
+        it('follows the embedding model when no value is set', async () => {
+            queryCollectionMock.mockResolvedValue(hits());
+            const auto = { ...baseSettings, eventbase_min_similarity: null };
+            await retrieve({ settings: { ...auto, source: 'transformers' } });
+            expect(queryCollectionMock.mock.calls[0][4]).toEqual({});
+            queryCollectionMock.mockClear();
+            await retrieve({ settings: { ...auto, source: 'openrouter', openrouter_model: 'google/gemini-embedding-2' } });
+            expect(queryCollectionMock.mock.calls[0][4]).toEqual({ minSimilarity: 0.6 });
+        });
+    });
+
+    describe('shared query embedding', () => {
+        const queryVector = [0.1, 0.2];
+
+        it('is used for the context query only, the last message has its own embedding', async () => {
+            queryCollectionMock.mockResolvedValue(hits());
+            await retrieve({ queryVector });
+            expect(queryCollectionMock.mock.calls.map(c => [c[1], c[4]])).toEqual([
+                ['last message', {}], ['wide context', { queryVector }],
+            ]);
+        });
+
+        it('reaches Qdrant native rerank', async () => {
+            const hybridQueryWithRerank = vi.fn(async () => hits());
+            getBackendMock.mockResolvedValue({ hybridQueryWithRerank });
+            await retrieve({ queryVector, settings: { ...baseSettings, vector_backend: 'qdrant', eventbase_native_rerank: true } });
+            expect(hybridQueryWithRerank.mock.calls.map(c => [c[1], c[5]])).toEqual([
+                ['last message', {}], ['wide context', { queryVector }],
+            ]);
         });
     });
 });

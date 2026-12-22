@@ -814,8 +814,8 @@ describe('retrieval', () => {
         edge.runOneLiveQuery
             .mockResolvedValueOnce([{ event_id: 'a', score: 0.5 }, { event_id: 'b', score: 0.4 }])
             .mockResolvedValueOnce([{ event_id: 'a', score: 0.9 }]);
-        await retrieve();
-        expect(edge.runOneLiveQuery.mock.calls.map(([q]) => q.queryText)).toEqual(['message 2', 'search text']);
+        await retrieve({ queryVector: [1, 2] });
+        expect(edge.runOneLiveQuery.mock.calls.map(([q]) => [q.queryText, q.queryVector])).toEqual([['message 2', null], ['search text', [1, 2]]]);
         expect(edge.runOneLiveQuery.mock.calls[0][0]).toMatchObject({ topK: 20, useNativeRerank: false, rerankParams: { built: true } });
         expect(edge.retrieveEvents.mock.calls[0][0]).toMatchObject({
             skipLiveQuery: true,

@@ -14,9 +14,10 @@ import { parseRegistryKey } from './collection-ids.js';
 import { parseEmbedText } from './eventbase-schema.js';
 import { checkPluginAvailable } from './collection-loader.js';
 import {
-    DEFAULT_WEIGHTS, normalizeWeights, resolveMinSimilarity,
+    DEFAULT_WEIGHTS, normalizeWeights,
     filterCandidates, scoreEvents, suppressDuplicates, dropVisibleEvents,
 } from './eventbase-ranking.js';
+import { resolveMinSimilarity } from './presets.js';
 import { log } from './log.js';
 
 /**
@@ -26,7 +27,7 @@ import { log } from './log.js';
  */
 export function buildEventRerankParams({ settings, chatLength = 0, skipContextDedup = false, cosineInactive = false }) {
     const minImportance = settings?.eventbase_retrieval_min_importance || 1;
-    const minSimilarity = resolveMinSimilarity(settings || {});
+    const minSimilarity = resolveMinSimilarity(settings);
     const effectiveCosine = cosineInactive
         ? 0
         : (settings?.eventbase_rerank_w_cosine ?? DEFAULT_WEIGHTS.cosine);
@@ -55,12 +56,15 @@ export function buildEventRerankParams({ settings, chatLength = 0, skipContextDe
  * between the native rerank path and the existing queryCollection path.
  * Exported so archive retrieval and Agent Mode Stage 4 share the same path.
  *
+ * `queryVector` is the embedding of `queryText`, when the caller has it already.
+ *
  * @returns {Promise<Array<object>>} candidate metadata array (each tagged with _hash)
  */
 export async function _runOneLiveQuery({
     colId, queryText, topK, ebSettings, settings,
-    useNativeRerank, rerankParams, filters = {},
+    useNativeRerank, rerankParams, filters = {}, queryVector = null,
 }) {
+    const vectorHint = queryVector?.length ? { queryVector } : {};
     if (useNativeRerank) {
         try {
             const parsed = parseRegistryKey(colId);
@@ -69,7 +73,7 @@ export async function _runOneLiveQuery({
                 : await getBackend(settings);
             if (backend && typeof backend.hybridQueryWithRerank === 'function') {
                 const { hashes, metadata } = await backend.hybridQueryWithRerank(
-                    colId, queryText, topK, ebSettings, rerankParams, {}, filters
+                    colId, queryText, topK, ebSettings, rerankParams, vectorHint, filters
                 );
                 const nativeResults = (hashes || []).map((h, i) => ({
                     ...(metadata[i] || {}),
@@ -86,7 +90,13 @@ export async function _runOneLiveQuery({
     }
 
     // Legacy path: queryCollection (vector-only or hybrid, depending on settings).
-    const { hashes, metadata } = await queryCollection(colId, queryText, topK, ebSettings, filters);
+    // The relevance floor goes along because only the backend knows the real
+    // similarity in every case: Standard without the plugin doesn't return it.
+    // Without a floor, Standard applies its score_threshold.
+    const minSimilarity = rerankParams?.minSimilarity;
+    const { hashes, metadata } = await queryCollection(colId, queryText, topK, ebSettings, {
+        ...filters, ...vectorHint, ...(minSimilarity > 0 ? { minSimilarity } : {}),
+    });
     if (!hashes?.length) return [];
     return metadata.map((m, i) => {
         const base = { ...m, _hash: hashes[i] };
@@ -115,11 +125,12 @@ async function _hasNoSimilarityScores(settings) {
 
 /**
  * Run every (collection, query text) pair in parallel and merge the hits by
- * event, keeping the best-scored copy. A failed query is logged and skipped.
+ * event, keeping the best-scored copy. `vectorFor` returns the embedding of a
+ * query text if it is known. A failed query is logged and skipped.
  */
-async function _queryLiveCollections(collectionIds, queryTexts, queryOptions) {
+async function _queryLiveCollections(collectionIds, queryTexts, vectorFor, queryOptions) {
     const results = await Promise.all(collectionIds.flatMap(colId => queryTexts.map(queryText =>
-        _runOneLiveQuery({ colId, queryText, ...queryOptions }).catch(err => {
+        _runOneLiveQuery({ colId, queryText, queryVector: vectorFor(queryText), ...queryOptions }).catch(err => {
             log.error(`[EventBase] Live query failed (${colId}):`, err);
             return [];
         })
@@ -143,6 +154,7 @@ async function _queryLiveCollections(collectionIds, queryTexts, queryOptions) {
  * @param {string} [params.keywordQuery] - User's last message; used for keyword extraction and
  *                                         a second parallel vector query (dual-query mode).
  *                                         Falls back to searchText when absent or identical.
+ * @param {number[]|null} [params.queryVector] - Embedding of searchText, shared by the whole turn
  * @param {number} params.chatLength    - Current total chat message count (for recency)
  * @param {object} params.settings      - VectFox settings
  * @param {string[]} [params.liveCollectionIds] - EventBase collection IDs to query for live
@@ -157,7 +169,7 @@ async function _queryLiveCollections(collectionIds, queryTexts, queryOptions) {
  *        and cannot be compared to the current chat length.
  * @returns {Promise<{ events: object[], debug: object }>}
  */
-export async function retrieveEvents({ searchText, keywordQuery, chatLength, settings, liveCollectionIds, additionalCandidates, skipLiveQuery, skipContextDedup = false }) {
+export async function retrieveEvents({ searchText, keywordQuery, queryVector = null, chatLength, settings, liveCollectionIds, additionalCandidates, skipLiveQuery, skipContextDedup = false }) {
     const limit = settings.eventbase_retrieval_top_k || 8;
     const topK = limit * 2; // overfetch for re-rank
 
@@ -187,7 +199,7 @@ export async function retrieveEvents({ searchText, keywordQuery, chatLength, set
     if (skipLiveQuery || !liveCollectionIds?.length) {
         log.verbose('[EventBase] Live query skipped (no locked collection or paused)');
     } else {
-        liveEvents = await _queryLiveCollections(liveCollectionIds, queryTexts, { topK, ebSettings, settings, useNativeRerank, rerankParams });
+        liveEvents = await _queryLiveCollections(liveCollectionIds, queryTexts, text => (text === searchText ? queryVector : null), { topK, ebSettings, settings, useNativeRerank, rerankParams });
     }
 
     const archiveEvents = additionalCandidates || [];
@@ -195,7 +207,10 @@ export async function retrieveEvents({ searchText, keywordQuery, chatLength, set
         log.verbose(`[EventBase] Merged ${archiveEvents.length} archive event(s) into ${liveEvents.length} live candidates`);
     }
 
-    const { candidates, afterImportance } = filterCandidates([...liveEvents, ...archiveEvents], rerankParams);
+    const { candidates, afterImportance } = filterCandidates([...liveEvents, ...archiveEvents], {
+        minImportance,
+        minSimilarity: cosineInactive ? 0 : rerankParams.minSimilarity, // the host applied it already
+    });
     const scored = scoreEvents(candidates, { weights, chatLength, keywordQuery, settings });
     const unique = suppressDuplicates(scored, settings);
     const unseen = skipContextDedup

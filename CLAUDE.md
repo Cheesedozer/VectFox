@@ -44,18 +44,7 @@ Three rules still apply:
 - **EventBase retrieval is two files:** `eventbase-retrieval.js` (queries and
   the order of steps, `retrieveEvents`) and `eventbase-ranking.js` (filter,
   score, de-duplicate; no I/O). `tests/eventbase-retrieval.test.js` tests them
-  together; its "known defects" block pins the first two below on purpose.
-- **Open retrieval defects:**
-  - On Standard without the plugin there are no similarity scores (all 0), so
-    any `eventbase_min_similarity` above 0 drops every event. The default is
-    0.60, so new installs inject no events.
-  - On Standard with the plugin, an event found by both queries is kept with
-    the better *blended* score, and the floor then checks that copy's cosine,
-    which can be the lower of the two.
-  - The 0.60 default applies to every embedding model until a preset is
-    chosen, though `recommendedMinSimilarityForModel` wants 0 for local ones.
-  - `retrieveEvents` ignores the `queryVector` it is given, so EventBase
-    still embeds its query itself.
+  together.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
@@ -114,7 +103,11 @@ Three rules still apply:
   a near-constant until prompts/models differentiate ephemeral vs persistent
   events.
 - **Relevance floor (`eventbase_min_similarity` & ChunkBase `score_threshold`):**
-  Defaults to `0.60` (calibrated for `google/gemini-embedding-2`). Simple View
+  The EventBase default is `null`: `resolveMinSimilarity` (`core/presets.js`)
+  picks the value for the embedding model. The floor is sent with every query,
+  because Standard without the plugin returns no scores to check afterwards.
+  With the floor off, Standard still applies ChunkBase's `score_threshold` to
+  EventBase queries. Simple View
   presets (`core/presets.js`) auto-calibrate per embedding model (`0.60` Gemini
   2, `0.45` Qwen3, `0` unknown/local). On Qdrant, `minSimilarity` is enforced
   on both dense and sparse prefetch legs via Similharity `3.3.5+` (EventBase
@@ -126,7 +119,8 @@ Three rules still apply:
   Calls Similharity `/get-embedding` once per turn (accepts both `vector` and
   legacy `embedding` response fields; memoizes `404/405/501` fallback) and
   reuses the dense vector across ChunkBase, World Info, and Agent Mode
-  `lore_queries` (not EventBase yet, see above).
+  `lore_queries`. In EventBase it only fits the context query: the user's last
+  message is a different text and gets its own embedding.
 - **EventBase Auto-Sync & Last-N (`core/eventbase-autosync.js`,
   `core/eventbase-last-n-injection.js`):** Auto-Sync window
   (`eventbase_autosync_window_turns`) is independent of backfill window sliders
