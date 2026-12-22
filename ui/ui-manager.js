@@ -19,7 +19,6 @@ import {
     fetchQdrantApiKeyPresence,
 } from '../core/api-keys.js';
 import StringUtils from '../utils/string-utils.js';
-import { openDatabaseBrowser } from './database-browser.js';
 import { openContentVectorizer } from './content-vectorizer.js';
 import { openQueryTestModal, openSearchDebugModal } from './search-debug.js';
 import { openTextCleaningManager } from './text-cleaning-manager.js';
@@ -33,7 +32,7 @@ import { getModelField, getEmbeddingRequestParams } from '../core/providers.js';
 import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, ensureJiebaTwLoaded } from '../core/bm25-scorer.js';
 import { log } from '../core/log.js';
 import { confirmDialog } from './popup-dialogs.js';
-import { mountConsole, openSetting } from './console/console.js';
+import { mountConsole, openArchive, openSetting } from './console/console.js';
 import { getBaseline } from './console/settings/baseline.js';
 import { refreshSettings, setControlSync } from './console/settings/panel.js';
 import { resolveMinSimilarity } from '../core/presets.js';
@@ -441,7 +440,7 @@ export async function refreshWIStatus() {
     if (activeEntries.length === 0) {
         $status.html(
             '<i class="fa-solid fa-circle-exclamation" style="color: var(--warning-color, #f39c12);"></i> ' +
-            'Your saved lorebooks are off here. In the Archive tab, choose Search and manage, then "Use here".'
+            'Your saved lorebooks are off here. Turn one on in the Archive tab.'
         );
         _setWIEnabled(false);
         return;
@@ -872,7 +871,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             document.dispatchEvent(new CustomEvent('vectfox:collections-updated'));
         });
 
-        // Collection lock handled inside Database Browser per-collection settings
+        // Collection lock handled in the Archive tab and in Settings & Locks
 
     // LEGACY CHAT CHUNKING STRATEGIES NOTE:
     // *** will be remove in future version because no longer used by eventbased path ***
@@ -1624,8 +1623,8 @@ function bindSettingsEvents(_initialSettings, callbacks) {
                 const hasActive = ownLorebookEntries.some(e => e.isActive);
                 if (!hasActive) {
                     $checkbox.prop('checked', false);
-                    toastr.info('Activate a lorebook here by clicking "Use here" in Database Browser');
-                    openDatabaseBrowser({ typeFilter: 'lorebook' });
+                    toastr.info('Turn on a lorebook for this chat, then switch this on again');
+                    openArchive({ typeFilter: 'lorebook' });
                     return;
                 }
             } else {

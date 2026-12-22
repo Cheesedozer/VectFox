@@ -32,6 +32,24 @@
     --vf-art-2: #ffe11f;
     --vf-line: #e39a1c;
 }
+.vf-ui[data-vf-place='collection'] {
+    --vf-field: #f4008c;
+    --vf-on: #160010;
+    --vf-hi: #ffe800;
+    --vf-hi-ink: #160010;
+    --vf-art: #ffe800;
+    --vf-art-2: #2b0018;
+    --vf-line: #ffe800;
+}
+.vf-ui[data-vf-place='search'] {
+    --vf-field: #0a0af5;
+    --vf-on: #f1f6ff;
+    --vf-hi: #00e63c;
+    --vf-hi-ink: #00140a;
+    --vf-art: #00e63c;
+    --vf-art-2: #02022e;
+    --vf-line: #6fd2ff;
+}
 .vf-ui[data-vf-place='settings'] {
     --vf-field: #e6e600;
     --vf-on: #1a0505;

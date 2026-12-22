@@ -37,27 +37,6 @@
 .vf-console [role='tab']:hover { background: var(--vf-raise); color: var(--vf-ink); }
 .vf-console [role='tab'][aria-selected='true'] { background: var(--vf-hi); color: var(--vf-hi-ink); }
 
-/* Archive */
-.vf-archive { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 430px; min-height: 0; }
-.vf-core { position: relative; min-height: 0; overflow: hidden; }
-.vf-core > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.vf-big { position: relative; margin: 22px 24px 0; color: var(--vf-on); }
-.vf-ui .vf-big b { display: block; margin-left: -.05em; font: 800 clamp(64px, 14vw, 230px)/.82 var(--vf-text); font-stretch: 110%; letter-spacing: -.055em; }
-.vf-big span { display: inline-block; margin-top: 18px; padding: 3px 9px; border-radius: 4px; background: var(--vf-on); color: var(--vf-field); font: 600 .94em var(--vf-mono); }
-.vf-list { display: flex; flex-direction: column; min-height: 0; background: var(--vf-panel); }
-.vf-list > header { padding: 20px 20px 16px; background: var(--vf-hi); color: var(--vf-hi-ink); }
-.vf-list h2 { font-size: 1.9em; }
-.vf-list > header > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.vf-ui .vf-list > header .vf-btn { background: var(--vf-hi-ink); color: var(--vf-hi); }
-.vf-ui .vf-list > header .vf-btn:hover { background: var(--vf-ink); color: var(--vf-panel); }
-.vf-list ul { flex: 1; min-height: 0; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none; }
-.vf-list li { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 0 16px; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--vf-soft); }
-.vf-list li svg { width: 48px; height: 24px; fill: var(--vf-soft); }
-.vf-list li b { display: block; overflow-wrap: anywhere; font-size: 1.12em; font-weight: 700; line-height: 1.2; color: var(--vf-dim); }
-.vf-list li.vf-on svg { fill: var(--vf-hi); }
-.vf-list li.vf-on b { color: var(--vf-ink); }
-.vf-list .vf-empty { padding: 22px 20px; }
-
 /* Settings */
 .vf-settings { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / 270px minmax(0, 820px); gap: 0 20px; min-height: 0; padding: 0 24px; }
 .vf-toolbar { grid-column: 1 / -1; display: flex; gap: 12px; padding: 16px 0; }
@@ -117,9 +96,10 @@
 @keyframes vf-turn { to { transform: rotate(1turn); } }
 
 .vf-console[data-vf-motion='full'] { animation: vf-cut-down .3s steps(8) backwards; }
-.vf-console[data-vf-motion='full'] :is(.vf-panel, .vf-list) { animation: vf-cut-down .28s .1s steps(7) backwards; }
-.vf-console[data-vf-motion='full'] .vf-big b { animation: vf-cut-across .4s .15s steps(9) backwards; }
-.vf-console[data-vf-motion='full'] .vf-list li { animation: vf-rise .2s calc(min(var(--i, 0), 12) * 28ms + .2s) steps(4) backwards; }
+.vf-console[data-vf-motion='full'] :is(.vf-panel, .vf-find) { animation: vf-cut-down .28s .1s steps(7) backwards; }
+.vf-console[data-vf-motion='full'] :has(> .vf-enter) .vf-big b { animation: vf-cut-across .4s steps(9) backwards; }
+.vf-console[data-vf-motion='full'] .vf-enter { animation: vf-cut-down .28s steps(7) backwards; }
+.vf-console[data-vf-motion='full'] .vf-enter li { animation: vf-rise .2s calc(min(var(--i, 0), 12) * 28ms + .06s) steps(4) backwards; }
 .vf-console[data-vf-motion='full'] .vf-orbit { animation: vf-turn var(--t) linear infinite; }
 .vf-console[data-vf-motion='reduced'], .vf-console[data-vf-motion='reduced'] [role='tabpanel'] { animation: vf-fade .15s; }
 .vf-ui[data-vf-motion='reduced'] .vf-switch::before, .vf-ui[data-vf-motion='reduced'] .vf-switch i::after { transition: none; }
@@ -131,11 +111,6 @@
     .vf-ui h1 { margin-right: auto; font-size: 1.4em; }
     .vf-console [role='tablist'] { order: 5; flex-basis: 100%; margin: 0; }
     .vf-console [role='tab'] { flex: 1; }
-    .vf-archive { grid-template: minmax(0, 36%) minmax(0, 1fr) / minmax(0, 1fr); }
-    .vf-core > svg { top: 70px; height: calc(100% - 50px); }
-    .vf-big { margin: 16px 16px 0; }
-    .vf-list > header { padding: 14px 16px 12px; }
-    .vf-list li, .vf-list .vf-empty { padding-inline: 16px; }
     .vf-settings { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); padding: 0; }
     .vf-toolbar { flex-direction: column; gap: 8px; padding: 12px 16px 8px; }
     .vf-ui .vf-toolbar .vf-field { flex: none; max-width: none; }

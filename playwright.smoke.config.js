@@ -11,6 +11,7 @@ export default defineConfig({
     workers: 1, // The tests share one server and its settings file.
     reporter: 'list',
     use: {
+        actionTimeout: 15_000,
         baseURL: `http://127.0.0.1:${port}`,
         launchOptions: process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {},
     },

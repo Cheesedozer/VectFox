@@ -293,17 +293,17 @@ A migrated collection has no character lock by default — it stops auto-activat
 
 **Rule for new code:** never reintroduce `scope === 'global'` branches anywhere. If you need to handle stored data that *might* contain `'global'`, route it through `getEffectiveScope` — the canonical resolver folds every invalid value into `'character'` or `'chat'`.
 
-## DB Browser — lock badge in the listing
+## Archive — lock state in the listing
 
-In `ui/database-browser.js`, the main render loop calls `getCollectionListing(settings)` once and iterates its entries. Each entry carries `entry.isActive` (pre-computed by `getCollectionListing` via `isCollectionActiveForContext(registryKey, ...)` internally). The badge renderer receives the entry and reads `entry.isActive` — there is no per-card `isCollectionActiveForContext` call in the loop. The badge displays a scope-appropriate tooltip:
+In `ui/console/archive/state.js`, `loadCollections` calls `getCollectionListing(settings)` once and iterates its entries. Each entry carries `entry.isActive` (pre-computed by `getCollectionListing` via `isCollectionActiveForContext(registryKey, ...)` internally). `readPlace` (`list.js`) receives the entry and reads `entry.isActive` — there is no per-card `isCollectionActiveForContext` call in the loop. The badge displays a scope-appropriate tooltip:
 - `scope='chat'` → "Active for current chat" (with chat-count suffix if locked to multiple chats)
 - `scope='character'` → "Active for current chat (locked to current character)"
 
 A fallback `isCollectionActiveForContext` call survives in the badge helper for callers that pass a raw collection ID instead of an entry — this is internal plumbing, not the intended pattern.
 
-## DB Browser → Collection Settings → "Active for current chat" checkbox
+## Archive → Collection Settings → "Active for current chat" checkbox
 
-In `ui/database-browser.js`:
+In `ui/db-collection-settings.js`:
 
 | Function | Role |
 |---|---|
@@ -571,7 +571,8 @@ There is **no global-scope priority**. That branch (formerly "priority 1.5") was
 | `core/core-vector-api.js` | `queryCollection` — the canonical per-collection-backend routing entry point |
 | `core/eventbase-workflow.js` | `getChatAutoSyncStatus`, `isChatFullyVectorized`, dispatches `vectfox:eventbase-synced` |
 | `core/content-vectorization.js` | Default `scope='character'`, no `'global'` fallback |
-| `ui/database-browser.js` | Listing lock badge, `openActivationEditor`, `renderActivationEditor`, `refreshActivationLockButton`, `saveActivation` |
+| `ui/console/archive/list.js` | What a collection does in the open chat (`describeUse`) |
+| `ui/db-collection-settings.js` | `openActivationEditor`, `renderActivationEditor`, `refreshActivationLockButton`, `saveActivation` |
 | `ui/ui-manager.js` | `refreshWIStatus` + `_setWIEnabled`, `refreshAutoSyncCheckbox`, WI checkbox handler, Auto-Sync checkbox handler, event listeners |
 | `ui/content-vectorizer.js` | Scope picker without global, post-vectorization `refreshWIStatus` call |
 

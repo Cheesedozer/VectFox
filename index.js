@@ -38,7 +38,6 @@ import { renderSettings, openDiagnosticsModal, refreshAutoSyncCheckbox } from '.
 import { progressTracker } from './ui/progress-tracker.js';
 import { askAboutRenamedLorebooks } from './ui/lorebook-rename-popup.js';
 import { initializeVisualizer } from './ui/chunk-visualizer.js';
-import { initializeDatabaseBrowser } from './ui/database-browser.js';
 import { initializeWorldInfoIntegration, injectSemanticLorebook } from './core/world-info-integration.js';
 import { installLorebookInvalidationHook } from './core/lorebook-invalidation.js';
 import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, ensureJiebaTwLoaded } from './core/bm25-scorer.js';
@@ -339,7 +338,7 @@ const defaultSettings = {
     // ─── Hidden / Power-User ────────────────────────────────────────────
     // SUPERADMIN MODE — no GUI toggle. Set to true by hand-editing settings.json
     // (the `vectfox` block under SillyTavern's extension_settings) to enable.
-    // When true, the Database Browser bypasses ALL persona / handle ID filtering
+    // When true, the Archive tab bypasses ALL persona / handle ID filtering
     // and shows EVERY collection on the server regardless of creatorHandle. Locking
     // a foreign collection then works normally. Intended for dev / debugging /
     // multi-persona admin scenarios. Do not expose in the UI — this is a tripwire,
@@ -674,9 +673,6 @@ jQuery(async () => {
     // Initialize visualizer
     initializeVisualizer();
 
-    // Initialize database browser
-    initializeDatabaseBrowser(settings);
-
     // Initialize world info integration hooks
     initializeWorldInfoIntegration();
 
@@ -710,7 +706,7 @@ jQuery(async () => {
         } catch (err) {
             console.error('VectFox: Collection discovery failed after retries:', err.message);
             toastr.warning(
-                'Could not discover existing collections. Open Database Browser to refresh manually.',
+                'Could not discover existing collections. Open VectFox to look again.',
                 'VectFox: Collection Discovery Failed',
                 { timeOut: 10000 }
             );

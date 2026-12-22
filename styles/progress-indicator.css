@@ -537,3 +537,8 @@
 }
 
 
+
+/* Beside the Archive's list instead of over its buttons. */
+@media (min-width: 961px) {
+    body:has(#VectFox_console:not([hidden])) .vectfox-progress-panel { right: auto; left: 20px; }
+}

@@ -589,7 +589,7 @@ function diagnosePipeline(data) {
             ? ` The search itself can also leave out results below the threshold of ${data.settings.threshold}.` : '';
         return [{
             detail: `No matches in ${data.collectionId || 'any collection'}`,
-            fix: `Check in the Database Browser that the collection has content and is active for this chat.${threshold}`,
+            fix: `Check in the Archive tab that the collection has entries and is used in this chat.${threshold}`,
         }];
     }
     return summarizeExclusions(data).map(({ stage, reason, count }) => ({

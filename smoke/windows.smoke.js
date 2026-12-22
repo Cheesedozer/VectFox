@@ -26,8 +26,10 @@ const chunks = [
 ];
 
 const WINDOWS = [
-    ['Vectorize Content', press('VectFox_console_add'), '#vectfox_content_vectorizer_modal', '#vectfox_cv_close'],
-    ['Database Browser', press('VectFox_console_browse'), '#vectfox_database_browser_modal', '#vectfox_browser_close'],
+    ['Vectorize Content', page => page.evaluate(() => {
+        document.getElementById('VectFox_open_console').click();
+        document.querySelector('#VectFox_panel_archive [data-action="add"]').click();
+    }), '#vectfox_content_vectorizer_modal', '#vectfox_cv_close'],
     ['Diagnostics', press('VectFox_run_diagnostics'), '#VectFox_diagnostics_modal', '#VectFox_diagnostics_close'],
     ['Query Tester', press('VectFox_view_results'), '#VectFox_query_tester_modal', '#VectFox_qtester_close'],
     ['Text Cleaning', press('VectFox_text_cleaning'), '#VectFox_text_cleaning_modal', '#VectFox_tcm_close'],
@@ -67,22 +69,6 @@ test('every window opens and closes', async ({ page }) => {
             expect(errors, name).toEqual([]);
         });
     }
-});
-
-test('the Database Browser stays closed when closed while it loads', async ({ page }) => {
-    await prepare(page);
-    await openHost(page);
-    const display = await page.evaluate(async () => {
-        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-        const { openDatabaseBrowser, closeDatabaseBrowser } = await import('/scripts/extensions/third-party/VectFox/ui/database-browser.js');
-        const opening = openDatabaseBrowser();
-        while (!document.getElementById('vectfox_database_browser_modal')) await sleep(5);
-        closeDatabaseBrowser();
-        await opening;
-        await sleep(600);
-        return getComputedStyle(document.getElementById('vectfox_database_browser_modal')).display;
-    });
-    expect(display).toBe('none');
 });
 
 test('the chat window size and overlap are saved', async ({ page }) => {

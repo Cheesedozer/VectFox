@@ -435,7 +435,7 @@
     color: var(--vectfox-primary);
 }
 
-/* Bulk Actions (scoped to Chunk Visualizer so it never collides with Database Browser — DB-03) */
+/* Bulk Actions (scoped, so they don't reach other windows) */
 .vectfox-visualizer-modal .vectfox-bulk-actions {
     padding: 10px 12px;
     border-top: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));

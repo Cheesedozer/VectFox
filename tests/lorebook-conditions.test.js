@@ -155,7 +155,7 @@ describe('when lorebook retrieval runs', () => {
         expect(queryCollection.mock.calls.map(call => call[1])).toContain('new topic');
     });
 
-    it('reports a stop when the user opens the Database Browser from the rename warning', async () => {
+    it('reports a stop when the user opens VectFox from the rename warning', async () => {
         detectLorebookRenames.mockReturnValueOnce([{ sourceName: 'Book' }]);
         const askAboutRenames = vi.fn(async () => true);
         queryCollection.mockClear();

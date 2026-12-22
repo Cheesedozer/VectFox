@@ -191,8 +191,8 @@ describe('Live code remains intact (regression guard)', () => {
                 .toMatch(/export\s*\{[^}]*getCollectionListing[^}]*\}\s*from\s*'\.\/collection-registry\.js'/);
         });
 
-        it('database-browser.js consumes getCollectionListing', () => {
-            expect(readRel('ui/database-browser.js'))
+        it('the Archive tab consumes getCollectionListing', () => {
+            expect(readRel('ui/console/archive/state.js'))
                 .toMatch(/getCollectionListing/);
         });
 
@@ -248,9 +248,9 @@ describe('Live code remains intact (regression guard)', () => {
         });
     });
 
-    describe('Database browser still loads', () => {
-        it('database-browser.js file exists', () => {
-            expect(existsRel('ui/database-browser.js')).toBe(true);
+    describe('Collection management still loads', () => {
+        it('the Archive tab exists', () => {
+            expect(existsRel('ui/console/archive/archive.js')).toBe(true);
         });
 
         it('chunk-visualizer.js file exists', () => {

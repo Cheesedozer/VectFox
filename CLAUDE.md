@@ -9,7 +9,7 @@ been removed or updated below; `git log` holds the full history (including Phase
 1 bug fixes, Auto-Reformat v2 IndexedDB checkpoints + 28k bounded ledger + Option
 D vector-gated dedup, clean Qdrant dense/sparse split, parallel retrieval +
 `embedQueryOnce`, independent Auto-Sync/Last-N, Simple View + 3 calibrated
-presets, unified Database Browser search, and gated cross-pipeline Agent Mode).
+presets, unified search, and gated cross-pipeline Agent Mode).
 
 Three rules still apply:
 
@@ -101,6 +101,17 @@ Three rules still apply:
   must be in `_syncAdvancedControlsFromSettings`.
 - **"Changed" compares with the last picked preset** (`ui_preset`), else with
   `defaultSettings` (`ui/console/settings/baseline.js`).
+- **The Archive tab is `ui/console/archive/`:** `archive.js` (draws, listens),
+  `state.js` (the list, filters), `list.js` (markup), `actions.js`, `search.js`
+  and `entries.js` (entry cache). `ui/db-search.js` does the searching and has
+  no interface. `draw()` replaces the markup, so find elements again after it.
+  Class names are shared by the whole window: `.vf-row` is a setting.
+- **Whoever adds, removes or changes collections dispatches
+  `vectfox:collections-updated`**, with `contentsChanged: true` when entry
+  counts or contents changed.
+- **Metadata of missing collections is deleted only on "Refresh"**
+  (`loadCollections`, `tidy`): a scan also misses collections while Qdrant is
+  off, and deleting then would lose names, locks and rules.
 - **To send the user to a setting, call `openSetting(id)`**: in `core/` from
   `core/open-setting.js`, where the window registers itself.
 - **The card (`ui/console/card.js`) is an inline drawer without a toggle:**
@@ -139,6 +150,10 @@ Three rules still apply:
   'names' kept 100% but restated 27% of sentences. The default is 'full'
   (optimized for Claude Haiku 5.5 and stronger models); nothing auto-detects
   small models yet.
+- **Auto-Reformat never finds duplicates in existing collections:**
+  `core/reformat-dedup.js` reads `res.items`, but `queryCollection` returns
+  `{ hashes, metadata }`, so the check against chosen collections compares with
+  nothing. Its unit tests return a plain array. Not fixed yet.
 - **The coverage check is report-only.** The per-batch repair call was
   removed: with it off, recall was unchanged, and its "missing facts" were
   mostly "See also" lines and paraphrased words, which produced junk and

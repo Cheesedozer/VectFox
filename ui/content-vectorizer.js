@@ -27,7 +27,6 @@ import { getOpenRouterApiKey } from '../core/api-keys.js';
 import StringUtils from '../utils/string-utils.js';
 import { getCharacterLockKey } from '../core/collection-metadata.js';
 import { resolveEffectiveSettings, findUnfinishedCollection, continueVectorization } from '../core/content-vectorization.js';
-import { renderCollections } from './database-browser.js';
 import { buildArchiveEventCollectionId } from '../core/collection-ids.js';
 import { callGenericPopup, POPUP_TYPE } from '../../../../popup.js';
 import { openTextCleaningManager } from './text-cleaning-manager.js';
@@ -121,6 +120,9 @@ export function openContentVectorizer(initialType = null) {
 
     $('#vectfox_content_vectorizer_modal').fadeIn(200);
 }
+
+/** After a run, even a stopped one: the Archive tab counts again, and the lorebook setting switches on if a new one is active here. */
+const announceNewContent = () => document.dispatchEvent(new CustomEvent('vectfox:collections-updated', { detail: { contentsChanged: true } }));
 
 /**
  * Closes the modal
@@ -1409,7 +1411,7 @@ async function _finalizeReformatAccept({ acceptedRecords, toUpdateExisting = [],
             // its own collection, that old collection still exists independently.
             // Surface that plainly rather than guessing at which collection to touch.
             toastr.info(
-                'This replaces the saved Auto-Reformat draft. If you already vectorized the previous version into a collection, that collection is untouched — delete it via Database Browser if you don\'t want both.',
+                'This replaces the saved Auto-Reformat draft. If you already vectorized the previous version into a collection, that collection is untouched — delete it in the Archive tab if you don\'t want both.',
                 'VectFox',
                 { timeOut: 10000 },
             );
@@ -3372,9 +3374,6 @@ async function startContinueVectorization() {
             toastr.success(`Inserted ${result.chunkCount} new chunks`, 'VectFox');
         }
         closeContentVectorizer();
-        if (currentContentType === 'lorebook') {
-            document.dispatchEvent(new CustomEvent('vectfox:collections-updated'));
-        }
     } catch (e) {
         const isStopped = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('stopped by user');
         if (isStopped) {
@@ -3387,6 +3386,7 @@ async function startContinueVectorization() {
         progressTracker.clearCancelHandler();
         isVectorizing = false;
         activeVectorizeAbortController = null;
+        announceNewContent();
         updateVectorizeButtonState(false);
     }
 }
@@ -3613,6 +3613,7 @@ async function _runEventBaseBackfill({ resetCaches = false } = {}) {
         progressTracker.clearCancelHandler();
         isVectorizing = false;
         activeVectorizeAbortController = null;
+        announceNewContent();
         updateVectorizeButtonState(false);
     }
 }
@@ -3821,15 +3822,7 @@ async function startVectorization() {
         } else {
             toastr.success(`Vectorized ${result.chunkCount} chunks`, 'VectFox');
         }
-        renderCollections();
         closeContentVectorizer();
-
-        // After lorebook vectorization, refresh the WI status so the checkbox
-        // auto-enables if the new collection is now active (global scope or chat-locked).
-        if (currentContentType === 'lorebook') {
-            document.dispatchEvent(new CustomEvent('vectfox:collections-updated'));
-        }
-
     } catch (e) {
         const isStopped = e?.name === 'AbortError' || String(e?.message || '').toLowerCase().includes('stopped by user');
 
@@ -3844,7 +3837,7 @@ async function startVectorization() {
         if (e.message.includes('dimension mismatch') || e.message.includes('Vector dimension error')) {
             toastr.error(
                 'Vector dimension mismatch detected. You likely switched embedding models. ' +
-                'Please delete this collection in Database Browser and try again.',
+                'Please delete this collection in the Archive tab and try again.',
                 'VECTFOX - Dimension Mismatch',
                 { timeOut: 10000 }
             );
@@ -3856,6 +3849,7 @@ async function startVectorization() {
         progressTracker.clearCancelHandler();
         isVectorizing = false;
         activeVectorizeAbortController = null;
+        announceNewContent();
         updateVectorizeButtonState(false);
     }
 }

@@ -21,7 +21,7 @@
 
 /* UI component styles */
 @import url('./ui/diagnostics.css');
-@import url('./ui/database-browser.css');
+@import url('./ui/collection-windows.css');
 @import url('./ui/chunk-visualizer.css');
 @import url('./ui/content-vectorizer.css');
 @import url('./ui/reformat-review.css');
@@ -34,6 +34,7 @@
 @import url('./styles/console/tokens.css');
 @import url('./styles/console/components.css');
 @import url('./styles/console/window.css');
+@import url('./styles/console/archive.css');
 
 /* Mobile responsive styles - must be last to override */
 @import url('./styles/mobile.css');

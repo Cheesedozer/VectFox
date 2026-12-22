@@ -7,7 +7,7 @@
 
 import StringUtils from '../utils/string-utils.js';
 import { log } from '../core/log.js';
-import { openDatabaseBrowser } from './database-browser.js';
+import { openArchive } from './console/console.js';
 
 /**
  * @param {Array<{id: string, sourceName: string}>} mismatches
@@ -15,7 +15,7 @@ import { openDatabaseBrowser } from './database-browser.js';
  */
 export async function askAboutRenamedLorebooks(mismatches) {
     if (await showLorebookRenameModal(mismatches) !== 'open_browser') return false;
-    openDatabaseBrowserForRename(); // waits for the popup to fade out; don't await
+    openArchiveForRename(); // waits for the popup to fade out; don't await
     return true;
 }
 
@@ -51,7 +51,7 @@ async function waitForPopupsClosed(maxWaitMs = 1500) {
  * Show a blocking center-screen popup listing mismatched lorebook collections.
  *
  * Returns:
- *   'open_browser' — user wants to open the Database Browser (caller must stop generation)
+ *   'open_browser' — user wants to open VectFox's Archive tab (caller must stop generation)
  *   'continue'     — user chose to proceed with stale content
  *
  * @param {Array<{id: string, sourceName: string}>} mismatches
@@ -73,7 +73,7 @@ async function showLorebookRenameModal(mismatches) {
         collection and re-vectorize the current lorebook.</p>
         <hr style="margin: 1em 0;">
         <ul>
-            <li><strong>Open Database Browser</strong> — stop generation and manage collections.</li>
+            <li><strong>Open VectFox</strong> — stop generation and manage collections.</li>
             <li><strong>Continue Anyway</strong> — inject stale content for this turn only.</li>
         </ul>
     `;
@@ -81,25 +81,25 @@ async function showLorebookRenameModal(mismatches) {
     const choice = await callGenericPopup(html, POPUP_TYPE.TEXT, '', {
         okButton: 'Continue Anyway',
         cancelButton: null,
-        customButtons: ['Open Database Browser'],
+        customButtons: ['Open VectFox'],
     });
 
-    // callGenericPopup: true/1 = okButton (Continue Anyway), 2 = customButtons[0] (Open DB Browser)
+    // callGenericPopup: true/1 = okButton (Continue Anyway), 2 = customButtons[0] (Open VectFox)
     if (choice === 2) return 'open_browser';
     return 'continue';
 }
 
 /**
- * Open the VectFox Database Browser after waiting for the popup fade-out animation.
- * Must be called AFTER stopGeneration() so the browser opens into a clean state.
+ * Open the lorebooks in VectFox's Archive tab after waiting for the popup fade-out animation.
+ * Must be called AFTER stopGeneration() so it opens into a clean state.
  */
-async function openDatabaseBrowserForRename() {
-    // Wait for the popup's closing animation, or it covers the browser.
+async function openArchiveForRename() {
+    // Wait for the popup's closing animation, or it covers the window.
     await waitForPopupsClosed();
 
     try {
-        openDatabaseBrowser();
+        openArchive({ typeFilter: 'lorebook' });
     } catch (e) {
-        log.warn('[LorebookRename] Could not open Database Browser:', e?.message);
+        log.warn('[LorebookRename] Could not open the Archive tab:', e?.message);
     }
 }

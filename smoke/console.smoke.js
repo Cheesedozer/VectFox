@@ -60,15 +60,11 @@ test('older windows and questions open on top of the window', async ({ page }) =
     await openHost(page);
     await openFromCard(page);
 
-    await page.locator('#VectFox_console_browse').click();
-    const closeBrowser = page.locator('#vectfox_browser_close');
-    await expect(page.locator('#vectfox_unified_search')).toBeFocused();
-    await expect.poll(() => isOnTop(closeBrowser)).toBe(true);
-    await closeBrowser.click();
-    await expect(closeBrowser).toBeHidden();
-
-    await page.locator('#VectFox_console_add').click();
-    await page.locator('#vectfox_cv_close').click();
+    await page.locator('#VectFox_panel_archive').getByRole('button', { name: 'Add content' }).first().click();
+    const closeContent = page.locator('#vectfox_cv_close');
+    await expect.poll(() => isOnTop(closeContent)).toBe(true);
+    await closeContent.click();
+    await expect(closeContent).toBeHidden();
     await expect(page.locator('#VectFox_console')).toBeVisible();
 
     await page.evaluate(async () => {

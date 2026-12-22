@@ -1,6 +1,6 @@
 # Plan: New UI
 
-**Status:** stages 1 and 2 done. **Mockup:** https://claude.ai/artifact/XK4nhXrgyxDy1DEDGfdDHY
+**Status:** stages 1 to 4 done. **Mockup:** https://claude.ai/artifact/XK4nhXrgyxDy1DEDGfdDHY
 (private to the owner; its `scene.js`, `app.js` and `index.html` are the source to port).
 It replaces the first, cyan mockup (https://claude.ai/artifact/KU6trLA5Pb2j8CmL7gGrs9).
 
@@ -108,7 +108,7 @@ are the duplicates removed here.
 **Result:** all of the above, in both hosts. Changed settings have an Undo link. A preset now remembers
 that it was picked (`ui_preset`), and every control shows a preset's values at once; three didn't.
 
-## Stage 4: Archive, without 3D
+## Stage 4: Archive, without 3D (done)
 
 - Collections, filters, Use here, Pause, search and results move from `ui/database-browser.js` and
   `ui/db-search.js` into the Archive tab.
@@ -119,6 +119,10 @@ that it was picked (`ui_preset`), and every control shows a preset's values at o
 - Closing during the first load must keep it closed.
 
 **Done when** every action in today's browser works in the tab, with none only in the 3D view.
+
+**Result:** all of it, in both hosts, tested against a stand-in for the server plugin
+(`smoke/archive.smoke.js`). The code is in `ui/console/archive/`. Searching by meaning had returned
+nothing in the old browser, whatever you typed; it works now and is the default.
 
 ## Stage 5: The 3D archive
 

@@ -3,12 +3,10 @@
  * Older VectFox windows still open on top of it.
  */
 import { setSettingOpener } from '../../core/open-setting.js';
-import { openContentVectorizer } from '../content-vectorizer.js';
-import { openDatabaseBrowser } from '../database-browser.js';
 import { refreshIndicator as refreshStorageStatus } from '../health-dashboard.js';
 import { applyAppearance, getAppearance } from './appearance.js';
-import { renderCollectionList } from './collections.js';
-import { coreDrawing, foxIcon } from './icons.js';
+import { archiveMarkup, initArchive, resetArchive, showArchive, stepBack } from './archive/archive.js';
+import { foxIcon } from './icons.js';
 import { initSettings, revealSetting, settingsMarkup, showSettings } from './settings/panel.js';
 
 const TABS = { archive: 'Archive', settings: 'Settings' };
@@ -29,49 +27,34 @@ const markup = () => `
         <button type="button" class="vf-btn" id="VectFox_console_close">Close</button>
     </header>
     <div class="vf-archive" role="tabpanel" id="VectFox_panel_archive" aria-labelledby="VectFox_tab_archive">
-        <div class="vf-core">${coreDrawing()}<p class="vf-big"><b></b><span></span></p></div>
-        <section class="vf-list">
-            <header>
-                <h2>Your collections</h2>
-                <div>
-                    <button type="button" class="vf-btn" id="VectFox_console_add">Add content</button>
-                    <button type="button" class="vf-btn" id="VectFox_console_browse">Search and manage</button>
-                </div>
-            </header>
-            <p class="vf-empty">Nothing here yet. Add a chat, lorebook or document, and VectFox can remember it.</p>
-            <ul></ul>
-        </section>
+        ${archiveMarkup()}
     </div>
     <div class="vf-settings" role="tabpanel" id="VectFox_panel_settings" aria-labelledby="VectFox_tab_settings">
         ${settingsMarkup()}
     </div>`;
 
-function refresh() {
-    if (!isConsoleOpen()) return;
-    const { total, on } = renderCollectionList(root.querySelector('.vf-list ul'));
-    root.querySelector('.vf-empty').hidden = total > 0;
-    root.querySelector('.vf-big b').textContent = total;
-    root.querySelector('.vf-big span').textContent = `${total === 1 ? 'collection' : 'collections'}, ${on} on in this chat`;
-}
-
 function selectTab(id) {
-    root.dataset.vfPlace = id; // Each place has its own colours.
     for (const tab of root.querySelectorAll('[role="tab"]')) {
         const selected = tab.dataset.tab === id;
         tab.setAttribute('aria-selected', String(selected));
         tab.tabIndex = selected ? 0 : -1;
         document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
     }
-    if (id === 'settings') {
+    // Each place has its own colours; the Archive has more than one.
+    if (id === 'archive') {
+        showArchive();
+    } else {
+        root.dataset.vfPlace = 'settings';
         showSettings();
         void refreshStorageStatus();
     }
-    refresh();
 }
+
+const isArchiveShown = () => !root.querySelector('#VectFox_panel_archive').hidden;
 
 function onKeydown(event) {
     // An older window on top: it gets the keys, and Tab moves into it.
-    const above = [...document.querySelectorAll('.vectfox-modal')].filter(isVisible).at(-1);
+    const above = [...document.querySelectorAll('.vectfox-modal, .vectfox-visualizer-modal')].filter(isVisible).at(-1);
     if (above) {
         if (event.key !== 'Tab') return;
         event.preventDefault();
@@ -82,10 +65,16 @@ function onKeydown(event) {
     // The host's shortcuts (swipe, edit, stop generating) must not run behind the window.
     event.stopPropagation();
 
-    if (event.key === 'Escape' && event.target.type === 'search' && event.target.value) return; // The browser clears it.
     if (event.key === 'Escape') {
         event.preventDefault();
-        closeConsole();
+        if (event.target.type === 'search' && event.target.value) {
+            event.target.value = '';
+            event.target.dispatchEvent(new Event('input', { bubbles: true }));
+        } else if (isArchiveShown() && stepBack()) {
+            return;
+        } else {
+            closeConsole();
+        }
     } else if (event.key === 'Tab') {
         const stops = [...root.querySelectorAll(FOCUSABLE)].filter(el => el.tabIndex >= 0 && !el.disabled && isVisible(el));
         const edge = event.shiftKey ? stops[0] : stops.at(-1);
@@ -128,32 +117,39 @@ export function mountConsole(defaults) {
         const tab = event.target.closest('[role="tab"]');
         if (tab) selectTab(tab.dataset.tab);
     });
-    const press = { close: closeConsole, add: () => openContentVectorizer(), browse: () => openDatabaseBrowser() };
-    for (const [id, action] of Object.entries(press)) root.querySelector(`#VectFox_console_${id}`).addEventListener('click', action);
+    root.querySelector('#VectFox_console_close').addEventListener('click', closeConsole);
+    // The focus is lost when an older window closes, or what had it is gone: the window still gets the keys.
+    document.addEventListener('keydown', event => {
+        if (isConsoleOpen() && event.target === document.body) onKeydown(event);
+    }, true);
 
+    initArchive(root.querySelector('#VectFox_panel_archive'));
     initSettings(root.querySelector('#VectFox_panel_settings'), defaults);
     setSettingOpener(openSetting);
-    document.addEventListener('vectfox:collections-updated', refresh);
-    document.addEventListener('vectfox:chat-status', refresh);
 }
 
 export const isConsoleOpen = () => Boolean(root) && !root.hidden;
 
-export function openConsole() {
+function openAt(tab, archiveOptions) {
     clearTimeout(closeTimer);
     root.classList.remove('vf-closing');
     if (!isConsoleOpen()) returnFocusTo = document.activeElement;
 
     applyAppearance();
     root.hidden = false;
-    selectTab('archive');
+    resetArchive(archiveOptions);
+    selectTab(tab);
     root.focus();
 }
 
+export const openConsole = () => openAt('archive');
+
+/** Opens the window at the list of collections. @param {{ typeFilter?: string }} [options] See resetArchive */
+export const openArchive = options => openAt('archive', options);
+
 /** Opens the window at one setting. @param {string} id Its element ID */
 export function openSetting(id) {
-    openConsole();
-    selectTab('settings');
+    openAt('settings');
     revealSetting(id);
 }
 

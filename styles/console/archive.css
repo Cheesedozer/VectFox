@@ -1,0 +1,105 @@
+/* The Archive tab: search and the big line on the left, collections or results on the right. */
+.vf-archive { position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) 430px; min-height: 0; }
+
+.vf-find { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 24px 0; padding: 6px; border-radius: 10px; background: var(--vf-bar); }
+.vf-ui .vf-find > .vf-field { flex: 1 1 220px; width: auto; height: 46px; font: 500 1em var(--vf-text); }
+.vf-find > [id] { flex-basis: 100%; }
+.vf-ui .vf-find > .vf-btn { flex: none; min-height: 46px; }
+#VectFox_search_options { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 10px; padding: 6px 8px 8px; }
+#VectFox_search_options label { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; margin: 0; font-size: .9em; font-weight: 600; }
+
+.vf-core { grid-area: 2 / 1; position: relative; min-height: 0; overflow: hidden; }
+.vf-core > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* An opened collection's own mark, as large as it goes. */
+.vf-core-mark svg { position: absolute; right: 0; bottom: 0; width: 100%; height: auto; max-height: 55%; fill: var(--vf-art); }
+.vf-big { position: relative; margin: 22px 24px 0; color: var(--vf-on); }
+.vf-ui .vf-big b { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; margin-left: -.05em; padding-bottom: .06em; font: 800 clamp(60px, 11vw, 190px)/.86 var(--vf-text); font-stretch: 110%; letter-spacing: -.055em; overflow-wrap: anywhere; text-wrap: balance; }
+.vf-ui .vf-big .vf-name { font-size: clamp(44px, 8vw, 140px); letter-spacing: -.045em; }
+.vf-ui .vf-big .vf-long { font-size: clamp(34px, 5vw, 84px); }
+.vf-big span { display: inline-block; margin-top: 14px; padding: 3px 9px; border-radius: 4px; background: var(--vf-on); color: var(--vf-field); font: 600 .94em var(--vf-mono); }
+
+.vf-list { grid-area: 1 / 2 / 3 / 3; display: flex; flex-direction: column; min-height: 0; background: var(--vf-panel); }
+.vf-list > header { padding: 20px 20px 16px; background: var(--vf-hi); color: var(--vf-hi-ink); }
+.vf-list h2 { font-size: 1.9em; overflow-wrap: anywhere; outline: 0; }
+.vf-list > header p { margin-top: 6px; font: 500 .88em/1.45 var(--vf-mono); }
+.vf-list > header > :is(.vf-buttons, .vf-segment) { margin-top: 14px; }
+.vf-list > header > .vf-btn + h2 { margin-top: 14px; }
+.vf-ui .vf-list > header .vf-btn { background: var(--vf-hi-ink); color: var(--vf-hi); }
+.vf-ui .vf-list > header .vf-btn:hover { background: var(--vf-ink); color: var(--vf-panel); }
+.vf-ui .vf-list > header .vf-field { flex: 1; width: auto; background-color: var(--vf-hi-ink); color: var(--vf-hi); }
+.vf-ui .vf-list > header .vf-segment { background: var(--vf-hi-ink); }
+.vf-ui .vf-list > header .vf-segment label { padding: 0 8px; color: var(--vf-hi); }
+.vf-ui .vf-list > header .vf-segment label:has(:checked) { background: var(--vf-hi); color: var(--vf-hi-ink); }
+.vf-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: 0; scrollbar-color: var(--vf-soft) transparent; }
+.vf-list > footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 20px; border-top: 1px solid var(--vf-soft); background: var(--vf-raise); }
+.vf-list > footer label { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; font-weight: 600; }
+.vf-ui .vf-list > footer .vf-btn { flex: 1; padding: 0 8px; background: var(--vf-soft); }
+
+.vf-pad { padding: 14px 20px; }
+.vf-ui .vf-wait { padding: 22px 20px; color: var(--vf-dim); }
+.vf-notice { border-bottom: 1px solid var(--vf-soft); }
+.vf-pad p + :is(.vf-btn, .vf-buttons) { margin-top: 10px; }
+.vf-ui .vf-list .vf-btn:disabled { opacity: .45; cursor: default; }
+#VectFox_console .vf-nothing h3 { padding: 0; border: 0; background: none; font-size: 1.25em; }
+.vf-list .vf-nothing { padding: 24px 20px; }
+.vf-list .vf-nothing p { margin-top: 8px; color: var(--vf-dim); }
+.vf-list .vf-nothing .vf-buttons { margin-top: 16px; }
+
+.vf-tools { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; padding: 12px 20px; border-bottom: 1px solid var(--vf-soft); }
+.vf-ui .vf-tools > .vf-field { grid-column: span 3; font-family: var(--vf-text); }
+.vf-ui .vf-tools > .vf-btn { grid-column: span 2; padding: 0 6px; }
+.vf-ui .vf-tools > .vf-btn:is([aria-expanded='true'], [aria-pressed='true']) { background: var(--vf-ink); color: var(--vf-panel); }
+.vf-more-tools { grid-column: 1 / -1; }
+.vf-ui .vf-tool { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 0; padding: 8px 0; }
+.vf-tool span { display: block; }
+.vf-ui .vf-tool .vf-btn { flex: none; }
+
+.vf-list ul { margin: 0; padding: 0; list-style: none; }
+.vf-list li { padding: 0; border-bottom: 1px solid var(--vf-soft); }
+.vf-list li:has(.vf-item) { display: flex; align-items: center; padding-right: 12px; }
+.vf-list li:has(> button:hover) { background: var(--vf-raise); }
+.vf-list li > .vf-switch { min-width: 56px; }
+.vf-ui .vf-list input[type='checkbox']:not(.vf-switch) { flex: none; width: 22px !important; height: 22px; min-height: 0; margin: 0; accent-color: var(--vf-hi); }
+.vf-list li > input[type='checkbox'] { margin-left: 20px !important; }
+.vf-ui .vf-item { flex: 1; min-width: 0; display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 0 16px; align-items: center; padding: 14px 8px 14px 20px; text-align: left; }
+.vf-item svg { width: 48px; height: 24px; fill: var(--vf-soft); }
+.vf-item b { display: block; overflow-wrap: anywhere; font-size: 1.12em; font-weight: 700; line-height: 1.2; color: var(--vf-dim); }
+.vf-on .vf-item svg { fill: var(--vf-hi); }
+.vf-on .vf-item b { color: var(--vf-ink); }
+
+.vf-ui .vf-entry { display: block; width: 100%; padding: 14px 20px; text-align: left; }
+.vf-entry b { display: block; margin-bottom: 4px; overflow-wrap: anywhere; font-size: 1.08em; font-weight: 700; line-height: 1.25; }
+.vf-entry span { display: block; overflow-wrap: anywhere; white-space: pre-line; font-size: .96em; line-height: 1.5; }
+.vf-ui .vf-list mark { padding: 0 3px; border-radius: 2px; background: var(--vf-hi); color: var(--vf-hi-ink); }
+.vf-list li > :is(p, .vf-links) { margin: 0 20px; overflow-wrap: anywhere; }
+.vf-meter { display: inline-block; width: 90px; height: 10px; margin-right: 10px; background: repeating-linear-gradient(90deg, var(--vf-soft) 0 7px, transparent 7px 9px); }
+.vf-meter i { display: block; height: 100%; background: repeating-linear-gradient(90deg, var(--vf-hi) 0 7px, var(--vf-panel) 7px 9px); }
+.vf-links { display: flex; gap: 8px; padding: 4px 0 8px; }
+.vf-ui .vf-links .vf-link { min-height: 40px; padding: 0 10px 0 0; color: var(--vf-hi); font-weight: 600; }
+#VectFox_console .vf-list .vf-group { margin: 0; padding: 18px 20px 8px; border: 0; background: none; color: var(--vf-hi); font-size: 1.1em; }
+.vf-tags { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 20px; border-bottom: 1px solid var(--vf-soft); }
+.vf-ui .vf-tags button { min-height: 36px; padding: 0 10px; border-radius: 5px; background: var(--vf-raise); font-size: .9em; }
+.vf-ui .vf-tags button:hover { background: var(--vf-soft); }
+.vf-ui .vf-tags small { color: inherit; font: 500 .9em var(--vf-mono); opacity: .8; }
+.vf-ui .vf-tags [aria-pressed='true'] { background: var(--vf-hi); color: var(--vf-hi-ink); }
+
+@media (max-width: 960px) {
+    .vf-archive { grid-template: auto minmax(0, 19%) minmax(0, 1fr) / minmax(0, 1fr); }
+    .vf-find { margin: 10px 16px 0; }
+    /* The field and Options, then the way to search and Search. */
+    .vf-ui .vf-find > .vf-field { flex: 1 1 60%; }
+    .vf-find > .vf-segment { order: 1; flex: 1; }
+    .vf-find > [type='submit'], #VectFox_search_options { order: 1; }
+    #VectFox_search_options { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    #VectFox_search_options label:first-child { grid-column: 1 / -1; }
+    .vf-list { grid-area: 3 / 1; }
+    .vf-big { margin: 14px 16px 0; }
+    .vf-ui .vf-big b { font-size: clamp(48px, 14vw, 110px); -webkit-line-clamp: 2; }
+    .vf-ui .vf-big .vf-name { font-size: clamp(36px, 10vw, 80px); }
+    .vf-ui .vf-big .vf-long { font-size: clamp(26px, 6.5vw, 54px); }
+    .vf-big span { margin-top: 8px; }
+    .vf-list > header { padding: 14px 16px 12px; }
+    .vf-tools, .vf-pad, .vf-list .vf-nothing, .vf-tags, .vf-list > footer { padding-inline: 16px; }
+    .vf-ui :is(.vf-item, .vf-entry) { padding-left: 16px; }
+    .vf-list li > :is(p, .vf-links) { margin-inline: 16px; }
+}

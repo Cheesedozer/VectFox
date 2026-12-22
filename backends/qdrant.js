@@ -315,7 +315,7 @@ export class QdrantBackend extends VectorBackend {
                         const gotDim = dimensionMatch[2];
                         throw new Error(
                             `[Qdrant] Vector dimension mismatch: Collection "${actualCollectionId}" expects ${expectedDim}-dimensional vectors, but received ${gotDim}-dimensional vectors. ` +
-                            `This happens when switching embedding models. Solution: Delete the collection in Database Browser or use Qdrant API to drop it, then re-vectorize.`
+                            `This happens when switching embedding models. Solution: Delete the collection in VectFox's Archive or use Qdrant API to drop it, then re-vectorize.`
                         );
                     }
                     throw new Error(

@@ -310,7 +310,7 @@ async function saveAllChanges() {
                 }
             }
 
-            // Notify Database Browser Search cache & live results of the edit
+            // The Archive tab keeps its copies and search results right
             document.dispatchEvent(new CustomEvent('vectfox:chunk-updated', {
                 detail: {
                     collectionId: currentCollectionId,
