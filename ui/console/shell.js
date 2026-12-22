@@ -119,7 +119,8 @@ export async function closeWindow(id, force = false) {
     open.splice(open.indexOf(entry), 1);
     entry.onClose?.();
     entry.element.classList.add('vf-closing');
-    entry.element.removeAttribute('id'); // It can be opened again at once.
+    // It can be opened again while this one fades out.
+    for (const el of [entry.element, ...entry.element.querySelectorAll('[id]')]) el.removeAttribute('id');
     setTimeout(() => entry.element.remove(), getAppearance().motion === 'off' ? 0 : 150);
     focusAgain(entry.returnFocusTo);
     return true;

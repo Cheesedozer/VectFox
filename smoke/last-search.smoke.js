@@ -45,20 +45,24 @@ test('the Last Search window shows what a search found, without running HTML fro
     const click = locator => locator.dispatchEvent('click');
     const popup = page.locator('#VectFox_search_debug_modal');
     await expect(popup).toBeVisible();
-    await expect(popup.locator('.vectfox-debug-excluded-badge')).toHaveText([/Already in current chat/, /Score 0.200/]);
+    const results = popup.locator('.vf-result');
+    await expect(results.locator('summary')).toHaveText([/Used/, /Already in current chat/, /Score 0.200/]);
     await expect(popup).toContainText('Search 0.720 + keywords 0.100 = 0.820');
-    await expect(popup.locator('.vectfox-debug-exclusions')).toContainText('Below the relevance threshold of 0.4');
-    for (const toggle of ['#VectFox_query_header', '#VectFox_verification_header', '#VectFox_toggle_trace', '#VectFox_toggle_fates']) {
-        await click(popup.locator(toggle));
+    await expect(popup.locator('.vf-rows')).toContainText('Below the relevance threshold of 0.4');
+    // Closed until they are wanted.
+    for (const details of await popup.locator('details').all()) {
+        await expect(details.locator('pre').first()).toBeHidden();
+        await details.evaluate(el => { el.open = true; });
+        await expect(details.locator('pre').first()).toBeVisible();
     }
-    await expect(popup.locator('#VectFox_fates_body')).toBeVisible();
-    await click(popup.locator('.vectfox-debug-chunk').first());
-    await expect(popup.locator('.vectfox-debug-chunk-expanded').first()).toBeVisible();
+    await popup.locator('[name="vectfox_debug_stage"][value="injected"]').evaluate(el => el.click());
+    await expect(results).toHaveCount(1);
 
-    // The older search, where nothing was injected.
-    await click(popup.locator('.vectfox-debug-history-tab').nth(1));
-    await expect(popup).toContainText('3 found, none injected');
+    // The older search, where nothing was used.
+    await popup.locator('#VectFox_debug_history').selectOption('1');
+    await expect(popup.getByRole('alert')).toContainText('Nothing was used');
     await expect(popup).toContainText('This is normal');
+    await expect(results).toHaveCount(3);
 
     expect(await popup.locator('img').count()).toBe(0);
     expect(await page.evaluate(() => window.hacked)).toBeUndefined();

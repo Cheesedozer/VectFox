@@ -110,3 +110,19 @@
     .vf-ui .vf-review > .vf-fetch > :is([data-field='name'], p) { flex: 1 1 100%; }
     .vf-ui .vf-review > .vf-fetch > select { flex: 1; }
 }
+
+/* Last Search and Diagnostics */
+.vf-window-body > .vf-field { margin: 12px 0 0; }
+.vf-window-body > .vf-segment { margin: 14px 0; }
+.vf-window-body > .vf-loaded { margin-top: 14px; }
+.vf-window-body > .vf-buttons { margin-top: 10px; }
+.vf-window-body > details { border-top: 1px solid var(--vf-soft); }
+.vf-result { border-top: 1px solid var(--vf-soft); }
+.vf-result summary { padding: 10px 0; line-height: 1.4; }
+.vf-result .vf-score { margin: 0 8px; font: 600 .94em var(--vf-mono); }
+.vf-result-text { display: block; margin-top: 4px; overflow-wrap: anywhere; font-weight: 400; }
+.vf-result[open] .vf-result-text { display: none; }
+.vf-results b { display: block; font-weight: 600; }
+@media (max-width: 600px) {
+    .vf-ui.vf-window .vf-segment label { padding: 0 4px; font-size: .92em; text-align: center; }
+}

@@ -19,11 +19,8 @@
 @import url('./styles/sleek-ui.css');
 
 /* UI component styles */
-@import url('./ui/diagnostics.css');
 @import url('./ui/collection-windows.css');
-@import url('./ui/search-debug.css');
 @import url('./ui/text-cleaning-manager.css');
-@import url('./ui/health-dashboard.css');
 @import url('./ui/wiki-library.css');
 
 /* The VectFox window and its card */

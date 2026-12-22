@@ -34,7 +34,8 @@ import AsyncUtils from './utils/async-utils.js';
 // VectFox modules - UI
 import { applyAppearance } from './ui/console/appearance.js';
 import { mountCard } from './ui/console/card.js';
-import { renderSettings, openDiagnosticsModal, refreshAutoSyncCheckbox } from './ui/ui-manager.js';
+import { renderSettings, refreshAutoSyncCheckbox } from './ui/ui-manager.js';
+import { openDiagnosticsModal } from './ui/diagnostics.js';
 import { progressTracker } from './ui/progress-tracker.js';
 import { askAboutRenamedLorebooks } from './ui/lorebook-rename-popup.js';
 import { initializeWorldInfoIntegration, injectSemanticLorebook } from './core/world-info-integration.js';
