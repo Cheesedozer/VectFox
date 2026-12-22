@@ -32,6 +32,19 @@ Three rules still apply:
   `GENERATION_STARTED` fires before the message being sent is in the chat, in
   both SillyTavern and SillyBunny, and so does SillyTavern's
   `GENERATION_AFTER_COMMANDS`; using them makes retrieval lag one message.
+- **EventBase ingestion gaps**, pinned as "KNOWN GAP" in
+  `tests/eventbase-workflow.test.js` (that file is the safety net for
+  splitting the workflow; fixing a gap means editing its test):
+  - A window whose LLM call fails with a non-fatal error (429, timeout, cut-off
+    or unreadable reply) is not retried in that run. Later runs skip it: the
+    quick exit looks only at the last window, the tip fallback marks a failed
+    *first* window as done, and Continue starts after the highest stored event.
+    Only a console warning says so.
+  - Until a chat yields its first event, its empty collection looks deleted, so
+    every run clears the caches and extracts the whole chat again.
+  - The last-window check counts windows from message 0, but auto-sync slices
+    from its start marker. If the two don't line up (e.g. an odd marker), a
+    caught-up chat shows "partial" and the auto-sync popup every turn.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
