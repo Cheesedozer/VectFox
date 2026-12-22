@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.8.0
 
 - **Lorebook entry conditions now work.** Activation rules set on lorebook entries in the Entry Viewer were silently ignored during semantic lorebook retrieval; they now decide whether an entry is injected, including activation limits and cooldowns. Entries with rules that don't match will stop appearing.
 - **Semantic lorebook search uses the message you just sent.** It ran before the new message was added to the chat, so its results and keyword rules were always one message behind.
