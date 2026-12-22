@@ -45,6 +45,22 @@ Three rules still apply:
   the order of steps, `retrieveEvents`) and `eventbase-ranking.js` (filter,
   score, de-duplicate; no I/O). `tests/eventbase-retrieval.test.js` tests them
   together.
+- **Content vectorizing (everything but chat) is three files:**
+  `content-vectorization.js` (the run, `vectorizeContent`), `content-sources.js`
+  (load and clean) and `content-chunks.js` (split, keywords, metadata, hash).
+- **Open content vectorizing defects** (the first three are pinned by the "known
+  defects" block in `tests/content-vectorization-pipeline.test.js`):
+  - Content that is empty after text cleaning is stored as "[object Object]"
+    (`prepared.text || prepared` in `chunkContent`).
+  - Web pages get the source name "url" and chunk source "Unknown": their name
+    is in `source.title`.
+  - A stopped or failed insert leaves its chunks in the database, locked and
+    active, but without a name or registration, so running it again adds a
+    second collection. Stop also shows a "Failed to write embeddings" error.
+  - Continue only shows for chats, so `continueMode` can't be reached from the
+    UI. It would also save the number of new chunks as `chunkCount`.
+  - `reindexLorebookNow` deletes a collection's locks with it, and the new one
+    is locked to whatever character or chat is open at that moment.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI
@@ -53,13 +69,11 @@ Three rules still apply:
   (0.6 / 0.2 of cjk+latin) and `_inferLanguageHint` (< 0.15). Ranges differ
   from `core/script-segmentation.js` too (§3.2). Low impact for
   English-majority content.
-- **14 empty `catch {}` blocks** in `core/`, mostly around `toastr.*` calls:
-  `content-vectorization.js`, `eventbase-workflow.js`,
-  `world-info-integration.js`, `model-config-notifier.js`,
-  `collection-loader.js`, `api-keys.js`, `lorebook-rename-detector.js`,
-  `tokenizer-lock.js`.
-- **Pointless local aliases:** `content-vectorization.js` `baseName =
-  sourceName`, `eventbase-extractor.js` `prompt = basePrompt`,
+- **11 empty `catch {}` blocks** in `core/`: `api-keys.js`,
+  `collection-loader.js`, `core-vector-api.js`, `lorebook-rename-detector.js`,
+  `model-config-notifier.js`, `reformat-idb.js` (2), `reformat-store.js` (2),
+  `tokenizer-lock.js`, `world-info-integration.js`.
+- **Pointless local aliases:** `eventbase-extractor.js` `prompt = basePrompt`,
   `collection-loader.js` `cacheKey = registryKey`.
 - **Auto-Reformat v2 architecture (`core/reformat-idb.js`,
   `core/reformat-store.js`, `core/reformat-dedup.js`, `ui/reformat-review.js`):**
@@ -216,7 +230,6 @@ the exports `collection-ids.js` imports.
 
 | Lines | Function |
 |---|---|
-| 321 | `content-vectorization.js` `vectorizeContent` |
 | 311 | `chat-vectorization.js` `rearrangeChat` |
 | 259 | `api-keys.js` `migrateLegacyApiKeys` (transient; deletion candidate) |
 | 252 | `collection-export.js` `importCollection` |

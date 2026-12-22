@@ -1,5 +1,5 @@
 /**
- * Unit tests for prepareWikiContent (core/content-vectorization.js)
+ * Unit tests for prepareWikiContent (core/content-sources.js)
  *
  * Focus: wiki-noise stripping is unconditional, not gated behind the user's
  * cleaning preset/custom pattern selection. Uses the real text-cleaning.js
@@ -80,7 +80,7 @@ vi.mock('../core/keyword-boost.js', () => ({
 }));
 
 import { extension_settings } from '../../../../extensions.js';
-import { prepareWikiContent } from '../core/content-vectorization.js';
+import { prepareWikiContent } from '../core/content-sources.js';
 
 beforeEach(() => {
     // Default, out-of-the-box cleaning settings — the wiki_noise preset is

@@ -986,7 +986,7 @@ function renderReformatSection() {
  * objects, not a single string the batching packer can consume).
  */
 async function _resolveReformatSourceText(source) {
-    const { resolveAndPrepareContent } = await import('../core/content-vectorization.js');
+    const { resolveAndPrepareContent } = await import('../core/content-sources.js');
     const prepSettings = currentContentType === 'wiki'
         ? { ...currentSettings, strategy: 'adaptive' }
         : currentSettings;
@@ -3155,7 +3155,7 @@ async function previewChunks() {
     try {
         // Import modules for content resolution and chunking
         const { chunkText } = await import('../core/chunking.js');
-        const { resolveAndPrepareContent } = await import('../core/content-vectorization.js');
+        const { resolveAndPrepareContent } = await import('../core/content-sources.js');
 
         // Resolve and prepare content (handles 'select' type sources like lorebooks)
         const prepared = await resolveAndPrepareContent(currentContentType, source, currentSettings);

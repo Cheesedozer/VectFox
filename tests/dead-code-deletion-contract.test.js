@@ -178,7 +178,7 @@ describe('Live code remains intact (regression guard)', () => {
 
         it('Keyword extraction is still wired for non-chat content', () => {
             // extractTextKeywords is what lorebook/document/character ingestion calls
-            expect(readRel('core/content-vectorization.js'))
+            expect(readRel('core/content-chunks.js'))
                 .toMatch(/extractTextKeywords\s*\(/);
         });
     });
@@ -476,11 +476,11 @@ describe('Dead code is removed (cleanup contract)', () => {
         });
 
         it('No "chat" case remains in the prepareContent dispatcher', () => {
-            // The dispatcher lives in content-vectorization.js's
+            // The dispatcher lives in content-sources.js's
             // prepareContent(contentType, ...) switch. We grep narrowly so
             // we don't flag the unrelated tripwire in generateCollectionId
             // (different function, intentional defense).
-            const src = readRel('core/content-vectorization.js');
+            const src = readRel('core/content-sources.js');
             const prepIdx = src.indexOf('function prepareContent(');
             expect(prepIdx, 'prepareContent function not found').toBeGreaterThan(-1);
             // Slice a generous window covering the whole switch.
