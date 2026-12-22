@@ -37,7 +37,6 @@ import { mountCard } from './ui/console/card.js';
 import { renderSettings, openDiagnosticsModal, refreshAutoSyncCheckbox } from './ui/ui-manager.js';
 import { progressTracker } from './ui/progress-tracker.js';
 import { askAboutRenamedLorebooks } from './ui/lorebook-rename-popup.js';
-import { initializeVisualizer } from './ui/chunk-visualizer.js';
 import { initializeWorldInfoIntegration, injectSemanticLorebook } from './core/world-info-integration.js';
 import { installLorebookInvalidationHook } from './core/lorebook-invalidation.js';
 import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, ensureJiebaTwLoaded } from './core/bm25-scorer.js';
@@ -671,7 +670,6 @@ jQuery(async () => {
     refreshAutoSyncCheckbox(settings);
 
     // Initialize visualizer
-    initializeVisualizer();
 
     // Initialize world info integration hooks
     initializeWorldInfoIntegration();

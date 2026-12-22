@@ -11,7 +11,9 @@ vi.mock('../../../../../script.js', () => ({
     event_types: { CHAT_CHANGED: 'chat_changed' },
     saveSettingsDebounced: vi.fn(),
 }));
-vi.mock('../../../../world-info.js', () => ({ world_names: [], loadWorldInfo: vi.fn() }));
+// The window itself.
+vi.mock('../ui/console/shell.js', () => ({ openWindow: vi.fn(), closeWindow: vi.fn(), isWindowOpen: () => false }));
+vi.mock('../ui/console/rules.js', () => ({ copyConditions: vi.fn(), ruleEditor: vi.fn() }));
 vi.mock('../../../../secrets.js', () => ({ secret_state: {}, SECRET_KEYS: {} }));
 vi.mock('../../../../textgen-settings.js', () => ({ textgenerationwebui_settings: {} }));
 vi.mock('../ui/popup-dialogs.js', () => ({ confirmDialog: vi.fn(async () => true) }));

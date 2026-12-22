@@ -191,8 +191,7 @@
 
     /* Close buttons - LARGE touch targets */
     .vectfox-modal-close,
-    .vectfox-visualizer-close,
-    #VectFox_visualizer_close {
+    .vectfox-visualizer-close {
         width: 44px !important;
         height: 44px !important;
         min-width: 44px !important;

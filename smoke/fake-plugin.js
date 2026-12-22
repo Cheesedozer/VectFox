@@ -23,7 +23,7 @@ export async function installFakePlugin(page, collections, { delay = 0 } = {}) {
     await page.route('**/api/plugins/similharity/**', async route => {
         const request = route.request();
         const path = new URL(request.url()).pathname.split('/similharity/')[1];
-        const body = request.method() === 'POST' ? request.postDataJSON() ?? {} : {};
+        const body = request.method() === 'GET' ? {} : request.postDataJSON() ?? {};
         calls.push({ path, ...body });
         const own = collections.find(({ id }) => id === body.collectionId);
         const json = {

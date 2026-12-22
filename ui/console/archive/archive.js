@@ -3,7 +3,6 @@
  * This file holds the frame and what the buttons lead to; the parts are drawn by list.js and search.js.
  */
 import { openContentVectorizer } from '../../content-vectorizer.js';
-import { closeCollectionSettings, isCollectionSettingsOpen } from '../../db-collection-settings.js';
 import {
     clearReformatOriginalsWithConfirm, closeModelSwitcher, closeRenameDialog, handleImportFile, performPngExport,
 } from '../../db-transfer.js';
@@ -384,9 +383,7 @@ function closeWindowAbove(event) {
     if (document.querySelector('dialog.popup[open]')) return; // The host closes its own question.
     const close = isOpen('vectfox_rename_modal') ? closeRenameDialog
         : isOpen('vectfox_model_switcher_modal') ? closeModelSwitcher
-            : isOpen('VectFox_visualizer_modal') ? null // It asks about unsaved changes itself.
-                : isSizeInspectorOpen() ? closeSizeInspectorModal
-                    : isCollectionSettingsOpen() ? () => closeCollectionSettings(false) : null;
+            : isSizeInspectorOpen() ? closeSizeInspectorModal : null;
     if (!close) return;
     event.preventDefault();
     close();

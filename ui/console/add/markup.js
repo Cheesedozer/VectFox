@@ -1,8 +1,8 @@
 /** What the Add content tab looks like. What it does is in ui/content-vectorizer.js, which finds the controls by ID. */
 import { CHARACTER_FIELDS, getAllContentTypes, hasFeature } from '../../../core/content-types.js';
-import StringUtils from '../../../utils/string-utils.js';
+import { button, esc, options, row, slider, statsMarkup } from '../form.js';
 
-const esc = text => StringUtils.escapeHtml(String(text ?? ''));
+export { statsMarkup };
 
 const CLEANING_PRESETS = [
     ['none', 'None', 'Nothing is removed.'],
@@ -23,21 +23,6 @@ const KEYWORD_LEVELS = [
     ['aggressive', 'Aggressive: from the whole text, up to 15'],
 ];
 
-const button = (id, label, attributes = '') => `<button type="button" class="vf-btn" id="${id}" ${attributes}>${label}</button>`;
-const options = (list, chosen) => list.map(([value, name]) => `<option value="${value}"${value === chosen ? ' selected' : ''}>${name}</option>`).join('');
-
-/** A setting: name and explanation, and its control. See .vf-option in styles/console/components.css. */
-const row = ({ id = '', name, note = '', noteId = '', type = '', control, forId = '' }) => `
-    <div class="vf-option"${id ? ` id="${id}"` : ''} data-type="${type}">
-        <div>${forId ? `<label for="${forId}">${name}</label>` : `<b>${name}</b>`}
-            <span class="vf-note"${noteId ? ` id="${noteId}"` : ''}>${note}</span></div>
-        <div class="vf-control">${control}</div>
-    </div>`;
-const slider = ({ id, control, value, min, max, step = 1, ...rest }) => row({
-    id, forId: control, type: 'range', ...rest,
-    control: `<input type="range" id="${control}" min="${min}" max="${max}" step="${step}" value="${value}"><output id="${rest.out}" for="${control}">${value}</output>`,
-});
-
 const STATUS = id => `<p class="vf-note" id="${id}" role="status"></p>`;
 /** What was loaded, with its numbers. */
 const loaded = (id, titleId, stats, rest = '') => `
@@ -46,9 +31,6 @@ const loaded = (id, titleId, stats, rest = '') => `
         <span class="vf-note">${stats}</span>
         ${rest}
     </div>`;
-
-/** Numbers about a source. @param {[string|number, string][]} stats value and name */
-export const statsMarkup = stats => `<dl class="vf-stats">${stats.map(([value, name]) => `<div><dt>${name}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
 
 export const addMarkup = () => `
     <nav class="vf-groups" aria-label="What to add">
