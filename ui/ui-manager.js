@@ -167,14 +167,14 @@ export function renderSettings(containerId, settings, callbacks) {
                                         <input type="text" id="VectFox_simple_embed_model" class="vectfox-input" placeholder="google/gemini-embedding-2" />
                                     </div>
                                     <div>
-                                        <label for="VectFox_simple_llm_provider" style="margin-top: 4px;"><small>Extraction / Reformat LLM</small></label>
+                                        <label for="VectFox_simple_llm_provider" style="margin-top: 4px;"><small>Main LLM Provider</small></label>
                                         <select id="VectFox_simple_llm_provider" class="vectfox-select">
                                             <option value="openrouter">OpenRouter</option>
                                             <option value="vllm">vLLM / Custom</option>
                                         </select>
                                     </div>
                                     <div>
-                                        <label for="VectFox_simple_llm_model" style="margin-top: 4px;"><small>LLM Model ID</small></label>
+                                        <label for="VectFox_simple_llm_model" style="margin-top: 4px;"><small>Main LLM Model</small></label>
                                         <input type="text" id="VectFox_simple_llm_model" class="vectfox-input" placeholder="anthropic/claude-haiku-5.5" />
                                     </div>
                                 </div>
@@ -495,19 +495,19 @@ export function renderSettings(containerId, settings, callbacks) {
                                         <span class="vectfox-icon">
                                             <i class="fa-solid fa-file-lines"></i>
                                         </span>
-                                        LLM Summarization &amp; EventBase Extraction
+                                        Main LLM
                                     </h3>
-                                    <p class="vectfox-card-subtitle">LLM for EventBase event extraction</p>
+                                    <p class="vectfox-card-subtitle">Used for EventBase extraction, and by AgentMode and Auto-Reformat unless you set another model there</p>
                                 </div>
 
                                 <label for="VectFox_summarize_provider">
-                                    <small>Summarization Provider</small>
+                                    <small>Main LLM Provider</small>
                                 </label>
                                 <select id="VectFox_summarize_provider" class="vectfox-select">
                                     <option value="openrouter">OpenRouter</option>
                                     <option value="vllm">vLLM</option>
                                 </select>
-                                <small class="VectFox_hint">Provider required for summarization / EventBase extraction LLM calls</small>
+                                <small class="VectFox_hint">Required for EventBase extraction</small>
 
                                 <div id="VectFox_summarize_settings" style="display:none; margin-top:12px;">
 
@@ -517,7 +517,7 @@ export function renderSettings(containerId, settings, callbacks) {
                                         </label>
                                         <input type="password" id="VectFox_summarize_openrouter_apikey" class="vectfox-input"
                                             placeholder="Paste key here to save..." autocomplete="off" />
-                                        <small class="VectFox_hint">Stored in VectFox settings (separate from the embedding key)</small>
+                                        <small class="VectFox_hint">Stored in SillyTavern's secrets (shared with Embedding + AgentMode)</small>
                                     </div>
 
                                     <div id="VectFox_summarize_vllm_url_row" style="display:none; margin-bottom:10px;">
@@ -535,7 +535,7 @@ export function renderSettings(containerId, settings, callbacks) {
                                     </div>
 
                                     <label for="VectFox_summarize_model">
-                                        <small>Summarization / EventBase Model</small>
+                                        <small>Main LLM Model</small>
                                     </label>
                                     <div style="display: flex; gap: 6px; align-items: stretch;">
                                         <input type="text" id="VectFox_summarize_model" class="vectfox-input" style="flex: 1;"
@@ -545,7 +545,7 @@ export function renderSettings(containerId, settings, callbacks) {
                                         </button>
                                     </div>
                                     <select id="VectFox_summarize_model_list" class="vectfox-select" style="display:none; margin-top:6px;"></select>
-                                    <small class="VectFox_hint">Model ID used for EventBase extraction (separate from embedding model). Required. Click <b>Choose</b> to browse the provider's model list.</small>
+                                    <small class="VectFox_hint">Model ID for the main LLM (separate from embedding model). Required. Click <b>Choose</b> to browse the provider's model list.</small>
 
                                 </div>
                             </div>
@@ -806,13 +806,13 @@ export function renderSettings(containerId, settings, callbacks) {
                             <!-- Auto-Reformat (LLM) -->
                             <p class="vectfox-section-label" style="font-weight:600; margin-top:16px; margin-bottom:8px;">Auto-Reformat (LLM)</p>
                             <small class="VectFox_hint" style="display:block; margin-bottom:8px;">
-                                Optional, per-item LLM pass offered in <b>Vectorize Content</b> for Document/URL/Wiki/YouTube sources. Reads the source, splits it into clean per-entity/per-topic entries, and uses those as the final chunks — you review and accept every entry before anything is stored. Leave Provider/Model blank to inherit from <b>Summarize Before Store</b> settings.
+                                Optional, per-item LLM pass offered in <b>Vectorize Content</b> for Document/URL/Wiki/YouTube sources. Reads the source, splits it into clean per-entity/per-topic entries, and uses those as the final chunks — you review and accept every entry before anything is stored. Leave Provider/Model blank to inherit from <b>Core → Main LLM</b>.
                             </small>
 
                             <div class="vectfox-form-group">
                                 <label for="VectFox_reformat_provider"><small>Provider</small></label>
                                 <select id="VectFox_reformat_provider" class="vectfox-select">
-                                    <option value="">(Inherit from summarizer)</option>
+                                    <option value="">(Inherit from main LLM)</option>
                                     <option value="openrouter">OpenRouter</option>
                                     <option value="vllm">vLLM</option>
                                 </select>
@@ -821,14 +821,14 @@ export function renderSettings(containerId, settings, callbacks) {
                             <div class="vectfox-form-group">
                                 <label for="VectFox_reformat_model"><small>Model</small></label>
                                 <input type="text" id="VectFox_reformat_model" class="vectfox-input"
-                                    placeholder="(empty → inherit summarizer model)" />
+                                    placeholder="(empty → inherit main LLM model)" />
                             </div>
 
                             <div class="vectfox-form-group" id="VectFox_reformat_vllm_row" style="display:none;">
                                 <label for="VectFox_reformat_vllm_url"><small>vLLM Base URL</small></label>
                                 <input type="text" id="VectFox_reformat_vllm_url" class="vectfox-input"
-                                    placeholder="(empty → inherit summarize URL)" />
-                                <small class="VectFox_hint">API key is shared with Embedding/Summarize/AgentMode — set it in Core → LLM Summarization.</small>
+                                    placeholder="(empty → inherit main LLM URL)" />
+                                <small class="VectFox_hint">API key is shared with Embedding, Main LLM and AgentMode — set it in Core → Main LLM.</small>
                             </div>
 
                             <div class="vectfox-form-group">
@@ -1365,16 +1365,16 @@ export function renderSettings(containerId, settings, callbacks) {
                                 </small>
                             </div>
 
-                            <!-- LLM Provider (inheritance from summarizer) -->
+                            <!-- LLM Provider (inherits from the main LLM) -->
                             <p class="vectfox-section-label" style="margin-top:16px;"><strong>LLM Provider</strong></p>
                             <small class="VectFox_hint" style="display:block; margin-bottom:8px;">
-                                Leave any field blank to inherit from <b>Summarize Before Store</b> settings. Use a cheaper model here (e.g. <code>anthropic/claude-haiku-4-5</code>) to save cost.
+                                Leave any field blank to inherit from <b>Core → Main LLM</b>. Use a cheaper model here (e.g. <code>anthropic/claude-haiku-4-5</code>) to save cost.
                             </small>
 
                             <div class="vectfox-form-group">
                                 <label for="VectFox_agentic_provider"><small>Provider</small></label>
                                 <select id="VectFox_agentic_provider" class="vectfox-select">
-                                    <option value="">(Inherit from summarizer)</option>
+                                    <option value="">(Inherit from main LLM)</option>
                                     <option value="openrouter">OpenRouter</option>
                                     <option value="vllm">vLLM</option>
                                 </select>
@@ -1383,23 +1383,23 @@ export function renderSettings(containerId, settings, callbacks) {
                             <div class="vectfox-form-group">
                                 <label for="VectFox_agentic_model"><small>Model</small></label>
                                 <input type="text" id="VectFox_agentic_model" class="vectfox-input"
-                                    placeholder="(empty → inherit summarizer model)" />
+                                    placeholder="(empty → inherit main LLM model)" />
                                 <small class="VectFox_hint">e.g. <code>anthropic/claude-haiku-4-5</code> for OpenRouter.</small>
                             </div>
 
                             <div class="vectfox-form-group" id="VectFox_agentic_openrouter_row">
                                 <label for="VectFox_agentic_openrouter_apikey"><small>OpenRouter API Key</small></label>
                                 <input type="password" id="VectFox_agentic_openrouter_apikey" class="vectfox-input"
-                                    placeholder="(empty → inherit summarize key)" autocomplete="off" />
+                                    placeholder="(empty → inherit main LLM key)" autocomplete="off" />
                             </div>
 
                             <div class="vectfox-form-group" id="VectFox_agentic_vllm_row" style="display:none;">
                                 <label for="VectFox_agentic_vllm_url"><small>vLLM Base URL</small></label>
                                 <input type="text" id="VectFox_agentic_vllm_url" class="vectfox-input"
-                                    placeholder="(empty → inherit summarize URL)" />
+                                    placeholder="(empty → inherit main LLM URL)" />
                                 <label for="VectFox_agentic_vllm_apikey" style="margin-top:8px;"><small>vLLM API Key</small></label>
                                 <input type="password" id="VectFox_agentic_vllm_apikey" class="vectfox-input"
-                                    placeholder="(empty → inherit summarize key)" autocomplete="off" />
+                                    placeholder="(empty → inherit main LLM key)" autocomplete="off" />
                             </div>
 
                             <!-- Retrieval Tuning -->
@@ -2329,7 +2329,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
     // removed from the GUI because chat auto-sync now follows EventBase extraction settings.
     // Keep the underlying settings fields for backward compatibility / migration only.
 
-    // Summarization provider
+    // Main LLM (settings keys keep their old summarize_ prefix)
     const updateSummarizeUI = (provider) => {
         $('#VectFox_summarize_settings').show();
         $('#VectFox_summarize_openrouter_row').toggle(provider === 'openrouter');
@@ -2404,9 +2404,9 @@ function bindSettingsEvents(_initialSettings, callbacks) {
                     // Common cause is the endpoint not exposing /v1/models at all
                     // (siliconflow, some hosted vLLM-compatible providers do this
                     // even when /v1/chat/completions and /v1/embeddings work fine
-                    // with the same key). Summarize still works — type the model
+                    // with the same key). Extraction still works — type the model
                     // name manually instead of using the Choose button.
-                    throw new Error(`Upstream /v1/models rejected the request. Detail: ${detail.slice(0, 200)}. If embedding/summarize works with this URL+key, the endpoint probably just doesn't expose model listing — type the model name manually.`);
+                    throw new Error(`Upstream /v1/models rejected the request. Detail: ${detail.slice(0, 200)}. If embedding/extraction works with this URL+key, the endpoint probably just doesn't expose model listing — type the model name manually.`);
                 }
                 // OpenAI standard: `{ data: [...] }`, Cohere: `{ models: [...] }`,
                 // some bare endpoints return an array directly.
@@ -2517,7 +2517,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             }
             await readSecretState();
             if (errors.length === 0) {
-                toastr.success('vLLM API key saved (shared across embedding/summarize/agentic)');
+                toastr.success('vLLM API key saved (shared across Embedding, Main LLM and AgentMode)');
             } else if (errors.length === 2) {
                 toastr.error('Failed to save vLLM key to either slot — see console');
                 return;
@@ -2559,7 +2559,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             try {
                 await writeSecret(SECRET_KEYS.OPENROUTER, value);
                 await readSecretState();
-                toastr.success('OpenRouter API key saved (shared across embedding/summarize/agentic)');
+                toastr.success('OpenRouter API key saved (shared across Embedding, Main LLM and AgentMode)');
             } catch (err) {
                 log.error('[VectFox] writeSecret(SECRET_KEYS.OPENROUTER) failed:', err);
                 toastr.error('Failed to save OpenRouter key — see console');
@@ -2572,7 +2572,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
 
     // ─── AgentMode (Agentic Retrieval) ─────────────────────────────────────
     // Toggle provider-specific rows in the AgentMode tab. Treats empty provider
-    // as "inherit from summarizer" — both row blocks hide in that case so the
+    // as "inherit from main LLM" — both row blocks hide in that case so the
     // user is reminded inheritance is in effect.
     const updateAgenticUI = (provider) => {
         const resolved = String(provider || '').trim();
@@ -2611,9 +2611,9 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             const masked = savedKey.length > 4
                 ? '*'.repeat(Math.min(savedKey.length - 4, 8)) + savedKey.slice(-4)
                 : '*'.repeat(savedKey.length);
-            $('#VectFox_agentic_openrouter_apikey').attr('placeholder', `Key saved: ${masked} (shared with Embedding + Summarize)`);
+            $('#VectFox_agentic_openrouter_apikey').attr('placeholder', `Key saved: ${masked} (shared with Embedding + Main LLM)`);
         } else {
-            $('#VectFox_agentic_openrouter_apikey').attr('placeholder', 'Paste OpenRouter key (shared with Embedding + Summarize)');
+            $('#VectFox_agentic_openrouter_apikey').attr('placeholder', 'Paste OpenRouter key (shared with Embedding + Main LLM)');
         }
     };
     updateAgenticORKeyDisplay();
@@ -2624,7 +2624,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             try {
                 await writeSecret(SECRET_KEYS.OPENROUTER, value);
                 await readSecretState();
-                toastr.success('OpenRouter API key saved (shared across embedding/summarize/agentic)');
+                toastr.success('OpenRouter API key saved (shared across Embedding, Main LLM and AgentMode)');
             } catch (err) {
                 log.error('[VectFox] writeSecret(SECRET_KEYS.OPENROUTER) failed:', err);
                 toastr.error('Failed to save OpenRouter key — see console');
@@ -2652,9 +2652,9 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             const masked = savedKey.length > 4
                 ? '*'.repeat(Math.min(savedKey.length - 4, 8)) + savedKey.slice(-4)
                 : '*'.repeat(savedKey.length);
-            $('#VectFox_agentic_vllm_apikey').attr('placeholder', `Key saved: ${masked} (shared with Embedding + Summarize)`);
+            $('#VectFox_agentic_vllm_apikey').attr('placeholder', `Key saved: ${masked} (shared with Embedding + Main LLM)`);
         } else {
-            $('#VectFox_agentic_vllm_apikey').attr('placeholder', 'Paste vLLM / Custom OpenAI-compatible key (shared with Embedding + Summarize)');
+            $('#VectFox_agentic_vllm_apikey').attr('placeholder', 'Paste vLLM / Custom OpenAI-compatible key (shared with Embedding + Main LLM)');
         }
     };
     updateAgenticVllmKeyDisplay();
@@ -2678,7 +2678,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             }
             await readSecretState();
             if (errors.length === 0) {
-                toastr.success('vLLM API key saved (shared across embedding/summarize/agentic)');
+                toastr.success('vLLM API key saved (shared across Embedding, Main LLM and AgentMode)');
             } else if (errors.length === 2) {
                 toastr.error('Failed to save vLLM key to either slot — see console');
                 return;
@@ -2735,7 +2735,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
         });
 
     // ─── Auto-Reformat (Document/URL/Wiki/YouTube LLM restructuring) ───────────────
-    // Mirrors the AgentMode inherit-from-summarizer pattern above. No dedicated
+    // Mirrors the AgentMode inherit-from-main-LLM pattern above. No dedicated
     // API-key fields — reuses the same shared OpenRouter/vLLM key slots.
     const updateReformatProviderUI = (provider) => {
         const resolved = String(provider || '').trim();
@@ -4012,9 +4012,9 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             const masked = savedKey.length > 4
                 ? '*'.repeat(Math.min(savedKey.length - 4, 8)) + savedKey.slice(-4)
                 : '*'.repeat(savedKey.length);
-            $('#VectFox_vllm_api_key').attr('placeholder', `Key saved: ${masked} (shared with Summarize + AgentMode)`);
+            $('#VectFox_vllm_api_key').attr('placeholder', `Key saved: ${masked} (shared with Main LLM + AgentMode)`);
         } else {
-            $('#VectFox_vllm_api_key').attr('placeholder', 'Leave blank for local / no-auth (shared with Summarize + AgentMode)');
+            $('#VectFox_vllm_api_key').attr('placeholder', 'Leave blank for local / no-auth (shared with Main LLM + AgentMode)');
         }
     };
     updateVllmKeyDisplay();
@@ -4037,7 +4037,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             }
             await readSecretState();
             if (errors.length === 0) {
-                toastr.success('vLLM API key saved (shared across embedding/summarize/agentic)');
+                toastr.success('vLLM API key saved (shared across Embedding, Main LLM and AgentMode)');
             } else if (errors.length === 2) {
                 toastr.error('Failed to save vLLM key to either slot — see console');
                 return;
@@ -4160,9 +4160,9 @@ function bindSettingsEvents(_initialSettings, callbacks) {
             const masked = savedKey.length > 4
                 ? '*'.repeat(Math.min(savedKey.length - 4, 8)) + savedKey.slice(-4)
                 : '*'.repeat(savedKey.length);
-            $('#VectFox_openrouter_apikey').attr('placeholder', `Key saved: ${masked} (shared with Summarize + AgentMode)`);
+            $('#VectFox_openrouter_apikey').attr('placeholder', `Key saved: ${masked} (shared with Main LLM + AgentMode)`);
         } else {
-            $('#VectFox_openrouter_apikey').attr('placeholder', 'Paste OpenRouter key (shared with Summarize + AgentMode)');
+            $('#VectFox_openrouter_apikey').attr('placeholder', 'Paste OpenRouter key (shared with Main LLM + AgentMode)');
         }
     };
     updateOpenRouterKeyDisplay();
@@ -4184,7 +4184,7 @@ function bindSettingsEvents(_initialSettings, callbacks) {
                     return;
                 }
                 _openrouterModelCache = null;
-                toastr.success('OpenRouter API key saved (shared across embedding/summarize/agentic)');
+                toastr.success('OpenRouter API key saved (shared across Embedding, Main LLM and AgentMode)');
                 $(this).val('');
                 $(document).trigger('vectfox:openrouter-key-changed');
             }

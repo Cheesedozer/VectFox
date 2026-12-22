@@ -485,7 +485,7 @@ export function _resolveAgenticLLMConfig(settings = {}) {
         // AgentMode-specific "override" slot was removed when the
         // architecture pivoted to one key per provider — see
         // core/api-keys.js docstring for rationale. The UI's
-        // "(empty → inherit summarize key)" placeholder is now a
+        // "(empty → inherit main LLM key)" placeholder is now a
         // no-op visual hint; all three inputs (embedding/summarize/
         // agentic) write the same SECRET_KEYS.OPENROUTER slot.
         const apiKey = getOpenRouterApiKey();

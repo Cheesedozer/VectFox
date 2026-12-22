@@ -21,7 +21,7 @@ export function validateLLMConfig(settings = {}) {
     const model = (settings?.summarize_model || '').trim();
 
     if (!model) {
-        return { ok: false, reason: 'Summarization / EventBase extraction model is not set.' };
+        return { ok: false, reason: 'Main LLM model is not set.' };
     }
 
     if (provider === 'openrouter') {

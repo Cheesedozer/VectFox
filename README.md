@@ -109,7 +109,7 @@ New to VectFox? Follow these 5 steps to go from install to working long-term mem
    - Sign up for a free cluster at [qdrant.tech](https://qdrant.tech/) and copy your **Cluster URL** and **API Key**.
    - Under **Vector Backend**, select **Qdrant**, enable **Qdrant Cloud**, and paste your **URL** and **API Key**.
    - *(If using Local Qdrant instead, leave Qdrant Cloud unchecked — default `localhost:6333` works out of the box. See [Doc/Qdrant_install.md](Doc/Qdrant_install.md).)*
-4. **Add your API key** under **Embedding Provider** / **Summarize Before Store** (for example, an **OpenRouter** API key — SillyTavern stores it securely in its server-side secrets store, never in plain text).
+4. **Add your API key** under **Embedding Provider** / **Main LLM** (for example, an **OpenRouter** API key — SillyTavern stores it securely in its server-side secrets store, never in plain text).
 5. Collapse **Advanced Settings** — you won't need it again for day-to-day use.
 
 ---
@@ -241,7 +241,7 @@ When enabled (via the **Deep Recall** preset or **Advanced Settings → AgentMod
 - **Multi-angle planning:** A small planner LLM reads recent turns plus initial pre-search hits and fans out 1–4 parallel Qdrant queries with structured entity filters (`characters_any`, `locations_any`, `concepts_any`, `importance_gte`, etc.).
 - **Cross-pipeline lore search:** The planner can also emit `0–2` `lore_queries` that fan out in parallel into your active ChunkBase wikis and lorebooks.
 - **Smart Turn Gate (on by default):** Automatically skips the planner on short or routine messages when the normal pre-search already found strong hits — saving both latency and API cost.
-- **Purely additive & safe:** If the planner times out or fails, VectFox falls back seamlessly to the standard pre-search results. Leave provider/model blank in the **AgentMode** tab to inherit your summarizer model.
+- **Purely additive & safe:** If the planner times out or fails, VectFox falls back seamlessly to the standard pre-search results. Leave provider/model blank in the **AgentMode** tab to inherit your main LLM.
 
 ---
 
@@ -288,13 +288,13 @@ Searches your **entire collection** with both dense vectors (meaning) and sparse
 Everything most users need sits in **Simple View** (Actions, Presets, Auto-Sync & Semantic World Info toggles, Backend/Language/Models, Memory Amount, Relevance Strictness, Injection Placement). Expand **Advanced Settings** whenever you want full control across 8 two-way-synced tabs:
 
 - **Action** — Vectorize Content, Sync Chat, Database Browser, Diagnostics, Debug Query (Query Tester), Text Cleaning, Progress, Purge / Cleanup Corrupted, Console verbosity.
-- **Core** — Vector backend (Qdrant Cloud / Local / Standard Basic Mode), embedding provider & API keys, Summarize Before Store LLM, Auto-Reformat LLM, rate limiting, batch grouping & hedging, Story Language / tokenizer.
+- **Core** — Vector backend (Qdrant Cloud / Local / Standard Basic Mode), embedding provider & API keys, Main LLM, Auto-Reformat LLM, rate limiting, batch grouping & hedging, Story Language / tokenizer.
 - **EventBase** — Retrieval Top-K, min similarity floor, injection format (`compact` / `densetext` / `jsonarray`), soft token budget, Last-N chronological turn injection, 4-weight re-ranker sliders, anchor boost, extraction prompt.
 - **ChunkBase** — Chunk retrieval Top-K, max injected chunks, soft token budget, keyword boost & scoring options.
 - **AutoSync** — Enable/disable Auto-Sync, independent **Auto-Sync Window** (in turns, default `1` turn = 2 messages), silent vs progress modal popups. *(Bulk backfill window size & overlap live inside the **Vectorize Content** modal.)*
 - **WorldInfo** — Semantic World Info toggle, per-lorebook Top-K, similarity threshold, soft token budget, auto-reindex on lorebook edits.
 - **RAG** — Global injection placement, depth, XML wrapper tag (`<VectFoxMemory>`), and prompt context.
-- **AgentMode** — Master toggle, Smart Turn Gate, planner LLM override (or inherit summarizer), chat depth, max queries, timeout, and structured filter toggle.
+- **AgentMode** — Master toggle, Smart Turn Gate, planner LLM override (or inherit the main LLM), chat depth, max queries, timeout, and structured filter toggle.
 
 ### 🌏 Multi-Language Support
 

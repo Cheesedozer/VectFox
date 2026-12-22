@@ -153,7 +153,7 @@ const defaultSettings = {
     // Keyword extraction level for INGESTION (chat history vectorization) — not retrieval
     keyword_extraction_level: 'balanced', // 'off', 'minimal', 'balanced', 'aggressive'
 
-    // Summarization before vectorization
+    // Main LLM: EventBase extraction; Agent Mode and Auto-Reformat inherit it
     summarize_provider: 'openrouter', // 'openrouter', 'vllm'
     // summarize_openrouter_api_key and summarize_vllm_api_key are NOT in
     // defaults — they're legacy plaintext fields drained by
