@@ -36,7 +36,7 @@ import { renderSettings, openDiagnosticsModal, refreshAutoSyncCheckbox } from '.
 import { progressTracker } from './ui/progress-tracker.js';
 import { initializeVisualizer } from './ui/chunk-visualizer.js';
 import { initializeDatabaseBrowser } from './ui/database-browser.js';
-import { initializeWorldInfoIntegration } from './core/world-info-integration.js';
+import { initializeWorldInfoIntegration, injectSemanticLorebook } from './core/world-info-integration.js';
 import { installLorebookInvalidationHook } from './core/lorebook-invalidation.js';
 import { CJK_TOKENIZER_MODES, setCjkTokenizerMode, ensureJiebaTokenizerLoaded, ensureJiebaTwLoaded } from './core/bm25-scorer.js';
 
@@ -354,9 +354,14 @@ let _lastChatTriggerEvent = null;
 const onChatEvent = debounce(async () => await moduleWorker.update(), debounce_timeout.relaxed);
 
 /**
- * Generation interceptor - searches and injects relevant messages
+ * Generation interceptor - retrieves lorebook entries, then chat memory and other content
  */
-async function vectfox_rearrangeChat(chat, _contextSize, _abort, type) {
+async function vectfox_rearrangeChat(chat, _contextSize, abort, type) {
+    const stopped = await injectSemanticLorebook(type);
+    if (stopped) {
+        abort(true);
+        return;
+    }
     await rearrangeChat(chat, getSettings(), type);
 }
 
@@ -732,7 +737,7 @@ jQuery(async () => {
     // currently only used to suppress the auto-sync popup on MESSAGE_SENT.
     const trigger = (name) => () => { _lastChatTriggerEvent = name; onChatEvent(); };
     eventSource.on(event_types.MESSAGE_DELETED, trigger('MESSAGE_DELETED'));
-    // Note: Semantic WI injection happens in the generate_interceptor (rearrangeChat), not here
+    // Note: Semantic WI injection happens in the generate_interceptor (vectfox_rearrangeChat), not here
     eventSource.on(event_types.MESSAGE_SENT, trigger('MESSAGE_SENT'));
     eventSource.on(event_types.MESSAGE_RECEIVED, trigger('MESSAGE_RECEIVED'));
     eventSource.on(event_types.MESSAGE_SWIPED, trigger('MESSAGE_SWIPED'));

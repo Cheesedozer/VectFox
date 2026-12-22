@@ -27,12 +27,11 @@ Three rules still apply:
 
 ## 1. Known defects & active design notes
 
-- **Semantic lorebook retrieval runs one message behind.**
-  `world-info-integration.js` retrieves on `GENERATION_STARTED`, which both
-  SillyTavern and SillyBunny emit before adding the message being sent to the
-  chat, so its query and its entry conditions see the previous message.
-  `GENERATION_AFTER_COMMANDS` is no fix: SillyTavern emits it before the
-  message is added too. The generate interceptor (`rearrangeChat`) runs after.
+- **Semantic lorebook retrieval must run from the generate interceptor**
+  (`injectSemanticLorebook`, called by `vectfox_rearrangeChat`).
+  `GENERATION_STARTED` fires before the message being sent is in the chat, in
+  both SillyTavern and SillyBunny, and so does SillyTavern's
+  `GENERATION_AFTER_COMMANDS`; using them makes retrieval lag one message.
 - **Host compatibility checks:** `HOST_DIR=<host checkout> npx vitest run
   tests/import-integrity.test.js` checks host imports, and `HOST_DIR=<host
   checkout> npm run test:smoke` loads VectFox in that host. CI

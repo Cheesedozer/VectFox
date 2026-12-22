@@ -43,8 +43,9 @@ vi.mock('../core/lorebook-rename-detector.js', () => ({
 
 import { setExtensionPrompt } from '../../../../../script.js';
 import { queryCollection } from '../core/core-vector-api.js';
+import { detectLorebookRenames, showLorebookRenameModal } from '../core/lorebook-rename-detector.js';
 import {
-    getSemanticWorldInfoEntries, runLorebookWIDryRun, initializeWorldInfoIntegration,
+    getSemanticWorldInfoEntries, runLorebookWIDryRun, initializeWorldInfoIntegration, injectSemanticLorebook,
 } from '../core/world-info-integration.js';
 
 const COLLECTIONS = [{ id: 'vf_lorebook_x', name: 'Book' }];
@@ -97,13 +98,12 @@ describe('lorebook entry conditions', () => {
     });
 
     it('counts injected entries toward their activation limit', async () => {
-        initializeWorldInfoIntegration();
         queryCollection.mockResolvedValue({
             hashes: [1], metadata: [entry(1, [rule('frequency', { maxActivations: 1 })])],
         });
         const injected = async () => {
             setExtensionPrompt.mockClear();
-            await _state.handlers.generation_started('normal', {}, false);
+            await injectSemanticLorebook('normal');
             return setExtensionPrompt.mock.calls.some(([, text]) => text.includes('entry 1'));
         };
         expect(await injected()).toBe(true);
@@ -137,5 +137,28 @@ describe('rules saved by the Entry Editor', () => {
         random.mockReturnValue(0.999999);
         expect(await hashesFor(entries)).toEqual([2]);
         random.mockRestore();
+    });
+});
+
+describe('when lorebook retrieval runs', () => {
+    it('is not tied to GENERATION_STARTED, which fires before the sent message is in the chat', () => {
+        initializeWorldInfoIntegration();
+        expect(_state.handlers.generation_started).toBeUndefined();
+    });
+
+    it('searches with the newest message', async () => {
+        _state.chat = say('old topic', 'new topic');
+        queryCollection.mockClear();
+        queryCollection.mockResolvedValue({ hashes: [], metadata: [] });
+        expect(await injectSemanticLorebook('normal')).toBe(false);
+        expect(queryCollection.mock.calls.map(call => call[1])).toContain('new topic');
+    });
+
+    it('reports a stop when the user opens the Database Browser from the rename warning', async () => {
+        detectLorebookRenames.mockReturnValueOnce([{ sourceName: 'Book' }]);
+        showLorebookRenameModal.mockResolvedValueOnce('open_browser');
+        queryCollection.mockClear();
+        expect(await injectSemanticLorebook('normal')).toBe(true);
+        expect(queryCollection).not.toHaveBeenCalled();
     });
 });
