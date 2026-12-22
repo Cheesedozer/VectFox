@@ -37,7 +37,7 @@ const DEFAULT_TIMEOUT_MS = 60000;
 // ---------------------------------------------------------------------------
 
 /**
- * Get the OpenRouter API key from Core summarization settings or ST secrets.
+ * Get the OpenRouter API key from the main LLM settings or ST secrets.
  * @param {object} settings
  * @returns {string}
  */
@@ -378,7 +378,7 @@ async function _callOpenRouter(prompt, settings, windowIndex) {
     const apiKey = _getOpenRouterApiKey();
     if (!apiKey) {
         throw new EventBaseFatalError(
-            'EventBase: OpenRouter API key not found. Add it in EventBase settings (or Summarize Before Store settings uses the same key).',
+            'EventBase: OpenRouter API key not found. Add it in Core → Main LLM settings.',
             'missing_api_key',
         );
     }
@@ -386,7 +386,7 @@ async function _callOpenRouter(prompt, settings, windowIndex) {
     const model = (settings.summarize_model || '').trim();
     if (!model) {
         throw new EventBaseFatalError(
-            'EventBase: No model configured. Set the Summarization Model in Core → LLM Summarization settings.',
+            'EventBase: No model configured. Set the model in Core → Main LLM settings.',
             'missing_model',
         );
     }
@@ -444,7 +444,7 @@ async function _callVLLM(prompt, settings, windowIndex) {
     const baseUrl = (settings.summarize_vllm_url || '').trim();
     if (!baseUrl) {
         throw new EventBaseFatalError(
-            'EventBase: vLLM URL not configured. Set the vLLM URL in Core → LLM Summarization settings.',
+            'EventBase: vLLM URL not configured. Set the vLLM URL in Core → Main LLM settings.',
             'missing_url',
         );
     }
@@ -452,7 +452,7 @@ async function _callVLLM(prompt, settings, windowIndex) {
     const model = (settings.summarize_model || '').trim();
     if (!model) {
         throw new EventBaseFatalError(
-            'EventBase: No model configured. Set the Summarization Model in Core → LLM Summarization settings.',
+            'EventBase: No model configured. Set the model in Core → Main LLM settings.',
             'missing_model',
         );
     }
@@ -460,7 +460,7 @@ async function _callVLLM(prompt, settings, windowIndex) {
     const apiKey = getCustomApiKey();
     if (!apiKey) {
         throw new EventBaseFatalError(
-            'EventBase: vLLM / Custom OpenAI-compatible API key not configured. Enter it in Core → LLM Summarization settings.',
+            'EventBase: vLLM / Custom OpenAI-compatible API key not configured. Enter it in Core → Main LLM settings.',
             'missing_api_key',
         );
     }
@@ -483,7 +483,7 @@ async function _callVLLM(prompt, settings, windowIndex) {
         const { status, errText } = result;
         if (status === 401 || status === 403) {
             throw new EventBaseFatalError(
-                `EventBase: vLLM authentication failed (${status}). Check your API key in Core → LLM Summarization settings.`,
+                `EventBase: vLLM authentication failed (${status}). Check your API key in Core → Main LLM settings.`,
                 'invalid_api_key',
             );
         }

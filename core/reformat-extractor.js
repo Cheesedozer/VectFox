@@ -132,7 +132,7 @@ async function _callLLM(prompt, settings, batchIndex, callOptions = {}) {
         vllmUrl = _resolveVllmUrl(settings);
         if (!vllmUrl) {
             throw new ReformatFatalError(
-                'Auto-Reformat: vLLM URL not configured. Set it in ChunkBase → Auto-Reformat, or leave it blank to inherit the Summarization vLLM URL.',
+                'Auto-Reformat: vLLM URL not configured. Set it in ChunkBase → Auto-Reformat, or leave it blank to inherit the main LLM URL.',
                 'missing_url',
             );
         }
@@ -141,7 +141,7 @@ async function _callLLM(prompt, settings, batchIndex, callOptions = {}) {
     const model = _resolveModel(settings);
     if (!model) {
         throw new ReformatFatalError(
-            'Auto-Reformat: No model configured. Set a model in ChunkBase → Auto-Reformat, or leave it blank to inherit the Summarization Model.',
+            'Auto-Reformat: No model configured. Set a model in ChunkBase → Auto-Reformat, or leave it blank to inherit the main LLM model.',
             'missing_model',
         );
     }
@@ -150,8 +150,8 @@ async function _callLLM(prompt, settings, batchIndex, callOptions = {}) {
     if (!apiKey) {
         throw new ReformatFatalError(
             isVllm
-                ? 'Auto-Reformat: vLLM / Custom OpenAI-compatible API key not configured. Enter it in Core → LLM Summarization settings.'
-                : 'Auto-Reformat: OpenRouter API key not found. Add it in Core → LLM Summarization settings (Auto-Reformat inherits it unless overridden in ChunkBase settings).',
+                ? 'Auto-Reformat: vLLM / Custom OpenAI-compatible API key not configured. Enter it in Core → Main LLM settings.'
+                : 'Auto-Reformat: OpenRouter API key not found. Add it in Core → Main LLM settings (Auto-Reformat inherits it unless overridden in ChunkBase settings).',
             'missing_api_key',
         );
     }

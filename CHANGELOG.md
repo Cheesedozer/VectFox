@@ -8,7 +8,9 @@
 - **New installs start on Standard (Basic Mode)**, which needs no plugin or Qdrant server. Existing profiles keep their current backend.
 - **The Similharity update warning now asks for v3.4.0**, the version the relevance floor needs.
 - **Tests run on GitHub.** Unit tests, plus a check that VectFox loads in SillyTavern release and SillyBunny staging, run on every pull request and push to `main`.
-- **Unused code removed.** For scripts that use VectFox's browser globals: `window.VectFox_LastSearch` and four helpers on `window.VectFox_WorldInfo` (`isLorebookVectorized`, `getVectorizationStatus`, `getVectorStats`, `enhanceEntriesUI`) are gone. `getSemanticEntries`, `VectFoxEmotionClassifier` and `vectfox_invalidateLorebook` stay. The switched-off summarize-before-store step is gone too; the "LLM Summarization" settings remain because EventBase, Agent Mode and Auto-Reformat use them.
+- **Unused code removed.** For scripts that use VectFox's browser globals: `window.VectFox_LastSearch` and four helpers on `window.VectFox_WorldInfo` (`isLorebookVectorized`, `getVectorizationStatus`, `getVectorStats`, `enhanceEntriesUI`) are gone. `getSemanticEntries`, `VectFoxEmotionClassifier` and `vectfox_invalidateLorebook` stay. The switched-off summarize-before-store step is gone too; its LLM settings remain because EventBase, Agent Mode and Auto-Reformat use them.
+- **"LLM Summarization" is now called "Main LLM".** Same settings, clearer name; your saved provider, model and keys are unchanged.
+- **Tokenizer mismatch warnings are up to date.** VectFox kept using the tokenizer it first saw for a Qdrant collection until the page was reloaded, so it could warn after you had rebuilt the collection, or miss a real mismatch.
 
 ## 4.5.0
 

@@ -3336,7 +3336,7 @@ async function startContinueVectorization() {
         const llmCheck = validateLLMConfig(mergedSettings);
         if (!llmCheck.ok) {
             toastr.error(
-                `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
+                `${llmCheck.reason} Open VECTFOX → Core → Main LLM and fill in the required fields.`,
                 'Configuration required',
                 { timeOut: 8000 }
             );
@@ -3656,7 +3656,7 @@ async function startVectorization() {
         const llmCheck = validateLLMConfig(mergedSettings);
         if (!llmCheck.ok) {
             toastr.error(
-                `${llmCheck.reason} Open VECTFOX → Core → LLM Summarization & EventBase Extraction and fill in the required fields.`,
+                `${llmCheck.reason} Open VECTFOX → Core → Main LLM and fill in the required fields.`,
                 'Configuration required',
                 { timeOut: 8000 }
             );

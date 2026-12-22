@@ -45,7 +45,7 @@ describe('validateLLMConfig', () => {
 
     it('rejects a missing or whitespace-only model before checking credentials', () => {
         expect(validateLLMConfig(orSettings({ summarize_model: '' })))
-            .toEqual({ ok: false, reason: 'Summarization / EventBase extraction model is not set.' });
+            .toEqual({ ok: false, reason: 'Main LLM model is not set.' });
         expect(validateLLMConfig(orSettings({ summarize_model: '   ' })).ok).toBe(false);
         expect(validateLLMConfig({}).reason).toContain('model is not set');
     });
