@@ -31,7 +31,8 @@ jobs:
 
   host:
     name: Loads in ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    # Pinned: Playwright 1.60 cannot install Chromium on Ubuntu 26.04 (ubuntu-latest).
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     # SillyBunny staging changes often, so a failure there warns but does not fail the workflow.
     continue-on-error: ${{ matrix.warn-only }}
