@@ -174,12 +174,11 @@ Three rules still apply:
   `json_schema`; ST does not forward a raw `response_format` to OpenRouter, so
   `agentic-retrieval.js`'s `response_format: json_object` is currently dropped
   (harmless — its parser accepts plain JSON).
-- **Similharity plugin (`Similharity-Plugin` branch, `v3.4.0`):**
+- **Similharity plugin (`Similharity-Plugin` branch, `v3.4.1`):**
   - Now **zero-install** (no `npm install` required; built-in `sanitize` and
     `joinUrlPath`, lazy-loaded `vectra` from SillyTavern's `node_modules`).
-  - `queryCollection` still uses `POST /points/search`, which Qdrant 1.19
-    dropped from its OpenAPI spec (still works on 1.19, slated for removal;
-    other read paths already use `/points/query`).
+  - `queryCollection` uses `/points/query` since `3.4.1`, and `/points/search`
+    (being retired by Qdrant) only on servers older than 1.10.
 
 Corrections to the original audit: the purge in `collection-loader.js` already
 receives plugin backend names (no remap needed); the `String()` coercions in
