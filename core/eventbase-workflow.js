@@ -18,7 +18,7 @@ import { getCollectionRegistry, getCollectionListing } from './collection-loader
 import { EXTENSION_PROMPT_TAG } from './constants.js';
 import { EventBaseFatalError, EventBaseExtractionError } from './eventbase-schema.js';
 import { extractEvents } from './eventbase-extractor.js';
-import { insertEvents, isWindowAlreadyExtracted, markWindowExtracted, clearExtractionCachesForChat, buildEventBaseCollectionId, isLastWindowExtracted, getVectorizationTip, setVectorizationTip, shouldUseTipFallback, getIngestibleMessages } from './eventbase-store.js';
+import { insertEvents, isWindowAlreadyExtracted, markWindowExtracted, clearExtractionCachesForChat, buildEventBaseCollectionId, isLastWindowExtracted, getVectorizationTip, setVectorizationTip, shouldUseTipFallback, getIngestibleMessages, getAutoSyncMarker, getFailedWindows, findFailedWindow, recordFailedWindow, forgetFailedWindow, hasNoEventsYet, setNoEventsYet } from './eventbase-store.js';
 import { getSavedHashes } from './core-vector-api.js';
 import { retrieveEvents, _runOneLiveQuery, buildEventRerankParams } from './eventbase-retrieval.js';
 import { retrieveEventsWithAgent } from './agentic-retrieval.js';
@@ -67,6 +67,75 @@ async function _probeCollectionPointCount(collectionId, settings) {
     } catch (_) {
         return null;
     }
+}
+
+/** LLM calls per window and run, and the waits between them. */
+const EXTRACT_ATTEMPTS = 3;
+const EXTRACT_BACKOFF_MS = [3000, 10000];
+const MAX_RETRY_AFTER_MS = 60000;
+/** After this many failed windows in a row the provider is down: one call per window is enough. */
+const PROVIDER_DOWN_AFTER = 6;
+/** Auto-Sync gives up on a window after this many failed runs; Continue still retries it. */
+const AUTOSYNC_MAX_FAILED_RUNS = 3;
+
+const _msgHash = m => m.hash ?? _djb2(`${m.name || ''}:${(m.mes || '').trim()}`);
+
+/** Wait, but return at once when the user presses Stop. */
+function _sleep(ms, abortSignal) {
+    return new Promise(resolve => {
+        if (abortSignal?.aborted) return resolve();
+        const done = () => {
+            clearTimeout(timer);
+            abortSignal?.removeEventListener('abort', done);
+            resolve();
+        };
+        const timer = setTimeout(done, ms);
+        abortSignal?.addEventListener('abort', done);
+    });
+}
+
+/**
+ * extractEvents with retries for failures that may pass: rate limits, server
+ * errors, timeouts and unreadable replies. Fatal errors and other 4xx
+ * responses are thrown at once.
+ */
+async function _extractWithRetry(params, { attempts, abortSignal, onRetry }) {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await extractEvents(params);
+        } catch (err) {
+            const refused = err?.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429;
+            if (err instanceof EventBaseFatalError || refused || attempt >= attempts || abortSignal?.aborted) throw err;
+            const waitMs = Math.min(MAX_RETRY_AFTER_MS, Math.max(EXTRACT_BACKOFF_MS[attempt - 1], err?.retryAfterMs || 0));
+            log.warn(`[EventBase] Window ${params.windowIndex}: attempt ${attempt}/${attempts} failed, retrying in ${waitMs / 1000}s — ${err?.message || err}`);
+            onRetry(attempt, waitMs);
+            await _sleep(waitMs, abortSignal);
+            if (abortSignal?.aborted) throw err;
+        }
+    }
+}
+
+/**
+ * Find the chat's failed windows in the current messages.
+ * @returns {{ found: { pos: number, record: object }[], missing: object[] }} missing = edited or deleted since
+ */
+function _locateFailedWindows(messages, uuid) {
+    const records = getFailedWindows(uuid);
+    if (records.length === 0) return { found: [], missing: [] };
+    const hashes = messages.map(m => String(_msgHash(m)));
+    const found = [], missing = [];
+    for (const record of records) {
+        const pos = hashes.findIndex((_, i) => record.hashes.every((h, j) => hashes[i + j] === h));
+        if (pos >= 0) found.push({ pos, record });
+        else missing.push(record);
+    }
+    return { found, missing };
+}
+
+/** Position in `messages` where windows start: the coverage marker, if it lies inside them. */
+function _markerPosition(uuid, indexOffset = 0) {
+    const marker = getAutoSyncMarker(uuid);
+    return typeof marker === 'number' && marker > indexOffset ? marker - indexOffset : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,14 +243,27 @@ export async function runEventBaseIngestion({
 
     if (!messages?.length) return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
 
-    const _msgHash = m => { const t = (m.mes || '').trim(); return m.hash ?? _djb2(`${m.name || ''}:${t}`); };
+    // Coverage start-marker gate (shared by Auto-Sync and C4 unified Continue).
+    // Start window slicing directly at the marker so changing window_size never
+    // skips messages or triggers a backfill storm. The up-to-date check has to
+    // use the same start, or its last window never matches an extracted one.
+    const sliceStartPos = isAutoSync || respectCoverageMarker ? _markerPosition(uuid, indexOffset) : 0;
+    const failedToRetry = () => _locateFailedWindows(messages, uuid).found
+        .filter(({ record }) => !isAutoSync || record.tries < AUTOSYNC_MAX_FAILED_RUNS);
+    const isUpToDate = () => {
+        const remaining = messages.slice(sliceStartPos);
+        const noneNew = (isAutoSync && remaining.length < windowSize)
+            || isLastWindowExtracted(remaining, windowSize, step, uuid, _msgHash);
+        return noneNew && failedToRetry().length === 0;
+    };
+
     const cacheEntries = extension_settings?.vectfox?.eventbase_extracted_windows?.[uuid];
     const hasCachedWindows = Array.isArray(cacheEntries) && cacheEntries.length > 0;
 
     // Fast path for Auto-Sync once this collection was confirmed non-empty in
     // the current session: O(1) quick-exit with ZERO remote HTTP calls.
     if (isAutoSync && collectionId && _verifiedNonEmptyCollections.has(collectionId)) {
-        if (isLastWindowExtracted(messages, windowSize, step, uuid, _msgHash)) {
+        if (isUpToDate()) {
             log.lifecycle('[EventBase] Quick-exit: last window already extracted (session-verified), nothing new');
             return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
         }
@@ -190,7 +272,8 @@ export async function runEventBaseIngestion({
     // If the fingerprint cache says windows were extracted, verify via a cheap
     // getStats() count check (once per session for Auto-Sync; always on manual
     // backfill) that the collection wasn't externally deleted.
-    if (hasCachedWindows && collectionId && (!isAutoSync || !_verifiedNonEmptyCollections.has(collectionId))) {
+    // A chat without any events yet has an empty collection on purpose.
+    if (hasCachedWindows && !hasNoEventsYet(uuid) && collectionId && (!isAutoSync || !_verifiedNonEmptyCollections.has(collectionId))) {
         const count = await _probeCollectionPointCount(collectionId, settings);
         if (count === 0) {
             _verifiedNonEmptyCollections.delete(collectionId);
@@ -201,9 +284,14 @@ export async function runEventBaseIngestion({
         }
     }
 
+    // Still true while no window of this chat has produced an event.
+    const noEventsYet = hasNoEventsYet(uuid)
+        || !extension_settings?.vectfox?.eventbase_extracted_windows?.[uuid]?.length;
+
     // Quick-exit: check only the LAST complete window fingerprint against the Set cache.
-    // If it's already extracted, all prior windows are done too (processed in order).
-    if (isLastWindowExtracted(messages, windowSize, step, uuid, _msgHash)) {
+    // If it's already extracted, all prior windows are done too (processed in order),
+    // except the failed ones, which are remembered separately.
+    if (isUpToDate()) {
         log.lifecycle(`[EventBase] Quick-exit: last window already extracted, nothing new`);
         return { eventsExtracted: 0, windowsProcessed: 0, windowsSkipped: 0 };
     }
@@ -223,24 +311,15 @@ export async function runEventBaseIngestion({
     // popupShown=false here means popup was suppressed (e.g. MESSAGE_SENT) — extraction still runs.
     if (isAutoSync) log.lifecycle(`[VectFox AutoSync] running — messages=${messages.length}, popupShown=${popupAllowed}`);
 
-    // Coverage start-marker gate (shared by Auto-Sync and C4 unified Continue).
-    // Start window slicing directly at `pos = Math.max(0, marker - indexOffset)`
-    // so changing window_size never skips messages or triggers a backfill storm.
-    let sliceStartPos = 0;
-    if (isAutoSync || respectCoverageMarker) {
-        const { getAutoSyncMarker } = await import('./eventbase-store.js');
-        const marker = getAutoSyncMarker(uuid);
-        if (typeof marker === 'number' && marker > indexOffset) {
-            sliceStartPos = marker - indexOffset;
-            log.lifecycle(`[EventBase] AutoSync marker start: slicing from pos=${sliceStartPos} (marker=${marker}, indexOffset=${indexOffset})`);
-        }
+    if (sliceStartPos > 0) {
+        log.lifecycle(`[EventBase] Coverage marker: slicing from pos=${sliceStartPos} (indexOffset=${indexOffset})`);
     }
 
     // start/end are positions in the full ingestible-message list
     // (getIngestibleMessages). When the caller passed a Start-From slice,
     // indexOffset is where that slice begins, so stored indices stay
     // comparable with the chat length used for recency.
-    let windows = [];
+    const windows = [];
     for (let pos = sliceStartPos; pos < messages.length; pos += step) {
         const endPos = Math.min(pos + windowSize - 1, messages.length - 1);
         const msgs = messages.slice(pos, endPos + 1);
@@ -249,19 +328,6 @@ export async function runEventBaseIngestion({
     }
 
     log.lifecycle(`[EventBase] Ingestion: ${messages.length} messages → ${windows.length} windows (size=${windowSize}, overlap=${windowOverlap})`);
-
-    const showProgressModal = !isAutoSync || settings.autosync_show_progress_modal === true;
-    if (showProgressModal) {
-        progressTracker.show('EventBase Extraction', windows.length, 'Windows');
-    }
-
-    const totalLegacyChunks = Number(progressPlan?.totalChunks) || 0;
-    const legacyStrategy = progressPlan?.strategy || 'per_message';
-    const legacyBatchSize = Math.max(1, Number(progressPlan?.batchSize) || 1);
-    if (totalLegacyChunks > 0) {
-        // Keep the CHUNKS card on legacy math (total + remaining), like standard vectorization.
-        progressTracker.updateEmbeddingProgress(0, totalLegacyChunks);
-    }
 
     let eventsExtracted = 0;
     let windowsProcessed = 0;
@@ -275,10 +341,7 @@ export async function runEventBaseIngestion({
     let fastForwardSkipped = 0;
     while (fastForwardSkipped < windows.length) {
         const win = windows[fastForwardSkipped];
-        const hashes = win.msgs.map(m => {
-            const text = (m.mes || '').trim();
-            return m.hash ?? _djb2(`${m.name || ''}:${text}`);
-        });
+        const hashes = win.msgs.map(_msgHash);
         const isDone = await isWindowAlreadyExtracted(hashes, null, settings, uuid);
         if (!isDone) break;
         fastForwardSkipped++;
@@ -302,7 +365,7 @@ export async function runEventBaseIngestion({
                 while (i < windows.length && windows[i].end < tip) {
                     const win = windows[i];
                     const hashes = win.msgs.map(_msgHash);
-                    markWindowExtracted(hashes, uuid);
+                    if (!findFailedWindow(hashes, uuid)) markWindowExtracted(hashes, uuid);
                     i++;
                 }
                 if (i > 0) {
@@ -319,6 +382,48 @@ export async function runEventBaseIngestion({
         windowsSkipped = fastForwardSkipped;
         log.lifecycle(`[EventBase] Fast-forward: skipped ${fastForwardSkipped} already-extracted window(s), starting at window ${fastForwardSkipped}`);
     }
+
+    // Put failed windows from earlier runs in front of the remaining ones.
+    const failed = _locateFailedWindows(messages, uuid);
+    if (indexOffset === 0) {
+        // The whole chat is here, so these were edited or deleted since.
+        for (const record of failed.missing) forgetFailedWindow(record.hashes, uuid);
+    }
+    const firstRemaining = windows[fastForwardSkipped]?.start ?? Infinity;
+    const lastRemaining = windows.at(-1)?.end ?? -1;
+    const retryWindows = [];
+    for (const { pos, record } of failed.found) {
+        const start = pos + indexOffset;
+        const end = start + record.hashes.length - 1;
+        if (start >= firstRemaining && end <= lastRemaining) {
+            // The remaining windows cover it, possibly at another window size.
+            if (!windows.some(w => w.start === start && w.end === end)) forgetFailedWindow(record.hashes, uuid);
+            continue;
+        }
+        retryWindows.push({ start, end, msgs: messages.slice(pos, pos + record.hashes.length) });
+    }
+    if (retryWindows.length > 0) {
+        windows.splice(fastForwardSkipped, 0, ...retryWindows);
+        log.lifecycle(`[EventBase] Retrying ${retryWindows.length} window(s) that failed in an earlier run`);
+    }
+
+    const showProgressModal = !isAutoSync || settings.autosync_show_progress_modal === true;
+    if (showProgressModal) {
+        progressTracker.show('EventBase Extraction', windows.length, 'Windows');
+    }
+
+    const totalLegacyChunks = Number(progressPlan?.totalChunks) || 0;
+    const legacyStrategy = progressPlan?.strategy || 'per_message';
+    const legacyBatchSize = Math.max(1, Number(progressPlan?.batchSize) || 1);
+    if (totalLegacyChunks > 0) {
+        // Keep the CHUNKS card on legacy math (total + remaining), like standard vectorization.
+        progressTracker.updateEmbeddingProgress(0, totalLegacyChunks);
+    }
+
+    // Windows whose extraction failed in this run, and the last reason.
+    const failedNow = [];
+    let failedInARow = 0;
+    let lastFailure = '';
     // -----------------------------------------------------------------------
     // Pipelined extract/insert loop.
     //
@@ -378,10 +483,7 @@ export async function runEventBaseIngestion({
                 if (abortSignal?.aborted) return { skipped: true };
 
                 // Compute source hashes for dedup check
-                const sourceHashes = win.msgs.map(m => {
-                    const text = (m.mes || '').trim();
-                    return m.hash ?? _djb2(`${m.name || ''}:${text}`);
-                });
+                const sourceHashes = win.msgs.map(_msgHash);
 
                 // Skip if already extracted
                 const alreadyDone = await isWindowAlreadyExtracted(
@@ -397,31 +499,48 @@ export async function runEventBaseIngestion({
                     return { skipped: true };
                 }
 
+                if (isAutoSync && findFailedWindow(sourceHashes, uuid)?.tries >= AUTOSYNC_MAX_FAILED_RUNS) {
+                    return { skipped: true };
+                }
+
                 // LLM extraction
                 let rawEvents;
                 const extractStart = performance.now();
                 try {
-                    rawEvents = await extractEvents({
+                    rawEvents = await _extractWithRetry({
                         messages: win.msgs,
                         windowStart: win.start,
                         windowEnd: win.end,
                         settings,
                         windowIndex: wIdx,
+                    }, {
+                        attempts: failedInARow < PROVIDER_DOWN_AFTER ? EXTRACT_ATTEMPTS : 1,
+                        abortSignal,
+                        onRetry: (attempt, waitMs) => progressTracker.updateProgress(
+                            batchFirstIdx,
+                            `LLM call failed, retry ${attempt}/${EXTRACT_ATTEMPTS - 1} in ${waitMs / 1000}s...`,
+                        ),
                     });
+                    failedInARow = 0;
                     const extractMs = performance.now() - extractStart;
                     log.verbose(`[EventBase concurrency] Window ${wIdx}: LLM extract done in ${extractMs.toFixed(0)}ms (finished at +${(performance.now() - batchStartedAt).toFixed(1)}ms from batch start)`);
                 } catch (err) {
-                    // User/request cancellation is expected and should not be logged as a failure.
-                    if (err?.name === 'AbortError' || abortSignal?.aborted) {
+                    // Cancellation by the user is expected and should not be logged as a failure.
+                    if (abortSignal?.aborted) {
                         log.verbose(`[EventBase] Window ${wIdx}: request aborted`);
                         return { skipped: true };
                     }
-                    if (err instanceof EventBaseFatalError) throw err; // propagate
-                    if (err instanceof EventBaseExtractionError) {
-                        log.warn(`[EventBase] Window ${wIdx}: extraction error (skipped) — ${err.message}`);
-                        return { skipped: false, events: [] };
+                    // Remember the window: other windows of this batch may move the tip past it.
+                    if (err instanceof EventBaseFatalError) {
+                        recordFailedWindow(sourceHashes, uuid, false);
+                        throw err; // propagate
                     }
-                    log.warn(`[EventBase] Window ${wIdx}: unexpected error (skipped) — ${err.message}`);
+                    recordFailedWindow(sourceHashes, uuid);
+                    failedNow.push(sourceHashes);
+                    failedInARow++;
+                    lastFailure = String(err?.message || err);
+                    const kind = err instanceof EventBaseExtractionError ? 'extraction' : 'unexpected';
+                    log.warn(`[EventBase] Window ${wIdx}: ${kind} error (kept for the next run) — ${lastFailure}`);
                     return { skipped: false, events: [] };
                 }
 
@@ -566,6 +685,8 @@ export async function runEventBaseIngestion({
             for (const end of endsExtracted) {
                 setVectorizationTip(uuid, end + 1);
             }
+            if (didInsert) setNoEventsYet(uuid, false);
+            else if (hashesToMark.length > 0 && noEventsYet && eventsExtracted === 0) setNoEventsYet(uuid, true);
         }
 
         const batchEndedAt = performance.now();
@@ -825,6 +946,20 @@ export async function runEventBaseIngestion({
     progressTracker.complete(true, `EventBase: extracted ${eventsExtracted} event(s) from ${windowsProcessed} window(s)`);
 
     log.lifecycle(`[EventBase] Ingestion complete: extracted=${eventsExtracted}, processed=${windowsProcessed}, skipped=${windowsSkipped}`);
+
+    if (failedNow.length > 0) {
+        const gaveUp = isAutoSync && failedNow.some(hashes => findFailedWindow(hashes, uuid)?.tries >= AUTOSYNC_MAX_FAILED_RUNS);
+        const next = gaveUp
+            ? 'Auto-Sync has stopped retrying. Use Continue in Vectorize Content to try again.'
+            : isAutoSync ? 'Auto-Sync will try again on its next run.' : 'Use Continue to try again.';
+        try {
+            toastr.warning(
+                `The LLM call failed for ${failedNow.length} group(s) of messages, so their events are missing. ${next} Last error: ${lastFailure.slice(0, 120)}`,
+                'VectFox',
+                { timeOut: 10000, escapeHtml: true },
+            );
+        } catch (_) { /* toastr missing */ }
+    }
 
     // Record the window size used for this successful run (diagnostic only).
     // Stamp only when extraction actually ran — pure-skip runs don't reset it.
@@ -1211,11 +1346,12 @@ function _djb2(str) {
 }
 
 /**
- * Returns true if every complete window of the given messages has already been
- * extracted for this chat. Uses the same hash + window parameters as the main
+ * Returns true if every complete window after the auto-sync marker has already
+ * been extracted for this chat and no failed window is waiting for a retry. Uses the same hash + window parameters as the main
  * ingestion loop so the result is authoritative.
  *
- * Returns false when messages.length < windowSize (nothing extractable yet).
+ * Without a marker, returns false when messages.length < windowSize (nothing
+ * extractable yet).
  *
  * @param {object[]} messages  - Filtered chat messages (non-empty)
  * @param {object}   settings  - VectFox settings
@@ -1230,8 +1366,12 @@ function isChatFullyVectorized(messages, settings, chatUUID, windowSizeOverride 
         ? Math.max(0, Math.min(windowSize - 1, windowOverlapOverride))
         : Math.max(0, Math.min(windowSize - 1, settings.eventbase_window_overlap ?? 0));
     const step = windowSize - windowOverlap;
-    const msgHash = m => { const t = (m.mes || '').trim(); return m.hash ?? _djb2(`${m.name || ''}:${t}`); };
-    return isLastWindowExtracted(messages, windowSize, step, chatUUID, msgHash);
+    // Auto-Sync only handles messages after its marker.
+    const start = _markerPosition(chatUUID);
+    const remaining = messages.slice(start);
+    if (_locateFailedWindows(messages, chatUUID).found.length > 0) return false;
+    if (start > 0 && remaining.length < windowSize) return true;
+    return isLastWindowExtracted(remaining, windowSize, step, chatUUID, _msgHash);
 }
 
 /**

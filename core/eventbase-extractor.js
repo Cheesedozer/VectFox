@@ -405,7 +405,7 @@ async function _callOpenRouter(prompt, settings, windowIndex) {
     });
 
     if (!result.ok) {
-        const { status, errText } = result;
+        const { status, errText, retryAfterMs } = result;
         if (status === 401 || status === 403) {
             throw new EventBaseFatalError(
                 `EventBase: OpenRouter authentication failed (${status}). Check your API key.`,
@@ -422,9 +422,9 @@ async function _callOpenRouter(prompt, settings, windowIndex) {
         if (modelConfigError) {
             throw new EventBaseFatalError(modelConfigError, 'invalid_model_config');
         }
-        throw new EventBaseExtractionError(
-            `EventBase: OpenRouter HTTP ${status}: ${errText}`,
-            windowIndex,
+        throw Object.assign(
+            new EventBaseExtractionError(`EventBase: OpenRouter HTTP ${status}: ${errText}`, windowIndex),
+            { status, retryAfterMs },
         );
     }
 
@@ -480,7 +480,7 @@ async function _callVLLM(prompt, settings, windowIndex) {
     });
 
     if (!result.ok) {
-        const { status, errText } = result;
+        const { status, errText, retryAfterMs } = result;
         if (status === 401 || status === 403) {
             throw new EventBaseFatalError(
                 `EventBase: vLLM authentication failed (${status}). Check your API key in Core → Main LLM settings.`,
@@ -497,9 +497,9 @@ async function _callVLLM(prompt, settings, windowIndex) {
         if (modelConfigError) {
             throw new EventBaseFatalError(modelConfigError, 'invalid_model_config');
         }
-        throw new EventBaseExtractionError(
-            `EventBase: vLLM HTTP ${status}: ${errText}`,
-            windowIndex,
+        throw Object.assign(
+            new EventBaseExtractionError(`EventBase: vLLM HTTP ${status}: ${errText}`, windowIndex),
+            { status, retryAfterMs },
         );
     }
 

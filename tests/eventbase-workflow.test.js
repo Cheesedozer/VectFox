@@ -6,8 +6,7 @@
  * event search, progress UI); the window cache, tip, locks, registry and
  * collection IDs are the real modules.
  *
- * Tests named "KNOWN GAP" pin behaviour that looks wrong. Fixing one means
- * editing its test on purpose.
+ * Changing behaviour means editing its test on purpose.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -95,6 +94,17 @@ const registryKey = () => `qdrant:${collectionId()}`;
 const ingest = (messages, options = {}) => runEventBaseIngestion({ messages, chatUUID: uuid, settings, ...options });
 const extractedWindows = () => edge.extractEvents.mock.calls.map(([call]) => `${call.windowStart}-${call.windowEnd}`);
 const storedWindows = () => stored.map(item => `${item.metadata.source_window_start}-${item.metadata.source_window_end}`);
+/** Run with the retry waits skipped. */
+const ingestFast = async (messages, options) => {
+    vi.useFakeTimers();
+    let done = false;
+    const result = ingest(messages, options).finally(() => { done = true; });
+    result.catch(() => {});
+    for (let i = 0; !done && i < 500; i++) await vi.advanceTimersByTimeAsync(1000);
+    vi.useRealTimers();
+    return result;
+};
+const failedWindows = () => host.extension_settings.vectfox.eventbase_failed_windows?.[uuid];
 const lastProgress = () => edge.progress.complete.mock.calls.at(-1);
 /** Make the extractor throw for the window that starts at one of these indices. */
 const failAt = (starts, error) => edge.extractEvents.mockImplementation(async ({ windowStart, windowEnd }) => {
@@ -184,12 +194,30 @@ describe('ingestion: windows', () => {
         expect(getVectorizationTip(uuid)).toBe(2);
     });
 
-    it('KNOWN GAP: until a chat yields its first event, every run extracts all of it again', async () => {
+    it('does not mistake a chat without events yet for a deleted collection', async () => {
         edge.extractEvents.mockResolvedValue([]);
         await ingest(chat(4), { isAutoSync: true });
         edge.extractEvents.mockClear();
         await ingest(chat(6), { isAutoSync: true });
-        expect(extractedWindows()).toEqual(['0-1', '2-3', '4-5']); // the empty collection reads as "deleted"
+        expect(extractedWindows()).toEqual(['4-5']);
+
+        // Once there are events, an empty collection means "deleted" again.
+        failAt([], null);
+        await ingest(chat(8));
+        stored = [];
+        edge.extractEvents.mockClear();
+        await ingest(chat(8));
+        expect(extractedWindows()).toHaveLength(4);
+    });
+
+    it('extracts such a chat once more when it was saved before that was tracked', async () => {
+        edge.extractEvents.mockResolvedValue([]);
+        await ingest(chat(4));
+        delete host.extension_settings.vectfox.eventbase_no_events_yet;
+        edge.extractEvents.mockClear();
+        await ingest(chat(4));
+        await ingest(chat(4));
+        expect(edge.extractEvents).toHaveBeenCalledTimes(2);
     });
 
     it('reports progress in the chunk units of the chosen strategy', async () => {
@@ -487,39 +515,168 @@ describe('ingestion: failures', () => {
     it.each([
         ['extraction error', () => new EventBaseExtractionError('bad JSON')],
         ['unexpected error', () => new Error('socket hang up')],
-    ])('carries on after an %s, counting the window as processed but not marking it', async (_name, makeError) => {
+    ])('tries three times on an %s, then carries on, keeps the window for later and says so', async (_name, makeError) => {
         failAt([2], makeError());
-        expect(await ingest(chat(6))).toEqual({ eventsExtracted: 2, windowsProcessed: 3, windowsSkipped: 0 });
+        expect(await ingestFast(chat(6))).toEqual({ eventsExtracted: 2, windowsProcessed: 3, windowsSkipped: 0 });
+        expect(extractedWindows().filter(w => w === '2-3')).toHaveLength(3);
         expect(storedWindows()).toEqual(['0-1', '4-5']);
-        expect(host.extension_settings.vectfox.eventbase_extracted_windows[uuid]).toHaveLength(2);
+        expect(failedWindows()).toEqual([{ hashes: [expect.any(String), expect.any(String)], tries: 1 }]);
+        expect(toastr.warning).toHaveBeenCalledTimes(1);
+        expect(toastr.warning.mock.calls[0][0]).toMatch(/1 group\(s\).*Use Continue/);
     });
 
-    it('retries a failed window on the next run that has new messages', async () => {
-        failAt([2], new EventBaseExtractionError('bad JSON'));
-        await ingest(chat(6));
-        failAt([], null);
-        edge.extractEvents.mockClear();
-        await ingest(chat(8));
-        expect(extractedWindows()).toEqual(['2-3', '6-7']);
+    it('waits 3 s, then 10 s, and recovers without a warning', async () => {
+        vi.useFakeTimers();
+        const error = new EventBaseExtractionError('bad JSON');
+        edge.extractEvents.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+        const done = ingest(chat(2));
+        await vi.advanceTimersByTimeAsync(2999);
+        expect(edge.extractEvents).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(edge.extractEvents).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(9999);
+        expect(edge.extractEvents).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect((await done).eventsExtracted).toBe(1);
+        expect(failedWindows()).toBeUndefined();
+        expect(toastr.warning).not.toHaveBeenCalled();
     });
 
-    it('KNOWN GAP: a failed window is not retried while the last window is done', async () => {
-        failAt([2], new EventBaseExtractionError('bad JSON'));
-        await ingest(chat(6));
-        failAt([], null);
-        expect(await ingest(chat(6))).toEqual(NOTHING);
-        expect(storedWindows()).not.toContain('2-3');
+    it.each([[20_000, 20_000], [600_000, 60_000], [1000, 3000]])('a Retry-After of %i ms waits %i ms', async (retryAfterMs, waitMs) => {
+        vi.useFakeTimers();
+        edge.extractEvents.mockRejectedValueOnce(Object.assign(new EventBaseExtractionError('slow down'), { status: 429, retryAfterMs }));
+        const done = ingest(chat(2));
+        await vi.advanceTimersByTimeAsync(waitMs - 1);
+        expect(edge.extractEvents).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(edge.extractEvents).toHaveBeenCalledTimes(2);
+        await done;
     });
 
-    it('KNOWN GAP: a failed first window is marked done by the tip and never retried', async () => {
-        failAt([0], new EventBaseExtractionError('bad JSON'));
-        await ingest(chat(6));
-        failAt([], null);
-        edge.extractEvents.mockClear();
-        await ingest(chat(8));
-        expect(extractedWindows()).toEqual(['6-7']);
-        await ingest(chat(10));
-        expect(storedWindows()).not.toContain('0-1');
+    it('does not repeat a refused request (4xx) in the same run', async () => {
+        failAt([0], Object.assign(new EventBaseExtractionError('no credits'), { status: 402 }));
+        await ingest(chat(2));
+        expect(edge.extractEvents).toHaveBeenCalledTimes(1);
+        expect(failedWindows()).toHaveLength(1);
+    });
+
+    it('stops repeating calls once six windows in a row have failed', async () => {
+        edge.extractEvents.mockRejectedValue(new Error('down'));
+        await ingestFast(chat(16), { parallelWindows: 1 });
+        expect(edge.extractEvents).toHaveBeenCalledTimes(6 * 3 + 2);
+        expect(failedWindows()).toHaveLength(8);
+    });
+
+    it('keeps repeating calls while some windows succeed', async () => {
+        failAt([0, 2, 4, 6, 8, 12, 14], new Error('hiccup')); // 5 failures, a success, 2 failures
+        await ingestFast(chat(16), { parallelWindows: 1 });
+        expect(edge.extractEvents).toHaveBeenCalledTimes(7 * 3 + 1);
+    });
+
+    it('Stop ends a retry wait at once', async () => {
+        vi.useFakeTimers();
+        const controller = new AbortController();
+        failAt([0], new Error('down'));
+        const done = ingest(chat(2), { abortSignal: controller.signal });
+        await vi.advanceTimersByTimeAsync(100);
+        controller.abort(); // no timer advances after this
+        expect((await done).eventsExtracted).toBe(0);
+        expect(edge.extractEvents).toHaveBeenCalledTimes(1);
+        expect(lastProgress()).toEqual([false, 'Stopped by user']);
+    });
+
+    describe('a failed window in a later run', () => {
+        it.each([
+            ['the first window, no new messages', 0, 6, ['0-1']],
+            ['the first window, new messages', 0, 8, ['0-1', '6-7']],
+            ['a middle window, no new messages', 2, 6, ['2-3']],
+            ['a middle window, new messages', 2, 8, ['2-3', '6-7']],
+            ['the last window', 4, 6, ['4-5']],
+        ])('is extracted again: %s', async (_name, start, length, expected) => {
+            failAt([start], new Error('down'));
+            await ingestFast(chat(6));
+            failAt([], null);
+            edge.extractEvents.mockClear();
+            await ingest(chat(length));
+            expect(extractedWindows()).toEqual(expected);
+            expect(failedWindows()).toBeUndefined();
+            expect(new Set(storedWindows()).size).toBe(length / 2);
+            expect(stored).toHaveLength(length / 2);
+            expect(await ingest(chat(length))).toEqual(NOTHING);
+        });
+
+        it('is picked up by Continue and auto-sync although it lies before their marker', async () => {
+            for (const options of [{ respectCoverageMarker: true }, { isAutoSync: true }]) {
+                await prepareForFreshExtraction(uuid);
+                stored = [];
+                failAt([2], new Error('down'));
+                await ingestFast(chat(6));
+                host.extension_settings.vectfox.eventbase_autosync_start_marker = { [uuid]: 6 };
+                failAt([], null);
+                await ingest(chat(6), options);
+                expect(storedWindows()).toEqual(['0-1', '4-5', '2-3']);
+            }
+        });
+
+        it('is found by its messages when their positions moved', async () => {
+            failAt([2], new Error('down'));
+            await ingestFast(chat(6));
+            failAt([], null);
+            await ingest(chat(6).slice(1), { respectCoverageMarker: true });
+            expect(storedWindows()).toContain('1-2');
+        });
+
+        it('is kept when a Start-From slice does not contain it, and dropped when its messages are gone', async () => {
+            failAt([0], new Error('down'));
+            await ingestFast(chat(6));
+            failAt([], null);
+            await ingest(chat(8).slice(2), { indexOffset: 2 });
+            expect(storedWindows()).toContain('6-7');
+            expect(failedWindows()).toHaveLength(1);
+            const edited = chat(10);
+            edited[0].mes = 'edited';
+            await ingest(edited);
+            expect(failedWindows()).toBeUndefined();
+        });
+
+        it('is not extracted twice when the window size changed', async () => {
+            failAt([0, 2, 4], new Error('down'));
+            await ingestFast(chat(6));
+            failAt([], null);
+            await ingest(chat(8), { windowSizeOverride: 4 });
+            expect(storedWindows()).toEqual(['0-3', '4-7']);
+            expect(failedWindows()).toBeUndefined();
+        });
+
+        it('is given up by auto-sync after three runs, but not by Continue', async () => {
+            failAt([0], new Error('refused'));
+            for (let run = 0; run < 3; run++) await ingestFast(chat(4), { isAutoSync: true });
+            expect(toastr.warning.mock.calls.map(([text]) => /has stopped retrying/.test(text))).toEqual([false, false, true]);
+            edge.extractEvents.mockClear();
+            expect(await ingest(chat(4), { isAutoSync: true })).toEqual(NOTHING);
+            await ingest(chat(6), { isAutoSync: true });
+            expect(extractedWindows()).toEqual(['4-5']);
+            failAt([], null);
+            await ingest(chat(6), { respectCoverageMarker: true });
+            expect(storedWindows()).toEqual(['2-3', '4-5', '0-1']);
+        });
+
+        it('is remembered after a fatal error too, without counting against it', async () => {
+            failAt([0], new EventBaseFatalError('bad key', 'auth'));
+            await expect(ingest(chat(6))).rejects.toThrow('bad key');
+            expect(storedWindows()).toEqual(['2-3', '4-5']);
+            expect(failedWindows()).toMatchObject([{ tries: 0 }]);
+            failAt([], null);
+            await ingest(chat(6));
+            expect(storedWindows()).toEqual(['2-3', '4-5', '0-1']);
+        });
+
+        it('is forgotten with the other caches', async () => {
+            failAt([0], new Error('down'));
+            await ingestFast(chat(6));
+            await prepareForFreshExtraction(uuid);
+            expect(failedWindows()).toBeUndefined();
+        });
     });
 
     it('fails loudly when Qdrant holds fewer points than were inserted', async () => {
@@ -562,15 +719,39 @@ describe('getChatAutoSyncStatus', () => {
         expect(status()).toMatchObject({ state: 'vectorization-ahead', markerValue: 4, chatMessageCount: 2 });
     });
 
-    it('KNOWN GAP: with an odd marker, a caught-up chat stays partial and pops up every turn', async () => {
+    it('counts windows from the marker, so a caught-up chat is done and stays quiet', async () => {
         host.extension_settings.vectfox.eventbase_autosync_start_marker = { [uuid]: 3 };
         host.context.chat = chat(9);
         await ingest(chat(9), { isAutoSync: true });
         expect(storedWindows()).toEqual(['3-4', '5-6', '7-8']);
         toastr.info.mockClear();
-        expect((await ingest(chat(9), { isAutoSync: true })).windowsProcessed).toBe(0);
-        expect(toastr.info).toHaveBeenCalledTimes(1);
+        expect(await ingest(chat(9), { isAutoSync: true })).toEqual(NOTHING);
+        expect(status().state).toBe('fully-vectorized');
+
+        host.context.chat = chat(10); // half a window more
+        expect(await ingest(chat(10), { isAutoSync: true })).toEqual(NOTHING);
+        expect(toastr.info).not.toHaveBeenCalled();
+        host.context.chat = chat(11);
         expect(status().state).toBe('partial');
+    });
+
+    it('is done when nothing follows the marker', async () => {
+        await ingest(chat(5));
+        host.context.chat = chat(5);
+        host.extension_settings.vectfox.eventbase_autosync_start_marker = { [uuid]: 5 };
+        expect(status().state).toBe('fully-vectorized');
+        expect(await ingest(chat(6), { isAutoSync: true })).toEqual(NOTHING); // still one message short
+        expect(toastr.info).not.toHaveBeenCalled();
+    });
+
+    it('stays partial while a failed window is waiting', async () => {
+        failAt([0], new Error('down'));
+        await ingestFast(chat(4));
+        host.context.chat = chat(4);
+        expect(status().state).toBe('partial');
+        failAt([], null);
+        await ingest(chat(4));
+        expect(status().state).toBe('fully-vectorized');
     });
 });
 

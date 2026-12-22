@@ -11,6 +11,9 @@
 - **Unused code removed.** For scripts that use VectFox's browser globals: `window.VectFox_LastSearch` and four helpers on `window.VectFox_WorldInfo` (`isLorebookVectorized`, `getVectorizationStatus`, `getVectorStats`, `enhanceEntriesUI`) are gone. `getSemanticEntries`, `VectFoxEmotionClassifier` and `vectfox_invalidateLorebook` stay. The switched-off summarize-before-store step is gone too; its LLM settings remain because EventBase, Agent Mode and Auto-Reformat use them.
 - **"LLM Summarization" is now called "Main LLM".** Same settings, clearer name; your saved provider, model and keys are unchanged.
 - **Tokenizer mismatch warnings are up to date.** VectFox kept using the tokenizer it first saw for a Qdrant collection until the page was reloaded, so it could warn after you had rebuilt the collection, or miss a real mismatch.
+- **EventBase no longer loses messages when an LLM call fails.** Rate limits, timeouts and unreadable replies are retried up to twice. Messages that still fail are remembered, extracted on a later run, and a notice tells you about them. Auto-Sync gives up after three failed runs; **Continue** always tries again. Messages skipped by earlier versions are not recovered; re-vectorize the chat if you suspect gaps.
+- **Chats without any events yet are no longer extracted from the start on every run**, which wasted LLM calls.
+- **Auto-Sync no longer shows "partial" and its popup on every turn** for some chats that were already caught up.
 
 ## 4.5.0
 

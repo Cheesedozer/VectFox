@@ -485,6 +485,12 @@ describe('fatal vs skippable errors', () => {
         expect(await fatal(run())).toMatchObject({ name: 'EventBaseExtractionError' });
     });
 
+    it.each(['openrouter', 'vllm'])('passes the HTTP status and Retry-After on to the caller (%s)', async (provider) => {
+        globalThis.fetch.mockResolvedValue({ ...httpError(429, 'slow down'), headers: { get: () => '7' } });
+        await expect(run({ settings: settings({ summarize_provider: provider, summarize_vllm_url: 'http://llm' }) }))
+            .rejects.toMatchObject({ name: 'EventBaseExtractionError', status: 429, retryAfterMs: 7000 });
+    });
+
     it('promotes an HTTP 200 body carrying a model error to FATAL', async () => {
         globalThis.fetch.mockResolvedValue({
             ok: true, status: 200,
