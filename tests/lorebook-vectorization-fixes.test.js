@@ -93,6 +93,7 @@ vi.mock('../core/collection-metadata.js', () => ({
     isCollectionEnabled: mocks.isCollectionEnabled,
     shouldCollectionActivate: mocks.shouldCollectionActivate,
     getCharacterLockKey: () => 'char.png',
+    getChunkMetadata: () => null,
 }));
 
 vi.mock('../core/collection-loader.js', () => ({

@@ -44,6 +44,7 @@ vi.mock('../core/collection-metadata.js', () => ({
     isCollectionEnabled: vi.fn(() => true),
     shouldCollectionActivate: vi.fn(async () => true),
     getCharacterLockKey: vi.fn((ctx) => ctx?.characters?.[ctx?.characterId]?.avatar ?? null),
+    getChunkMetadata: vi.fn(() => null),
 }));
 vi.mock('../core/collection-loader.js', () => ({
     getCollectionListing: vi.fn(() => []),
