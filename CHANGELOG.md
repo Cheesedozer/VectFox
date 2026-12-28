@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Qdrant collections are there right after the server starts.** After a restart, the first page load didn't find them, took them off VectFox's list and turned "Find lorebook entries by meaning" off, so nothing was retrieved until you reloaded the page. VectFox now connects to Qdrant before it looks, keeps trying for about two minutes while Qdrant starts, and keeps every collection on the list meanwhile.
+- **Refresh no longer deletes names, locks and rules while Qdrant is off.** The Archive says that Qdrant isn't answering instead.
+- **One failed request at startup no longer makes VectFox think the server plugin is missing** until the page is reloaded.
+- **The lock switches in "Settings and locks" look switched off when they can't be used,** and keep an unsaved choice when the host loads the same chat again.
+
 ## 5.0.0
 
 VectFox has a new interface. Your settings, collections and keys stay as they are.

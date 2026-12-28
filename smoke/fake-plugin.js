@@ -17,8 +17,13 @@ export const sampleCollections = () => [
     collection('vf_lorebook_somebodyelse_Secrets_1700000000004', [entry(401, 'Secret', 'Nobody may read the keys.')]),
 ];
 
-/** @param {{ delay?: number }} [options] delay: how long looking for collections takes, in ms */
-export async function installFakePlugin(page, collections, { delay = 0 } = {}) {
+/**
+ * @param {object} [options]
+ * @param {number} [options.delay] How long looking for collections takes, in ms
+ * @param {{ running: boolean, connected: boolean }} [options.qdrant] Like the real plugin, it lists Qdrant's collections only
+ *   once connected. Set connected to false to restart the server.
+ */
+export async function installFakePlugin(page, collections, { delay = 0, qdrant = { running: true, connected: false } } = {}) {
     const calls = [];
     await page.route('**/api/plugins/similharity/**', async route => {
         const request = route.request();
@@ -29,7 +34,8 @@ export async function installFakePlugin(page, collections, { delay = 0 } = {}) {
         const json = {
             health: () => ({ status: 'ok', version: '3.4.1' }),
             version: () => ({ pluginVersion: '3.4.1' }),
-            collections: () => ({ success: true, collections: collections.map(({ entries, ...rest }) => ({ ...rest, chunkCount: entries.length })) }),
+            'backend/health/qdrant': () => ({ healthy: qdrant.running && qdrant.connected }),
+            collections: () => ({ success: true, qdrantScanned: qdrant.running && qdrant.connected, collections: collections.filter(({ backend }) => backend !== 'qdrant' || (qdrant.running && qdrant.connected)).map(({ entries, ...rest }) => ({ ...rest, chunkCount: entries.length })) }),
             'chunks/list': () => ({ success: true, items: own.entries.slice(0, body.limit ?? Infinity), total: own.entries.length }),
             // The most similar first: every entry with a letter in common would do here.
             'chunks/query': () => ({ success: true, results: own.entries.filter(({ text }) => /key/.test(text)).map((e, i) => ({ ...e, score: .82 - i * .2 })) }),
@@ -37,6 +43,10 @@ export async function installFakePlugin(page, collections, { delay = 0 } = {}) {
             'chunks/purge': () => { collections.splice(collections.indexOf(own), 1); return { success: true }; },
         }[path];
         if (path === 'collections' && delay) await new Promise(resolve => setTimeout(resolve, delay));
+        if (path === 'backend/init/qdrant') {
+            if (!qdrant.running) return route.fulfill({ status: 500, json: { error: 'fetch failed' } });
+            qdrant.connected = true;
+        }
         if (path === 'get-embedding') return route.fulfill({ status: 404, body: '' });
         await route.fulfill({ json: json && (own || !body.collectionId) ? json() : { success: true } });
     });

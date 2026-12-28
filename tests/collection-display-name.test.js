@@ -22,6 +22,7 @@ vi.mock('../../../../../script.js', () => ({
     getCurrentChatId: () => mockContext.chatId,
     chat_metadata: {},
 }));
+vi.mock('../backends/backend-manager.js', () => ({ getBackend: vi.fn(), resetBackendHealth: vi.fn() }));
 vi.mock('../core/core-vector-api.js', () => ({
     getSavedHashes: vi.fn(async () => []),
     purgeVectorIndex: vi.fn(async () => {}),

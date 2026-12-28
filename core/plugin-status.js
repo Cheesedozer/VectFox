@@ -7,7 +7,8 @@ let pluginAvailable = null; // null = not checked yet
 
 /**
  * Checks if the Similharity plugin is available.
- * The answer is kept until resetPluginAvailability(). backends/standard.js asks
+ * A clear answer is kept until resetPluginAvailability(); a failed request is not,
+ * because the server may just be starting. backends/standard.js asks
  * the same endpoint itself each time it is initialized; keep the two in step.
  *
  * @returns {Promise<boolean>} True if plugin is available
@@ -27,14 +28,14 @@ export async function checkPluginAvailable() {
             const data = await response.json();
             pluginAvailable = data.status === 'ok';
             log.lifecycle(`VectFox: Plugin ${pluginAvailable ? 'detected' : 'not found'} (v${data.version || 'unknown'})`);
-        } else {
+        } else if (response.status === 404) {
             pluginAvailable = false;
         }
     } catch (error) {
-        pluginAvailable = false;
+        log.warn('VectFox: Could not check for the plugin:', error.message);
     }
 
-    return pluginAvailable;
+    return pluginAvailable === true;
 }
 
 /**
@@ -45,6 +46,9 @@ export async function checkPluginAvailable() {
 export function resetPluginAvailability() {
     pluginAvailable = null;
 }
+
+/** Whether the server said that it doesn't have the plugin. False while that is unknown. */
+export const isPluginAbsent = () => pluginAvailable === false;
 
 /** The result of the last check, without starting one. */
 export function isPluginDetected() {
