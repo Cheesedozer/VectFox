@@ -26,7 +26,7 @@ import { debounce_timeout } from '../../../constants.js';
 import { synchronizeChat, rearrangeChat, vectorizeAll } from './core/chat-vectorization.js';
 import { startTurn } from './core/generation-turn.js';
 import { migrateOldEnabledKeys, migrateLegacyCharacterLocks } from './core/collection-metadata.js';
-import { discoverExistingCollections, cleanupCorruptedCollections } from './core/collection-loader.js';
+import { discoverAtStartup, cleanupCorruptedCollections } from './core/collection-loader.js';
 import { migrateLegacyApiKeys } from './core/api-keys.js';
 import { migrateRemovedProviderSettings } from './core/providers.js';
 import AsyncUtils from './utils/async-utils.js';
@@ -684,15 +684,15 @@ jQuery(async () => {
         .catch(err => log.warn('VectFox: initReformatStore failed (non-fatal):', err?.message || err));
 
     // VEC-34: Discover existing collections with retry mechanism
-    // Uses exponential backoff to handle temporary backend unavailability
+    // The server opens the browser at once, while Qdrant may need another minute or two.
     (async () => {
         try {
             const collections = await AsyncUtils.retry(
-                () => discoverExistingCollections(settings),
+                () => discoverAtStartup(getSettings()),
                 {
-                    maxAttempts: 3,
+                    maxAttempts: 10,
                     delay: 2000,
-                    maxDelay: 10000,
+                    maxDelay: 15000,
                     backoffFactor: 2,
                     onRetry: (attempt, error) => {
                         console.warn(`VectFox: Collection discovery attempt ${attempt} failed: ${error.message}. Retrying...`);
@@ -702,11 +702,13 @@ jQuery(async () => {
             if (collections.length > 0) {
                 console.log(`VectFox: Discovered ${collections.length} existing collections`);
             }
+            // What was drawn before the search could not know every collection.
+            document.dispatchEvent(new CustomEvent('vectfox:collections-updated', { detail: { contentsChanged: true } }));
         } catch (err) {
             console.error('VectFox: Collection discovery failed after retries:', err.message);
             toastr.warning(
-                'Could not discover existing collections. Open VectFox to look again.',
-                'VectFox: Collection Discovery Failed',
+                `Could not load your collections: ${err.message}. Nothing was deleted. When it runs again, open the Archive and choose Refresh.`,
+                'VectFox',
                 { timeOut: 10000 }
             );
         }

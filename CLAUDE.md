@@ -130,9 +130,19 @@ Three rules still apply:
 - **Whoever adds, removes or changes collections dispatches
   `vectfox:collections-updated`**, with `contentsChanged: true` when entry
   counts or contents changed.
+- **The plugin forgets Qdrant's address when the server restarts**, and then
+  leaves Qdrant out of `/collections` (`qdrantScanned: false`). Discovery
+  (`core/collection-loader.js`) connects first (`connectQdrant`) and never
+  unregisters a `qdrant:` collection that it couldn't look for: retrieval only
+  searches registered collections, and `refreshWIStatus` turns
+  `enabled_world_info` off when no lorebook is registered.
+  `discoverAtStartup` throws until the storage could be searched, so that
+  `index.js` tries again.
 - **Metadata of missing collections is deleted only on "Refresh"**
-  (`loadCollections`, `tidy`): a scan also misses collections while Qdrant is
-  off, and deleting then would lose names, locks and rules.
+  (`loadCollections`, `tidy`), and only if `isLastScanComplete()`.
+- **A lorebook that turns on only by keywords or rules is never searched** in a
+  chat where no lorebook is locked: `refreshWIStatus` counts locks only and
+  turns `enabled_world_info` off.
 - **To send the user to a setting, call `openSetting(id)`**: in `core/` from
   `core/open-setting.js`, where the window registers itself.
 - **The card (`ui/console/card.js`) is an inline drawer without a toggle:**

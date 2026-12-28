@@ -258,3 +258,29 @@ test('without the plugin, the Archive says what is missing and searches by meani
     await expect(page.locator('.vf-list')).toContainText('Exact words need the server plugin');
     expect(errors).toEqual([]);
 });
+
+test('the lock switches say when they can\'t be used, and keep an unsaved choice', async ({ page }) => {
+    const { errors } = await start(page);
+    const open = async () => {
+        await openVectFox(page);
+        await row(page, 'Vael').locator('.vf-item').click();
+        await button(page, 'Settings and locks').click();
+    };
+    const chat = page.locator('#vectfox_lock_this_chat');
+    await open();
+    await expect(chat).toBeDisabled();
+    await expect(chat).toHaveCSS('cursor', 'not-allowed');
+    await expect(page.locator('#vectfox_lock_this_char')).toBeDisabled();
+
+    await openChat(page);
+    await expect(chat).toBeEnabled();
+    await chat.click();
+    await page.evaluate(async () => {
+        const { eventSource, event_types, chatId } = globalThis.SillyTavern.getContext();
+        await eventSource.emit(event_types.CHAT_CHANGED, chatId); // The same chat, loaded again.
+    });
+    await expect(chat).toBeChecked();
+    await page.locator('#vectfox_activation_save').click();
+    await expect.poll(async () => (await savedSettings(page)).collections?.[VAEL]?.lockedToChatIds?.length).toBe(1);
+    expect(errors).toEqual([]);
+});

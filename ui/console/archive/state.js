@@ -1,6 +1,6 @@
 /** What the Archive tab knows: the collections, the filters, and what is open. No markup here. */
 import {
-    checkPluginAvailable, getCollectionListing, getCollectionRegistry, loadAllCollections,
+    checkPluginAvailable, getCollectionListing, getCollectionRegistry, isLastScanComplete, isQdrantMissing, loadAllCollections,
 } from '../../../core/collection-loader.js';
 import { COLLECTION_PREFIXES } from '../../../core/collection-ids.js';
 import { cleanupOrphanedMeta } from '../../../core/collection-metadata.js';
@@ -13,6 +13,7 @@ export const PAGE_SIZE = 100;
 export const state = {
     get settings() { return getSettings(); },
     pluginAvailable: true, // Until checked, so that no warning flashes.
+    qdrantMissing: false,
     loading: false,
     error: null,
     /** Every collection, and those shown: without other personas' unless asked for. */
@@ -83,7 +84,7 @@ export const isOutOfDate = () => loadedKeys !== registryKeys();
 /**
  * @param {boolean} scan Also look in storage for new and removed collections
  * @param {{ tidy?: boolean }} [options] tidy: also delete the names, locks and rules of collections that are gone.
- *   Only when the user asks to refresh: a scan also misses collections while Qdrant is off, or before their first entry is stored.
+ *   Only when the user asks to refresh, and the scan saw all storage: it also misses collections before their first entry is stored.
  */
 export async function loadCollections(scan, { tidy = false } = {}) {
     const turn = ++loads;
@@ -96,9 +97,10 @@ export async function loadCollections(scan, { tidy = false } = {}) {
         const collections = await loadAllCollections(state.settings, scan);
         if (turn !== loads) return; // A newer load is under way.
         state.pluginAvailable = pluginAvailable;
+        state.qdrantMissing = isQdrantMissing();
         state.allCollections = collections;
         loadedKeys = registryKeys();
-        if (tidy) cleanupOrphanedMeta(getCollectionRegistry());
+        if (tidy && isLastScanComplete()) cleanupOrphanedMeta(getCollectionRegistry());
         for (const key of state.selected) if (!findCollection(key)) state.selected.delete(key);
     } catch (error) {
         if (turn !== loads) return;

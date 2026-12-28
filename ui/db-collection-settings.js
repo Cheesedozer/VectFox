@@ -154,6 +154,7 @@ let conditions = null;
 let callbacks = {};
 let isDirty = false;
 let listensToChat = false;
+let drawnPlace = ""; // The chat and character that the two lock switches are about.
 
 const byId = (id) => document.getElementById(id);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -212,6 +213,7 @@ function drawStatus() {
 
 function drawLocks() {
   const { chatId, characterId, nameOf } = currentPlace();
+  drawnPlace = JSON.stringify([chatId, characterId]);
   const chat = byId("vectfox_lock_this_chat");
   chat.disabled = !chatId;
   chat.checked = Boolean(chatId && isCollectionLockedToChat(collectionId, chatId));
@@ -343,7 +345,9 @@ export function openCollectionSettings(
     listensToChat = true;
     eventSource.on(event_types.CHAT_CHANGED, () => {
       if (!isCollectionSettingsOpen()) return;
-      drawLocks();
+      // The hosts also send this when the same chat is loaded again: keep what isn't saved yet.
+      const { chatId, characterId } = currentPlace();
+      if (drawnPlace !== JSON.stringify([chatId, characterId])) drawLocks();
       drawStatus();
     });
   }

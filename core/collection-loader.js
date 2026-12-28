@@ -20,8 +20,9 @@ import {
     setCollectionMeta,
 } from './collection-metadata.js';
 import { purgeVectorIndex } from './core-vector-api.js';
+import { getBackend, resetBackendHealth } from '../backends/backend-manager.js';
 import { getCollectionRegistry, registerCollection, unregisterCollection } from './collection-registry.js';
-import { checkPluginAvailable, isPluginDetected, resetPluginAvailability } from './plugin-status.js';
+import { checkPluginAvailable, isPluginAbsent, isPluginDetected, resetPluginAvailability } from './plugin-status.js';
 import { log } from './log.js';
 // Import from collection-ids.js - single source of truth for collection ID operations
 import {
@@ -377,6 +378,50 @@ export function getCollectionDisplayName(collectionId, metadata = {}, registryKe
 // Cache for plugin collection data
 let pluginCollectionData = null;
 
+// What the last search for collections could not look at. Collections it
+// didn't find may still exist then, so nothing about them may be deleted.
+let lastScan = { complete: false, qdrantMissing: false };
+
+/** Whether the last search saw all storage, so that what it didn't find is really gone. */
+export const isLastScanComplete = () => lastScan.complete;
+/** Whether Qdrant is in use but could not be searched. */
+export const isQdrantMissing = () => lastScan.qdrantMissing;
+
+const isQdrantKey = key => parseRegistryKey(key).backend === 'qdrant';
+const usesQdrant = settings => settings?.vector_backend === 'qdrant' || getCollectionRegistry().some(isQdrantKey);
+
+/**
+ * Tells the plugin where Qdrant is. It forgets that when the server restarts,
+ * and leaves Qdrant out of its list of collections until it is told again.
+ * @returns {Promise<boolean>} Whether Qdrant answered
+ */
+async function connectQdrant(settings) {
+    try {
+        await getBackend(settings, 'qdrant');
+        return true;
+    } catch (error) {
+        log.warn('VectFox: Qdrant is not available:', error.message);
+        return false;
+    }
+}
+
+async function fetchPluginCollections() {
+    const response = await fetch('/api/plugins/similharity/collections', {
+        method: 'GET',
+        headers: getRequestHeaders()
+    });
+    if (!response.ok) {
+        log.warn(`⚠️ VectFox: Plugin collections endpoint failed (status: ${response.status})`);
+        log.verbose('   💡 Make sure the Similharity plugin is installed and running');
+        return null;
+    }
+    const data = await response.json();
+    return data.success && Array.isArray(data.collections) ? data : null;
+}
+
+/** Older plugins don't say whether they searched Qdrant. */
+const sawQdrant = data => data.qdrantScanned ?? data.collections.some(({ backend }) => backend === 'qdrant');
+
 /**
  * Discovers existing collections using server plugin (scans file system)
  * @param {object} settings VECTFOX settings
@@ -386,21 +431,19 @@ async function discoverViaPlugin(settings) {
     try {
         log.trace('🔍 VectFox: Requesting collection discovery from plugin...');
 
+        const needsQdrant = usesQdrant(settings);
+        const connected = needsQdrant && await connectQdrant(settings);
         // Plugin now scans ALL sources, not just the current one
-        const response = await fetch(`/api/plugins/similharity/collections`, {
-            method: 'GET',
-            headers: getRequestHeaders()
-        });
-
-        if (!response.ok) {
-            log.warn(`⚠️ VectFox: Plugin collections endpoint failed (status: ${response.status})`);
-            log.verbose('   💡 Make sure the Similharity plugin is installed and running');
-            return [];
+        let data = await fetchPluginCollections();
+        if (data?.qdrantScanned === false && connected) {
+            // The server restarted while this page was open: our connection is out of date.
+            resetBackendHealth('qdrant');
+            if (await connectQdrant(settings)) data = await fetchPluginCollections();
         }
 
-        const data = await response.json();
-
-        if (data.success && Array.isArray(data.collections)) {
+        if (data) {
+            const qdrantMissing = needsQdrant && !sawQdrant(data) && !(connected && data.qdrantScanned === undefined);
+            lastScan = { complete: !qdrantMissing, qdrantMissing };
             log.lifecycle(`✅ VectFox: Plugin found ${data.collections.length} collections across all sources`);
 
             // Log the sources found
@@ -412,7 +455,8 @@ async function discoverViaPlugin(settings) {
 
             // Cache the plugin data (includes chunk counts, sources, AND backends)
             // Key format: "backend:source:collectionId" to handle same collection in multiple backends
-            pluginCollectionData = {};
+            const known = Object.entries(pluginCollectionData ?? {});
+            pluginCollectionData = Object.fromEntries(qdrantMissing ? known.filter(([key]) => isQdrantKey(key)) : []);
             const uniqueKeys = [];
 
             let skippedCorruption = 0;
@@ -507,10 +551,11 @@ async function discoverViaPlugin(settings) {
             log.trace(`   Plugin discovered ${uniqueKeys.length} collections`);
 
             // The plugin probes every standard (vectra) and qdrant collection that
-            // actually exists. Anything in the registry that was NOT found = stale.
-            // Remove it unconditionally — no backend exemptions.
+            // actually exists. Anything in the registry that was NOT found = stale,
+            // except Qdrant's while Qdrant could not be searched: retrieval only
+            // looks at registered collections, so removing them would silence them.
             const updatedRegistry = getCollectionRegistry();
-            const staleEntries = updatedRegistry.filter(key => !pluginKeySet.has(key));
+            const staleEntries = updatedRegistry.filter(key => !pluginKeySet.has(key) && !(qdrantMissing && isQdrantKey(key)));
             if (staleEntries.length > 0) {
                 log.trace(`   🗑️  Removing ${staleEntries.length} stale registry entries:`);
                 for (const staleKey of staleEntries) {
@@ -651,7 +696,7 @@ export async function cleanupCorruptedCollections() {
  * Probes a collection ID to check if it exists
  * @param {string} collectionId - Collection ID to probe
  * @param {object} settings - VECTFOX settings
- * @returns {Promise<{exists: boolean, count: number}>}
+ * @returns {Promise<{exists: boolean, count: number, failed?: boolean}>} failed: it could not be checked
  */
 async function probeCollection(collectionId, settings) {
     try {
@@ -660,7 +705,8 @@ async function probeCollection(collectionId, settings) {
             return { exists: true, count: hashes.length };
         }
     } catch (error) {
-        // Collection doesn't exist or error - that's fine
+        log.verbose(`VectFox: Could not check ${collectionId}:`, error.message);
+        return { exists: false, count: 0, failed: true };
     }
     return { exists: false, count: 0 };
 }
@@ -684,6 +730,8 @@ async function discoverViaFallback(settings) {
     // 1. Validate existing registry entries - remove stale ones
     const registry = getCollectionRegistry();
     const validRegistryEntries = [];
+    let complete = true;
+    const qdrantMissing = usesQdrant(settings); // Only the plugin can reach it.
 
     for (const registryKey of [...registry]) {
         if (probed.has(registryKey)) continue;
@@ -693,8 +741,13 @@ async function discoverViaFallback(settings) {
         const parsed = parseRegistryKey(registryKey);
         const collectionId = parsed.collectionId;
 
-        const result = await probeCollection(collectionId, settings);
-        if (result.exists) {
+        const result = parsed.backend === 'qdrant'
+            ? { failed: true }
+            : await probeCollection(collectionId, parsed.backend ? { ...settings, vector_backend: parsed.backend } : settings);
+        if (result.failed) {
+            complete = false;
+            discovered.push(registryKey);
+        } else if (result.exists) {
             validRegistryEntries.push(registryKey);
             if (!discovered.includes(registryKey)) {
                 discovered.push(registryKey);
@@ -729,6 +782,7 @@ async function discoverViaFallback(settings) {
     // Note: Without filesystem access, we can't discover collections with unknown IDs
     // The registry is our primary source of truth for non-current-chat collections
 
+    lastScan = { complete: complete && !qdrantMissing, qdrantMissing };
     log.lifecycle(`VectFox: Fallback discovery complete. Found ${discovered.length} collections.`);
     return discovered;
 }
@@ -739,15 +793,35 @@ async function discoverViaFallback(settings) {
  * @returns {Promise<string[]>} Array of discovered collection IDs
  */
 export async function discoverExistingCollections(settings) {
+    lastScan = { complete: false, qdrantMissing: false };
     const hasPlugin = await checkPluginAvailable();
 
     if (hasPlugin) {
         log.trace('VectFox: Using plugin for collection discovery');
         return await discoverViaPlugin(settings);
+    } else if (!isPluginAbsent()) {
+        // The server didn't answer. Without the plugin we would search less, and unregister what we can't see.
+        log.warn('VectFox: The server did not answer, keeping the known collections');
+        return [...getCollectionRegistry()];
     } else {
         log.lifecycle('VectFox: Plugin not available, using fallback discovery');
         return await discoverViaFallback(settings);
     }
+}
+
+/**
+ * discoverExistingCollections for page load, when the server or Qdrant may still be starting.
+ * @throws When storage the user has chosen could not be searched yet, so that the caller tries again
+ */
+export async function discoverAtStartup(settings) {
+    const found = await discoverExistingCollections(settings);
+    const { complete, qdrantMissing } = lastScan;
+    if (isPluginAbsent()) return found; // Waiting won't install it.
+    // Old Qdrant collections of somebody who uses Standard now are no reason to wait.
+    if (!complete && (settings.vector_backend === 'qdrant' || !qdrantMissing)) {
+        throw new Error(qdrantMissing ? 'Qdrant is not answering' : 'The collections could not be read');
+    }
+    return found;
 }
 
 /**
@@ -929,6 +1003,8 @@ export async function loadAllCollections(settings, autoDiscover = true) {
                 }
 
                 log.trace(`VectFox:   Plugin reported ${chunkCount} chunks (backend: ${backend}, source: ${source}, models: ${models.length})`);
+            } else if (lastScan.qdrantMissing && backend === 'qdrant') {
+                log.verbose(`VectFox:   Qdrant can't be reached, so the number of entries is unknown`);
             } else {
                 // Fallback mode: registry key tells us the backend. If it's qdrant, query
                 // qdrant directly. Otherwise try standard first.

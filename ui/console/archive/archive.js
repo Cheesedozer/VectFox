@@ -88,7 +88,8 @@ const listTools = () => `
             <div class="vf-tool"><span><b>Saved source copies</b><span class="vf-note">The original texts kept by Auto-Reformat. Entries stay.</span></span>${button('clear-sources', 'Clear')}</div>
         </div>` : ''}
     </div>
-    ${state.pluginAvailable ? '' : `<div class="vf-pad vf-notice"><p>The server plugin isn't installed, so VectFox shows only the collections it already knows, and you can't read or edit their entries.</p>${button('setup-plugin', 'Set up the plugin')}</div>`}`;
+    ${state.pluginAvailable ? '' : `<div class="vf-pad vf-notice"><p>The server plugin isn't installed, so VectFox shows only the collections it already knows, and you can't read or edit their entries.</p>${button('setup-plugin', 'Set up the plugin')}</div>`}
+    ${state.pluginAvailable && state.qdrantMissing ? `<div class="vf-pad vf-notice"><p>Qdrant isn't answering, so its collections can't be used or counted right now. Nothing is lost.</p>${button('refresh', 'Try again')}</div>` : ''}`;
 
 function selectionBar() {
     const shown = shownCollections();
@@ -249,7 +250,7 @@ function setSearchMode(mode) {
 
 const refresh = async () => {
     await loadCollections(true, { tidy: true });
-    if (!state.error) toastr.success('Collection list refreshed', 'VectFox');
+    if (!state.error && !state.qdrantMissing) toastr.success('Collection list refreshed', 'VectFox');
 };
 
 const ACTIONS = {
